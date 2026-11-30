@@ -9214,8 +9214,14 @@ class Agent365Adapter(BasePlatformAdapter):
         content: str,
         activity_id: str | None,
         chunk_segment_ids: list[str],
+        prefix_carry: str = "",
         log_suffix: str = "",
     ) -> tuple[str, str | None]:
+        if prefix_carry:
+            buf["answer_prefix_carry"] = prefix_carry
+            self._prepend_answer_prefix_carry_to_following_segment(
+                buf, turn, chunk_segment_ids, prefix_carry
+            )
         stream = self._keepalive_stream(buf)
         stream["closed_by"] = f"turn:{record['turn_key']}"
         stream["stream_id"] = ""
@@ -9295,9 +9301,13 @@ class Agent365Adapter(BasePlatformAdapter):
             str(segment.get("text") or "").strip()
             for segment in self._answer_informative_prefix_segments(buf, turn)
         ]
+        prefix_carry = ""
         if pending_informative:
             prefix = "\n\n".join(pending_informative)
-            content = f"{prefix}\n\n{content}" if str(content or "").strip() else prefix
+            if str(content or "").strip():
+                content, prefix_carry = self._prefixed_body_head_and_carry(prefix, content)
+            else:
+                content = prefix
 
         plain_route = await self._maybe_route_plain_turn_answer(
             chat_id,
@@ -9451,6 +9461,7 @@ class Agent365Adapter(BasePlatformAdapter):
                             content=content,
                             activity_id=None,
                             chunk_segment_ids=chunk_segment_ids,
+                            prefix_carry=prefix_carry,
                             log_suffix="timeout",
                         )
                     if int(record.get("may_have_landed_probes_left") or 0) > 0:
@@ -9484,6 +9495,7 @@ class Agent365Adapter(BasePlatformAdapter):
                         content=content,
                         activity_id=activity_id or None,
                         chunk_segment_ids=chunk_segment_ids,
+                        prefix_carry=prefix_carry,
                     )
                 if classified == _ANSWER_FINAL_ALREADY_COMPLETED:
                     if landing_bits(record):
@@ -9496,6 +9508,7 @@ class Agent365Adapter(BasePlatformAdapter):
                             content=content,
                             activity_id=None,
                             chunk_segment_ids=chunk_segment_ids,
+                            prefix_carry=prefix_carry,
                             log_suffix="already completed",
                         )
                     stream = self._keepalive_stream(buf)
@@ -10239,6 +10252,80 @@ class Agent365Adapter(BasePlatformAdapter):
             parts.append(piece)
         return parts
 
+    def _prefixed_body_head_and_carry(self, prefix: str, content: str) -> tuple[str, str]:
+        body = f"{prefix}\n\n{content}"
+        limit = self.MAX_MESSAGE_LENGTH
+        if len(body) <= limit:
+            return body, ""
+        pieces = self._split_text_for_message_limit(body, limit)
+        return pieces[0], "".join(pieces[1:])
+
+    def _prepend_answer_prefix_carry_to_following_segment(
+        self,
+        buf: dict[str, Any],
+        turn: dict[str, Any],
+        delivered_segment_ids: list[str],
+        carry: str,
+    ) -> None:
+        if not carry:
+            return
+        seq = str(turn.get("seq") or "")
+        skip = {str(segment_id) for segment_id in delivered_segment_ids if segment_id}
+        segments: list[dict[str, Any]] = list(buf.get("segments") or [])
+        template: dict[str, Any] | None = None
+        for segment in segments:
+            if str(segment.get("turn") or "") != seq:
+                continue
+            seg_id = str(segment.get("id") or "")
+            if seg_id in skip:
+                template = segment
+                continue
+            segment["text"] = carry + str(segment.get("text") or "")
+            buf["segments"] = segments
+            return
+        reply_to = ""
+        notify = False
+        expect_edits = False
+        kind = "answer"
+        if template is not None:
+            reply_to = str(template.get("reply_to") or "")
+            notify = bool(template.get("notify"))
+            expect_edits = bool(template.get("expect_edits"))
+            kind = str(template.get("kind") or kind)
+        self._turn_buffer_seq += 1
+        segments.append(
+            {
+                "id": f"turnbuf:{self._turn_buffer_seq}",
+                "text": carry,
+                "turn": seq,
+                "kind": kind,
+                "reply_to": reply_to,
+                "notify": notify,
+                "expect_edits": expect_edits,
+                "informative_update": False,
+            }
+        )
+        buf["segments"] = segments
+
+    def _prepare_turn_buffer_plain_carry_content(
+        self,
+        buf: dict[str, Any],
+        turn: dict[str, Any],
+        chunk_segment_ids: list[str],
+        content: str,
+    ) -> str:
+        carry = str(buf.pop("answer_prefix_carry", "") or "")
+        if carry:
+            content = carry + content
+        limit = self.MAX_MESSAGE_LENGTH
+        if len(content) <= limit:
+            return content
+        pieces = self._split_text_for_message_limit(content, limit)
+        remainder = "".join(pieces[1:])
+        if remainder:
+            buf["answer_prefix_carry"] = remainder
+        return pieces[0]
+
     def _expand_oversized_flush_segments(
         self, buf: dict[str, Any], segments: list[dict[str, str]]
     ) -> list[dict[str, str]]:
@@ -10622,6 +10709,10 @@ class Agent365Adapter(BasePlatformAdapter):
                             return
                         live["plain_overflow_keepalive_block"] = True
                         buf = live
+                    chunk_ids = [str(segment.get("id") or "") for segment in chunk_segments]
+                    content = self._prepare_turn_buffer_plain_carry_content(
+                        buf, turn, chunk_ids, content
+                    )
                 try:
                     result = await self._send_reply_activity(
                         inbound=inbound,
@@ -10684,6 +10775,62 @@ class Agent365Adapter(BasePlatformAdapter):
                         live = self._turn_buffers.get(chat_id)
                         if isinstance(live, dict):
                             live.pop("plain_overflow_keepalive_block", None)
+            while str((self._turn_buffers.get(chat_id) or {}).get("answer_prefix_carry") or ""):
+                if not self._turn_buffers.get(chat_id) or self._disconnecting:
+                    return
+                live = self._turn_buffers.get(chat_id)
+                if not isinstance(live, dict):
+                    return
+                if not await self._close_keepalive_before_plain_send(chat_id, live):
+                    self._defer_turn_buffer_plain_chunk(chat_id, live, turn)
+                    return
+                live["plain_overflow_keepalive_block"] = True
+                buf = live
+                try:
+                    extra_content = self._prepare_turn_buffer_plain_carry_content(
+                        buf, turn, [], ""
+                    )
+                    result = await self._send_reply_activity(
+                        inbound=inbound,
+                        content=extra_content,
+                        log_context="turn buffer",
+                        validated_path=path,
+                        reply_origin=reply_origin,
+                        turn_buffer_flush=(chat_id, buf, ()),
+                    )
+                    if not result.success:
+                        error = str(result.error or "")
+                        live = self._turn_buffers.get(chat_id)
+                        if live is None:
+                            return
+                        buf = live
+                        if _POST_SEND_TIMEOUT_MARKER in error.casefold():
+                            logger.warning(
+                                "agent365 turn buffer treating timed-out post as "
+                                "delivered: chat_id=%s error=%s",
+                                chat_id,
+                                error,
+                            )
+                            record = self._delivery_record(buf, turn)
+                            record["state"] = "DONE"
+                            record["plain_due"] = False
+                            record["plain_reason"] = ""
+                            record["answer_final_settled"] = True
+                            buf.pop("keepalive_rotated", None)
+                            buf.pop("answer_prefix_carry", None)
+                            self._purge_turn_delivery_records(buf)
+                            self._bump_answer_delivered_epoch(buf)
+                            self._release_copilot_member_added_for_turn(chat_id, turn)
+                            continue
+                        turn_key = self._delivery_record(buf, turn)["turn_key"]
+                        buf["retry_turn_key"] = turn_key
+                        self._schedule_turn_buffer_retry_if_allowed(chat_id, turn_key)
+                        return
+                finally:
+                    live = self._turn_buffers.get(chat_id)
+                    if isinstance(live, dict):
+                        live.pop("plain_overflow_keepalive_block", None)
+                        buf = live
             if link_alone and suffix.strip():
                 link_closed = await self._close_turn_buffer_keepalive_locked(chat_id)
                 if not self._turn_buffers.get(chat_id) or self._turn_reply_blocked(chat_id):

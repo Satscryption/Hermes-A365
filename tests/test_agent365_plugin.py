@@ -7555,6 +7555,145 @@ class TestIssue363DraftRemarks:
         assert final["text"] == content
 
 
+class TestIssue386PrefixOverflow(TestIssue363DraftRemarks):
+    @staticmethod
+    def _all_bodies(posts: list[dict[str, Any]], overflow: list[str]) -> list[str]:
+        return [
+            str(body.get("text") or "") for body in posts if body.get("type") == "message"
+        ] + list(overflow)
+
+    async def _deliver_long_split_with_remark(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        remark_len: int,
+        *,
+        answer: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        remark: str | None = None,
+        force_split_pending: bool = False,
+    ) -> tuple[list[dict[str, Any]], list[str], str, str]:
+        slug = abs(hash((remark_len, remark, tuple(sorted((metadata or {}).items()))))) % 10_000
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-{remark_len}-{slug}"
+        act = f"act-386-{slug}"
+        inbound = _make_inbound(conv_id=chat, activity_id=act)
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        if force_split_pending:
+            monkeypatch.setattr(
+                type(a), "_split_marked_answer_pending", lambda *_a, **_k: True
+            )
+        long_answer = answer or self._long_answer()
+        remark_text = remark if remark is not None else TestIssue366LongFinalReply._body(remark_len)
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id=act,
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark_text, reply_to=None)
+        send_kw: dict[str, Any] = dict(
+            chat_id=chat, content=long_answer, reply_to=act
+        )
+        if metadata is not None:
+            send_kw["metadata"] = metadata
+        await a.send(**send_kw)
+        await a.on_processing_complete(event, outcome="success")
+        return posts, overflow, remark_text, long_answer
+
+    @staticmethod
+    def _remark_prefix_joined(joined: str, answer: str) -> str:
+        assert joined.endswith(answer)
+        prefix = joined[: len(joined) - len(answer)]
+        assert prefix.endswith("\n\n")
+        return prefix[: -2]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remark_len", (500, 1000, 3000))
+    async def test_issue386_prefixed_long_split_delivers_answer_once_in_order(
+        self, monkeypatch: pytest.MonkeyPatch, remark_len: int
+    ) -> None:
+        posts, overflow, remark, answer = await self._deliver_long_split_with_remark(
+            monkeypatch, remark_len
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert bodies
+        assert all(len(body) <= 4000 for body in bodies)
+        joined = "".join(bodies)
+        delivered_remark = self._remark_prefix_joined(joined, answer)
+        assert delivered_remark
+        assert joined == f"{delivered_remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("remark_len", (60, 400))
+    async def test_issue386_short_remark_prefixes_without_extra_part(
+        self, monkeypatch: pytest.MonkeyPatch, remark_len: int
+    ) -> None:
+        posts, overflow, remark, answer = await self._deliver_long_split_with_remark(
+            monkeypatch, remark_len
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert len(bodies) == 2
+        assert all(len(body) <= 4000 for body in bodies)
+        joined = "".join(bodies)
+        delivered_remark = self._remark_prefix_joined(joined, answer)
+        assert joined == f"{delivered_remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_remark_over_limit_moves_rest_into_following_parts(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        posts, overflow, remark, answer = await self._deliver_long_split_with_remark(
+            monkeypatch, 4500
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert all(len(body) <= 4000 for body in bodies)
+        joined = "".join(bodies)
+        delivered_remark = self._remark_prefix_joined(joined, answer)
+        assert joined == f"{delivered_remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_single_part_overflow_becomes_plain_part(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        answer = TestIssue366LongFinalReply._body(3500)
+        posts, overflow, remark, _answer = await self._deliver_long_split_with_remark(
+            monkeypatch, 1200, answer=answer, force_split_pending=True
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert len(bodies) == 2
+        assert all(len(body) <= 4000 for body in bodies)
+        joined = "".join(bodies)
+        delivered_remark = self._remark_prefix_joined(joined, answer)
+        assert joined == f"{delivered_remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_blank_remark_leaves_split_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        posts, overflow, _remark, answer = await self._deliver_long_split_with_remark(
+            monkeypatch, 0, remark="   \n\t  "
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert len(bodies) == 2
+        assert "".join(bodies) == answer
+
+    @pytest.mark.asyncio
+    async def test_issue386_expect_edits_oversized_answer_with_remark_is_not_cut(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        posts, overflow, remark, answer = await self._deliver_long_split_with_remark(
+            monkeypatch,
+            1000,
+            metadata={"expect_edits": True},
+        )
+        bodies = self._all_bodies(posts, overflow)
+        assert all(len(body) <= 4000 for body in bodies)
+        joined = "".join(bodies)
+        delivered_remark = self._remark_prefix_joined(joined, answer)
+        assert joined == f"{delivered_remark}\n\n{answer}"
+
+
 # ---------------------------------------------------------------------------
 # Slice 19o — send_typing + send_image
 # ---------------------------------------------------------------------------

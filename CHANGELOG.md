@@ -8,6 +8,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+### Fixed
+
+- Long split replies now deliver the full answer when a draft remark is prefixed
+  onto the first part and pushes past the message limit. Refs
+  [#386](https://github.com/Satscryption/Hermes-A365/issues/386).
+
 ## [0.9.8] — 2026-11-30
 
 Stricter inbound token validation on Path B, turn-buffer and coalesced-reply
