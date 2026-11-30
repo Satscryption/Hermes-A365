@@ -8,27 +8,16 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
-- Copilot app: undisplayed intent lead-ins are no longer prefixed to long split replies; model remarks about a draft can still appear (#363, follow-up #383).
-- **`hermes-a365 allowlist resolve`** — offline stdin command that prints
-  `A365_ALLOWED_USERS=<object-ids>` via the operator's `az login` (Refs #325).
-- Tests: harness coverage for stream retry limits and delivery cache expiry.
-- Keep the 0.9.x packaging classifiers and the `register --aiteammate` refusal as in 0.9.6; the 1.0 changes return in 1.0.0 (#341, #342).
-
-### Documentation
-
-- Document that Teams no longer offers a Stop control for streamed agent replies
-  and that Stop in the Microsoft 365 Copilot app does not reach the agent
-  (#338). State the Bot Framework streamed-message limit as ten minutes in
-  [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md).
-
-## [0.9.8] — 2026-11-23
+## [0.9.8] — 2026-11-30
 
 Stricter inbound token validation on Path B for the activity's claimed
 channel, turn-buffer and coalesced-reply fixes, Path B allowlist admission,
-doctor update notices, Path B soak preparation, and Teams and Copilot
-delivery fixes.
+doctor update notices, Path B soak preparation, Teams and Copilot
+delivery fixes, offline allowlist resolve, and Teams streaming reference
+updates.
 Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
-#351, #352, #353, #354, #355, #360, #361, and #362, and commit
+#351, #352, #353, #354, #355, #360, #361, #362, #377, #378, #380, and #381,
+and commit
 ``e85a17ad``.
 
 ### Security
@@ -76,6 +65,13 @@ Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
   [#357](https://github.com/Satscryption/Hermes-A365/issues/357),
   [#361](https://github.com/Satscryption/Hermes-A365/pull/361).
 
+- **#363 — Copilot long split replies omit undisplayed intent lead-ins (#378).**
+  Copilot app: undisplayed intent lead-ins are no longer prefixed to long
+  split replies; model remarks about a draft can still appear. Refs follow-up
+  [#383](https://github.com/Satscryption/Hermes-A365/issues/383),
+  [#363](https://github.com/Satscryption/Hermes-A365/issues/363),
+  [#378](https://github.com/Satscryption/Hermes-A365/pull/378).
+
 - **#358 — Teams uninstall retires only the uninstalled conversation record (#362).**
   A user-scoped ``installationUpdate`` remove on the personal Teams 1:1 evicts
   only that chat. A blank ``conversationType`` uses the cached conversation's type before that decision.
@@ -100,6 +96,12 @@ Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
   [#339](https://github.com/Satscryption/Hermes-A365/issues/339),
   [#345](https://github.com/Satscryption/Hermes-A365/pull/345).
 
+- **#341, #342 — 0.9.x packaging classifiers and ``register --aiteammate`` refusal.**
+  Keep the 0.9.x packaging classifiers and the ``register --aiteammate`` refusal as in
+  0.9.6; the 1.0 changes return in 1.0.0. Refs
+  [#341](https://github.com/Satscryption/Hermes-A365/issues/341),
+  [#342](https://github.com/Satscryption/Hermes-A365/issues/342).
+
 ### Added
 
 - **#84 — Path B soak diagnostics for token fill, JWT accept, and idempotency size (#351).**
@@ -116,6 +118,12 @@ Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
   Refs
   [#84](https://github.com/Satscryption/Hermes-A365/issues/84),
   [#353](https://github.com/Satscryption/Hermes-A365/pull/353).
+
+- **#325 — Offline ``allowlist resolve`` via ``az login`` (#381).**
+  Adds ``hermes-a365 allowlist resolve``, an offline stdin command that prints
+  ``A365_ALLOWED_USERS=<object-ids>`` via the operator's ``az login``. Refs
+  [#325](https://github.com/Satscryption/Hermes-A365/issues/325),
+  [#381](https://github.com/Satscryption/Hermes-A365/pull/381).
 
 ### Docs
 
@@ -137,6 +145,14 @@ Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
   [#84](https://github.com/Satscryption/Hermes-A365/issues/84),
   [#355](https://github.com/Satscryption/Hermes-A365/pull/355).
 
+- **#338 — Teams Stop control and streaming time limit (#377).**
+  Document that Teams no longer offers a Stop control for streamed agent replies
+  and that Stop in the Microsoft 365 Copilot app does not reach the agent.
+  State the Bot Framework streamed-message limit as ten minutes in
+  ``references/activity-protocol-shapes.md``. Refs
+  [#338](https://github.com/Satscryption/Hermes-A365/issues/338),
+  [#377](https://github.com/Satscryption/Hermes-A365/pull/377).
+
 ### Tests
 
 - **#301 — Delivery cache reclaim of expired open records (#346).**
@@ -145,6 +161,10 @@ Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
   replacement record, with no production change. Refs
   [#301](https://github.com/Satscryption/Hermes-A365/issues/301),
   [#346](https://github.com/Satscryption/Hermes-A365/pull/346).
+
+- **Harness coverage for stream retry limits and delivery cache expiry (#380).**
+  Adds harness coverage for stream retry limits and delivery cache expiry. Refs
+  [#380](https://github.com/Satscryption/Hermes-A365/pull/380).
 
 ### Known issues
 
