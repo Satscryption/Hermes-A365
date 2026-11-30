@@ -46,12 +46,13 @@ Once an informative stream is open:
   body and the default when the turn record is missing; it is not the usual
   heartbeat line when tool progress is present.
 
-Stream **rotation** (K4): Copilot enforces a **120.0** s informative-stream cap
-(`_TURN_BUFFER_KEEPALIVE_STREAM_CAP_SEC`). The adapter closes and replaces the
-stream at `_keepalive_rotation_age_sec()` (**115.0** s = cap minus
-`_ANSWER_FINAL_STREAM_CAP_MARGIN_SEC` **5.0** s) when no kept answer segments
-block rotation. Expect one keep-alive final on the old `streamId`, then a new
-informative sequence (or plain delivery after rotation when configured).
+Stream **rotation** (K4): the bridge caps its own informative keep-alive stream at **120.0** s
+(`_TURN_BUFFER_KEEPALIVE_STREAM_CAP_SEC`). This is a bridge timer, not a client limit; Microsoft
+documents a 10-minute streaming limit (see `references/activity-protocol-shapes.md`). At
+`_keepalive_rotation_age_sec()` (**115.0** s = cap minus `_ANSWER_FINAL_STREAM_CAP_MARGIN_SEC` **5.0** s)
+the adapter closes the stream with one keep-alive final on the old `streamId`; rotation is not gated
+on kept answer segments. No replacement stream opens: the answer goes out as one plain message
+(`plain_reason=rotated`, #247).
 
 ## S — Copilot Chat smoke (marked fast path)
 
@@ -73,7 +74,7 @@ Path: **B-CC**. Use lead-in + `sleep` probes from walk094 unless noted.
 | K1 | Lead-in + `sleep 40` + short marked answer (walk094 K1) | After client placeholder, informative line shows **tool progress** (`💻 Running …`), not `Working on it.`; heartbeats every **~25 s**; final is answer only | `keep-alive started`, informative POSTs with progress text, `turn reply delivered` | Commentary lead-in must not appear in final (#214) |
 | K2 | Two lead-ins + `sleep 40` + answer (walk094 K2) | Same keep-alive text rules as K1 | Same as K1 | Second lead-in stays informative only |
 | K3 | Lead-in + `sleep` long enough for stream age **~100 s** before answer (walk094 K3) | Progress line on stream throughout; rotation must remain **allowed** before post-tool answer | Stream age approaches cap without spurious “stuck” shell; no duplicate answer bubbles | Pre-#214: rotation blocked when lead-in was kept as answer |
-| K4 | Lead-in + tool **> 120 s** (for example `sleep 130`, walk094 K4) | Near **~115 s** stream age, one rotation close on old id; post-tool answer lands once (stream or plain after rotation per #247) | Rotation final ~115 s (`_keepalive_rotation_age_sec`); cap **120.0** s; `test_walk094_k4_keepalive_rotates_past_two_minute_stream_age_with_leadin` | Exercises stream-cap rotation (#214, #247) |
+| K4 | Lead-in + tool **> 120 s** (for example `sleep 130`, walk094 K4) | Near **~115 s** stream age, one rotation close on old id; no new stream; post-tool answer lands once as a plain message (#247) | Rotation final ~115 s (`_keepalive_rotation_age_sec`); bridge cap **120.0** s; answer as plain send (`plain_reason=rotated`); `test_walk094_k4_keepalive_rotates_past_two_minute_stream_age_with_leadin` | Exercises stream-cap rotation (#214, #247) |
 
 ## T — Teams 1:1 streamed reply Stop (Path A)
 
