@@ -12,10 +12,10 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 Stricter inbound token validation on Path B, turn-buffer and coalesced-reply
 fixes, Path B allowlist admission, doctor update notices, soak preparation,
-and Teams and Copilot delivery fixes, and an offline allowlist resolve command.
+Teams and Copilot delivery fixes, and an offline allowlist resolve command.
 Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
-#351, #352, #353, #354, #355, #360, #361, #362, #377, #378, #380, and #381,
-and commit
+#351, #352, #353, #354, #355, #360, #361, #362, #365, #367, #368, #375,
+#376, #377, #378, #380, and #381, and commit
 ``e85a17ad``.
 
 ### Security
@@ -78,6 +78,22 @@ and commit
   (#156), and proactive send can use the surviving ref. Refs
   [#358](https://github.com/Satscryption/Hermes-A365/issues/358),
   [#362](https://github.com/Satscryption/Hermes-A365/pull/362).
+
+- **Long final replies are delivered in full instead of truncated (#367).**
+  A turn-buffer body over the message limit is split on a paragraph, line,
+  or whitespace boundary and posted in full. Characters are not dropped.
+  An ``expect_edits`` segment may stay one oversized piece until flush, which
+  splits it the same way. Refs
+  [#367](https://github.com/Satscryption/Hermes-A365/pull/367).
+
+- **#364 — Tool progress on the wire omits paths and commands (#376).**
+  Informative posts replace Hermes tool-progress lines with fixed phrases
+  that carry no targets or commands. A tool-progress send with no reply
+  target is accepted and not posted, and a later edit of that id is a no-op.
+  Non-answer stream finals that are tool progress use the same plain summary.
+  Refs
+  [#364](https://github.com/Satscryption/Hermes-A365/issues/364),
+  [#376](https://github.com/Satscryption/Hermes-A365/pull/376).
 
 ### Changed
 

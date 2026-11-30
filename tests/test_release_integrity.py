@@ -510,15 +510,15 @@ def test_live_0_9_8_section_still_parses() -> None:
     assert notes.title == (
         "v0.9.8 \u2014 Stricter inbound token validation on Path B, turn-buffer and "
         "coalesced-reply fixes, Path B allowlist admission, doctor update notices, "
-        "soak preparation, and Teams and Copilot delivery fixes, and an offline "
+        "soak preparation, Teams and Copilot delivery fixes, and an offline "
         "allowlist resolve command."
     )
     assert len(notes.title) <= mod.TITLE_LIMIT
     assert not notes.title.endswith("...")
     assert (
         "Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,\n"
-        "#351, #352, #353, #354, #355, #360, #361, #362, #377, #378, #380, and #381,\n"
-        "and commit\n"
+        "#351, #352, #353, #354, #355, #360, #361, #362, #365, #367, #368, #375,\n"
+        "#376, #377, #378, #380, and #381, and commit\n"
         "``e85a17ad``."
     ) in notes.body
     assert "2026-11-30" in notes.body
