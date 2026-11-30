@@ -10,11 +10,9 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [0.9.8] — 2026-11-30
 
-Stricter inbound token validation on Path B for the activity's claimed
-channel, turn-buffer and coalesced-reply fixes, Path B allowlist admission,
-doctor update notices, Path B soak preparation, Teams and Copilot
-delivery fixes, offline allowlist resolve, and Teams streaming reference
-updates.
+Stricter inbound token validation on Path B, turn-buffer and coalesced-reply
+fixes, Path B allowlist admission, doctor update notices, soak preparation,
+and Teams and Copilot delivery fixes, and an offline allowlist resolve command.
 Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,
 #351, #352, #353, #354, #355, #360, #361, #362, #377, #378, #380, and #381,
 and commit

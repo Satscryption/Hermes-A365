@@ -508,18 +508,20 @@ def test_live_0_9_8_section_still_parses() -> None:
 
     assert notes.version == "0.9.8"
     assert notes.title == (
-        "v0.9.8 \u2014 Stricter inbound token validation on Path B for the activity's "
-        "claimed channel, turn-buffer and coalesced-reply fixes, Path B allowlist "
-        "admission, doctor update notices, Path B soak preparation, and Teams and "
-        "Copilot delivery fixes."
+        "v0.9.8 \u2014 Stricter inbound token validation on Path B, turn-buffer and "
+        "coalesced-reply fixes, Path B allowlist admission, doctor update notices, "
+        "soak preparation, and Teams and Copilot delivery fixes, and an offline "
+        "allowlist resolve command."
     )
     assert len(notes.title) <= mod.TITLE_LIMIT
+    assert not notes.title.endswith("...")
     assert (
         "Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,\n"
-        "#351, #352, #353, #354, #355, #360, #361, and #362, and commit\n"
+        "#351, #352, #353, #354, #355, #360, #361, #362, #377, #378, #380, and #381,\n"
+        "and commit\n"
         "``e85a17ad``."
     ) in notes.body
-    assert "2026-11-23" in notes.body
+    assert "2026-11-30" in notes.body
 
 
 def test_unreleased_heading_is_not_a_release_section(tmp_path: Path) -> None:
