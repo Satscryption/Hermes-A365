@@ -10,9 +10,10 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ### Fixed
 
-- **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged.**
+- **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged (#389).**
   Remarks sent as part of the answer itself are not covered. Refs
-  [#383](https://github.com/Satscryption/Hermes-A365/issues/383).
+  [#383](https://github.com/Satscryption/Hermes-A365/issues/383),
+  [#389](https://github.com/Satscryption/Hermes-A365/pull/389).
 
 ## [0.9.8] — 2026-11-30
 
