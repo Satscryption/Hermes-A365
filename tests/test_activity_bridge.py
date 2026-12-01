@@ -3492,11 +3492,12 @@ class TestSenderAllowlistPathBWarning:
             assert warning is not None
             assert expected_prefix in warning
             assert (
-                "are resolved through Microsoft Graph with User.ReadBasic.All (application)"
+                "are resolved through Microsoft Graph with User.Read.All (application)"
                 in warning
             )
             assert "activities carry object IDs (aadObjectId)" in warning
             assert "otherwise they match nobody on Path B" in warning
+            assert "hermes-a365 allowlist resolve" in warning
             assert all(entry not in warning for entry in users)
 
 

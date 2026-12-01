@@ -259,8 +259,9 @@ def test_security_md_documents_d4_window() -> None:
 )
 def test_path_b_allowlist_documents_graph_application_permission(relative_path: str) -> None:
     text = (REPO_ROOT / relative_path).read_text()
-    assert "User.ReadBasic.All" in text
+    assert "User.Read.All" in text
     assert "application, admin consent" in text
     assert "A365_BF_APP_ID" in text
     assert "else the blueprint" in text
     assert "match no Path B sender" in text
+    assert "hermes-a365 allowlist resolve" in text
