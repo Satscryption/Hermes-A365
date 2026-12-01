@@ -176,3 +176,41 @@ def test_user_lookup_guard_message_has_no_url_or_entry():
         with pytest.raises(ValueError) as exc:
             assert_user_lookup_url(bad)
         assert UPN not in str(exc.value) and "graph.microsoft.com" not in str(exc.value)
+
+
+@pytest.mark.parametrize(
+    "stdout",
+    ["[]", "5", json.dumps({"value": 5}), json.dumps({"value": None}), '{"value": "x"}'],
+    ids=["list", "number", "value-int", "value-null", "value-str"],
+)
+def test_cli_allowlist_resolve_malformed_graph_json_fails_closed(monkeypatch, capsys, stdout):
+    fake, calls = _fake_az([(0, stdout, "")])
+    monkeypatch.setattr(subprocess, "run", fake)
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"{UPN}\n"))
+    try:
+        rc = cli.main(["allowlist", "resolve"])
+    except Exception as exc:  # a traceback is the regression this test pins
+        rc = type(exc).__name__
+    out, err = capsys.readouterr()
+    assert rc == 4
+    assert "A365_ALLOWED_USERS" not in out
+    assert err == "allowlist resolve: entry 1 unavailable; no list printed\n"
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", ["az-missing", "non-json"])
+def test_cli_allowlist_resolve_az_missing_or_non_json_fails_closed(monkeypatch, capsys, case):
+    if case == "az-missing":
+
+        def fake(*_a, **_k):
+            raise FileNotFoundError(2, "No such file", UPN)
+
+        monkeypatch.setattr(subprocess, "run", fake)
+    else:
+        monkeypatch.setattr(subprocess, "run", _fake_az([(0, f"not json {UPN}", "")])[0])
+    monkeypatch.setattr("sys.stdin", io.StringIO(f"{UPN}\n"))
+    rc = cli.main(["allowlist", "resolve"])
+    out, err = capsys.readouterr()
+    assert rc == 4
+    assert "A365_ALLOWED_USERS" not in out
+    assert UPN not in err and "zz-canary" not in err

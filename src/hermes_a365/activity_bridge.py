@@ -1656,9 +1656,11 @@ def sender_allowlist_path_b_warning(policy: SenderAllowlist) -> str | None:
     else:
         prefix = f"A365_ALLOWED_USERS contains {alias_count} UPN/email entries"
     return (
-        f"{prefix}; Path B activities carry object IDs (aadObjectId). UPN/email entries "
-        "are resolved through Microsoft Graph with User.ReadBasic.All (application); "
-        "otherwise they match nobody on Path B."
+        f"{prefix}; Path B activities carry object IDs (aadObjectId). Recommended: replace "
+        "them with the object IDs printed by `hermes-a365 allowlist resolve`. If kept, "
+        "UPN/email entries are resolved through Microsoft Graph with User.Read.All "
+        "(application) only when that permission has admin consent (the documented "
+        "least-privileged permission for this lookup); otherwise they match nobody on Path B."
     )
 
 
@@ -1723,7 +1725,8 @@ class UpnObjectIdResolver:
         log(
             "resolved %d of %d UPN/email allowlist entries to object IDs; "
             "%d unresolved entries match no Path B sender "
-            "(Graph User.ReadBasic.All application permission required)",
+            "(runtime resolution needs Graph User.Read.All application permission "
+            "with admin consent; or use `hermes-a365 allowlist resolve`)",
             resolved,
             len(self._cache),
             len(self._cache) - resolved,
