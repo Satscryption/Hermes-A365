@@ -7417,10 +7417,10 @@ class Agent365Adapter(BasePlatformAdapter):
         if not self._turn_has_marked_answer(buf, turn):
             return []
         seq = str(turn.get("seq") or "")
+        turn_segments = _turn_segments_for_seq(list(buf.get("segments") or []), seq)
+        last_progress = _last_tool_progress_index(turn_segments)
         pending: list[dict[str, str]] = []
-        for segment in buf.get("segments") or []:
-            if str(segment.get("turn") or "") != seq:
-                continue
+        for index, segment in enumerate(turn_segments):
             if self._turn_buffer_segment_kind(segment) != "commentary":
                 continue
             if segment.get("informative_displayed"):
@@ -7428,6 +7428,8 @@ class Agent365Adapter(BasePlatformAdapter):
             text = str(segment.get("text") or "").strip()
             if not text or _is_hermes_tool_progress_segment(text):
                 continue
+            if last_progress is not None and index <= last_progress:
+                continue  # #383
             if _segment_is_intent_preamble(text):
                 continue
             pending.append(segment)

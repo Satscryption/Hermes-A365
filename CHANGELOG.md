@@ -8,6 +8,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+### Fixed
+
+- **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged.**
+  Remarks sent as part of the answer itself are not covered. Refs
+  [#383](https://github.com/Satscryption/Hermes-A365/issues/383).
+
 ## [0.9.8] — 2026-11-30
 
 Stricter inbound token validation on Path B, turn-buffer and coalesced-reply

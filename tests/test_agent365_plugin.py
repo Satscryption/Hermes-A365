@@ -7512,14 +7512,17 @@ class TestIssue363DraftRemarks:
             metadata={"expect_edits": True},
         )
         if path == "long_split_commentary":
+            await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
             await a.send(chat_id=chat, content=sentence, reply_to=None)
         else:
             await a.send(**marked_send)
-        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+            await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
         await a.send(chat_id=chat, content=tail, reply_to=f"act-{slug}")
         await a.on_processing_complete(event, outcome="success")
         posted = self._posted_text(posts, overflow)
         assert sentence in posted
+        if path == "long_split_commentary":
+            assert posted.startswith(f"{sentence}\n\n1. Section 1")
 
     @pytest.mark.asyncio
     async def test_issue363_mixed_remark_and_answer_segment_delivered_intact(
@@ -7553,6 +7556,224 @@ class TestIssue363DraftRemarks:
         await a.on_processing_complete(event, outcome="success")
         final = next(body for body in posts if body.get("type") == "message")
         assert final["text"] == content
+
+
+class TestIssue383WorkingTextByPosition:
+    _ISSUE383_REMARK = (
+        "The draft runs past the target length, so I am trimming section 4."
+    )
+
+    @staticmethod
+    def _long_answer() -> str:
+        return TestIssue363DraftRemarks._long_answer()
+
+    @staticmethod
+    def _posted_text(posts: list[dict[str, Any]], overflow: list[str]) -> str:
+        return TestIssue363DraftRemarks._posted_text(posts, overflow)
+
+    @staticmethod
+    def _wire_long_split(
+        monkeypatch: pytest.MonkeyPatch,
+        a: Any,
+        inbound: dict[str, Any],
+    ) -> tuple[TestEditMessage, list[dict[str, Any]], list[str]]:
+        return TestIssue363DraftRemarks._wire_long_split(monkeypatch, a, inbound)
+
+    @pytest.mark.asyncio
+    async def test_issue383_unscoped_draft_remark_before_tool_omitted_from_long_split_reply(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._ISSUE383_REMARK
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-before-tool"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-bt")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        answer = self._long_answer()
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-bt",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-bt")
+        await a.on_processing_complete(event, outcome="success")
+        message_texts = [
+            str(body.get("text") or "") for body in posts if body.get("type") == "message"
+        ]
+        assert message_texts
+        assert message_texts[0].startswith("1. Section 1")
+        assert not any(remark in text for text in message_texts)
+        assert self._posted_text(posts, overflow) == answer
+
+    @pytest.mark.asyncio
+    async def test_issue383_remark_between_two_progress_lines_omitted_from_split_reply(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._ISSUE383_REMARK
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-between-progress"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-bp")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        answer = self._long_answer()
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-bp",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-bp")
+        await a.on_processing_complete(event, outcome="success")
+        assert self._posted_text(posts, overflow) == answer
+
+    @pytest.mark.asyncio
+    async def test_issue383_short_tool_reply_omits_undisplayed_unscoped_remark(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        helpers = TestEditMessage()
+        remark = self._ISSUE383_REMARK
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-short-throttle"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-st")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        helpers._wire_adapter(a, inbound=inbound)
+        helpers._patch_token_mint(monkeypatch)
+        monkeypatch.setattr(adapter_mod, "_STREAMING_MIN_GAP_SEC", 0)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_FIRST_SEC", 0)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_INTERVAL_SEC", 3600)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_DISABLE_SLEEPER", True)
+        a._copilot_min_stream_age_before_final_sec = 0.0
+        posts: list[dict[str, Any]] = []
+        answer = "Done."
+
+        async def post(*_args: Any, **kwargs: Any) -> MagicMock:
+            body = kwargs["json"]
+            posts.append(body)
+            entity = (body.get("entities") or [{}])[0]
+            if entity.get("streamType") == "informative" and "streamId" not in entity:
+                return helpers._http_result(201, "ka-383-st")
+            if (
+                entity.get("streamType") == "informative"
+                and body.get("text") == remark
+            ):
+                return MagicMock(status_code=429, text="throttled", json=lambda: {})
+            if entity.get("streamType") == "final":
+                return helpers._http_result(202)
+            return helpers._http_result(202)
+
+        a._http_client.post = post
+        event = _StubMessageEvent(
+            text="done",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-st",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        buf = a._turn_buffers[chat]
+        for segment in buf.get("segments") or []:
+            if str(segment.get("text") or "") == remark:
+                segment["informative_displayed"] = False
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-st")
+        turn = a._keepalive_turn(buf)
+        assert turn is not None
+        prefix_segments = a._answer_informative_prefix_segments(buf, turn)
+        prefix_texts = [str(segment.get("text") or "") for segment in prefix_segments]
+        assert remark not in prefix_texts
+        await a.on_processing_complete(event, outcome="success")
+        finals = [
+            str(body.get("text") or "")
+            for body in posts
+            if (body.get("entities") or [{}])[0].get("streamType") == "final"
+        ]
+        message_texts = [
+            str(body.get("text") or "") for body in posts if body.get("type") == "message"
+        ]
+        delivered = finals[-1] if finals else (message_texts[-1] if message_texts else "")
+        assert delivered == answer
+        assert not any(remark in text for text in finals + message_texts)
+
+    @pytest.mark.asyncio
+    async def test_issue383_post_tool_undisplayed_commentary_still_prefixed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._ISSUE383_REMARK
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-post-tool"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-pt")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        answer = self._long_answer()
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-pt",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-pt")
+        await a.on_processing_complete(event, outcome="success")
+        posted = self._posted_text(posts, overflow)
+        assert posted.startswith(f"{remark}\n\n1. Section 1")
+
+    @pytest.mark.asyncio
+    async def test_issue383_no_tool_undisplayed_commentary_still_prefixed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._ISSUE383_REMARK
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-no-tool"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-nt")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        answer = self._long_answer()
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-nt",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-nt")
+        await a.on_processing_complete(event, outcome="success")
+        posted = self._posted_text(posts, overflow)
+        assert posted.startswith(f"{remark}\n\n1. Section 1")
+
+    @pytest.mark.asyncio
+    async def test_issue383_marked_pre_tool_text_still_joined_unchanged(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fact = "In short, the capital of France is Paris."
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-383-marked-pre"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-383-mp")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        answer = self._long_answer()
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-383-mp",
+        )
+        await a.on_processing_start(event)
+        await a.send(
+            chat_id=chat,
+            content=fact,
+            reply_to="act-383-mp",
+            metadata={"expect_edits": True},
+        )
+        await a.send(chat_id=chat, content=_HERMES_PROGRESS_LINE, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-383-mp")
+        await a.on_processing_complete(event, outcome="success")
+        posted = self._posted_text(posts, overflow)
+        assert posted == f"{fact}\n\n{answer}"
 
 
 # ---------------------------------------------------------------------------
