@@ -7932,6 +7932,215 @@ class TestIssue386PrefixOverflow(TestIssue363DraftRemarks):
         assert overflow, "prefix carry should be plain-posted after already-completed without landing"
         assert "".join(overflow) == f"{remark}\n\n{answer}"
 
+    @pytest.mark.asyncio
+    async def test_issue386_plain_split_failure_restores_merged_carry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-split-restore"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-386-sr")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        remark = TestIssue366LongFinalReply._body(1000)
+        answer = self._long_answer()
+        bridge = adapter_mod._import_bridge()
+        plain_calls = {"n": 0}
+        monkeypatch.setattr(type(a), "MAX_MESSAGE_LENGTH", 3500)
+
+        async def send_reply(**kwargs: Any) -> None:
+            plain_calls["n"] += 1
+            if plain_calls["n"] == 1:
+                raise RuntimeError("plain post failed")
+            overflow.append(kwargs["reply"]["text"])
+
+        monkeypatch.setattr(bridge, "send_reply", send_reply)
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-386-sr",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_RETRY_DELAY_SEC", 0)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-sr")
+        await a.on_processing_complete(event, outcome="success")
+        assert plain_calls["n"] == 1
+        assert a._turn_buffers.get(chat)
+        await asyncio.sleep(0.05)
+        await a._flush_turn_buffer(chat)
+        assert "".join(self._all_bodies(posts, overflow)) == f"{remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_plain_due_uncertain_stashes_prefix_carry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hermes_a365.plugin.turn_buffer_answer_delivery import set_may_have_landed
+
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-plain-due"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-386-pd")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        remark = TestIssue366LongFinalReply._body(1000)
+        answer = self._long_answer()
+
+        async def post(*_args: Any, **kwargs: Any) -> MagicMock:
+            posts.append(kwargs["json"])
+            entity = (kwargs["json"].get("entities") or [{}])[0]
+            if entity.get("streamType") == "informative" and "streamId" not in entity:
+                return TestEditMessage._http_result(201, "ka-386-pd")
+            if entity.get("streamType") == "final":
+                buf = a._turn_buffers.get(chat)
+                if buf is not None:
+                    turn = next(t for t in buf["turns"] if isinstance(t, dict))
+                    set_may_have_landed(a._delivery_record(buf, turn))
+                return MagicMock(
+                    status_code=403,
+                    text="exceeded",
+                    json=lambda: {"error": {"message": "exceeded streaming time"}},
+                )
+            return TestEditMessage._http_result(202, "ka-386-pd")
+
+        a._http_client.post = post
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-386-pd",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-pd")
+        buf = a._turn_buffers[chat]
+        set_may_have_landed(a._delivery_record(buf, buf["turns"][0]))
+        await a.on_processing_complete(event, outcome="success")
+        assert "".join(self._all_bodies(posts, overflow)) == f"{remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_final_read_timeout_preserves_full_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+        from hermes_a365.plugin.turn_buffer_answer_delivery import set_may_have_landed
+
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-read-to"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-386-rt")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        remark = TestIssue366LongFinalReply._body(1000)
+        answer = self._long_answer()
+
+        async def post(*_args: Any, **kwargs: Any) -> MagicMock:
+            posts.append(kwargs["json"])
+            entity = (kwargs["json"].get("entities") or [{}])[0]
+            if entity.get("streamType") == "informative" and "streamId" not in entity:
+                return TestEditMessage._http_result(201, "ka-386-rt")
+            if entity.get("streamType") == "final":
+                buf = a._turn_buffers.get(chat)
+                if buf is not None:
+                    turn = next(t for t in buf["turns"] if isinstance(t, dict))
+                    set_may_have_landed(a._delivery_record(buf, turn))
+                raise httpx.ReadTimeout("The read operation timed out")
+            return TestEditMessage._http_result(202, "ka-386-rt")
+
+        a._http_client.post = post
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-386-rt",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-rt")
+        await a.on_processing_complete(event, outcome="success")
+        assert "".join(self._all_bodies(posts, overflow)) == f"{remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_two_not_sent_finals_then_success_full_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-ns-eq"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-386-ns-eq")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        remark = TestIssue366LongFinalReply._body(1000)
+        answer = self._long_answer()
+        finals = {"n": 0}
+
+        async def post(*_args: Any, **kwargs: Any) -> MagicMock:
+            posts.append(kwargs["json"])
+            entity = (kwargs["json"].get("entities") or [{}])[0]
+            if entity.get("streamType") == "final":
+                finals["n"] += 1
+                if finals["n"] <= 2:
+                    return MagicMock(status_code=None, text="", json=lambda: {})
+                return TestEditMessage._http_result(202, "ka-386-ns-eq")
+            if entity.get("streamType") == "informative" and "streamId" not in entity:
+                return TestEditMessage._http_result(201, "ka-386-ns-eq")
+            return TestEditMessage._http_result(202, "ka-386-ns-eq")
+
+        a._http_client.post = post
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-386-ns-eq",
+        )
+        await a.on_processing_start(event)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_RETRY_DELAY_SEC", 0)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-ns-eq")
+        await a.on_processing_complete(event, outcome="success")
+        await asyncio.sleep(0.2)
+        assert finals["n"] >= 3
+        final_texts = [
+            str(b.get("text") or "")
+            for b in posts
+            if (b.get("entities") or [{}])[0].get("streamType") == "final"
+        ]
+        assert final_texts
+        assert "".join([final_texts[-1]] + overflow) == f"{remark}\n\n{answer}"
+
+    @pytest.mark.asyncio
+    async def test_issue386_retry_exhausted_uncertain_preserves_full_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from hermes_a365.plugin.turn_buffer_answer_delivery import set_may_have_landed
+
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-retry-unc"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-386-ru")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        _, posts, overflow = self._wire_long_split(monkeypatch, a, inbound)
+        remark = TestIssue366LongFinalReply._body(1000)
+        answer = self._long_answer()
+
+        async def post(*_args: Any, **kwargs: Any) -> MagicMock:
+            posts.append(kwargs["json"])
+            entity = (kwargs["json"].get("entities") or [{}])[0]
+            if entity.get("streamType") == "informative" and "streamId" not in entity:
+                return TestEditMessage._http_result(201, "ka-386-ru")
+            if entity.get("streamType") == "final":
+                return MagicMock(
+                    status_code=403,
+                    text="exceeded",
+                    json=lambda: {"error": {"message": "exceeded streaming time"}},
+                )
+            return TestEditMessage._http_result(202, "ka-386-ru")
+
+        a._http_client.post = post
+        event = _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-386-ru",
+        )
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-ru")
+        buf = a._turn_buffers[chat]
+        set_may_have_landed(a._delivery_record(buf, buf["turns"][0]))
+        await a.on_processing_complete(event, outcome="success")
+        assert "".join(self._all_bodies(posts, overflow)) == f"{remark}\n\n{answer}"
 
 # ---------------------------------------------------------------------------
 # Slice 19o — send_typing + send_image

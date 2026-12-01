@@ -8942,6 +8942,7 @@ class Agent365Adapter(BasePlatformAdapter):
         record: dict[str, Any],
         *,
         chunk_segment_ids: list[str],
+        prefix_carry: str = "",
     ) -> tuple[str, str | None]:
         stream = self._keepalive_stream(buf)
         stream_id = str(stream.get("stream_id") or "")
@@ -8954,6 +8955,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 stream_id=stream_id,
                 context="user cancelled",
                 chunk_segment_ids=chunk_segment_ids,
+                prefix_carry=prefix_carry,
             )
         if record.get("had_landed"):
             if record.get("answer_final_settled"):
@@ -8991,6 +8993,7 @@ class Agent365Adapter(BasePlatformAdapter):
         record: dict[str, Any],
         *,
         chunk_segment_ids: list[str],
+        prefix_carry: str = "",
     ) -> tuple[str, str | None] | None:
         from hermes_a365.plugin.turn_buffer_answer_delivery import (
             closed_by_turn_key,
@@ -9029,6 +9032,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     stream_id=stream_id,
                     context="forced plain after stream retries",
                     chunk_segment_ids=chunk_segment_ids,
+                    prefix_carry=prefix_carry,
                 )
             if stream_id and (
                 stream_id == record.get("bound_stream_id") or closed_by == f"turn:{turn_key}"
@@ -9044,7 +9048,7 @@ class Agent365Adapter(BasePlatformAdapter):
             return ("fallback", reason)
         if stream.get("stopped"):
             return self._apply_user_cancel(
-                chat_id, buf, turn, record, chunk_segment_ids=chunk_segment_ids
+                chat_id, buf, turn, record, chunk_segment_ids=chunk_segment_ids, prefix_carry=prefix_carry
             )
         other_key = closed_by_turn_key(closed_by)
         if other_key and other_key != turn_key:
@@ -9068,6 +9072,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     stream_id=stream_id,
                     context="unknown stream closer",
                     chunk_segment_ids=chunk_segment_ids,
+                    prefix_carry=prefix_carry,
                 )
             logger.warning(
                 "agent365 turn buffer answer plain fallback: chat_id=%s "
@@ -9284,16 +9289,6 @@ class Agent365Adapter(BasePlatformAdapter):
         record["not_sent_probes_left"] = 1
         record["may_have_landed_probes_left"] = 1
 
-        early = self._answer_deliver_pre_post(
-            chat_id,
-            buf,
-            turn,
-            record,
-            chunk_segment_ids=chunk_segment_ids,
-        )
-        if early is not None:
-            return early
-
         buf["answer_final_in_progress"] = True
         self._cancel_segment_informative_task(buf)
         await self._flush_undisplayed_informative_for_turn_locked(
@@ -9315,6 +9310,18 @@ class Agent365Adapter(BasePlatformAdapter):
                 for segment in prefix_segments:
                     segment.pop("informative_displayed", None)
 
+        early = self._answer_deliver_pre_post(
+            chat_id,
+            buf,
+            turn,
+            record,
+            chunk_segment_ids=chunk_segment_ids,
+            prefix_carry=prefix_carry,
+        )
+        if early is not None:
+            _clear_prefix_informative_unless_settled()
+            return early
+
         plain_route = await self._maybe_route_plain_turn_answer(
             chat_id,
             buf,
@@ -9324,7 +9331,6 @@ class Agent365Adapter(BasePlatformAdapter):
             prefix_carry=prefix_carry,
         )
         if plain_route is not None:
-            _clear_prefix_informative_unless_settled()
             return plain_route
 
         stream = self._keepalive_stream(buf)
@@ -9378,6 +9384,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 turn,
                 record,
                 chunk_segment_ids=chunk_segment_ids,
+                prefix_carry=prefix_carry,
             )
             if early is not None:
                 _clear_prefix_informative_unless_settled()
@@ -9402,6 +9409,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 turn,
                 record,
                 chunk_segment_ids=chunk_segment_ids,
+                prefix_carry=prefix_carry,
             )
             if early is not None:
                 return early
@@ -10749,8 +10757,11 @@ class Agent365Adapter(BasePlatformAdapter):
                             self._bump_answer_delivered_epoch(buf)
                             self._release_copilot_member_added_for_turn(chat_id, turn)
                             continue
-                        if plain_carry_popped and not buf.get("answer_prefix_carry"):
-                            buf["answer_prefix_carry"] = plain_carry_popped
+                        if plain_carry_popped:
+                            tail = str(buf.get("answer_prefix_carry") or "")
+                            buf["answer_prefix_carry"] = (
+                                plain_carry_popped + content + tail if tail else plain_carry_popped
+                            )
                         logger.warning(
                             "agent365 turn buffer flush failed: chat_id=%s error=%s",
                             chat_id,
