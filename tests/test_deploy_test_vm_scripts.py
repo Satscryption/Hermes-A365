@@ -14,6 +14,8 @@ SCRIPTS = ROOT / "deploy" / "test-vm" / "scripts"
 CLOUD_INIT = ROOT / "deploy" / "test-vm" / "cloud-init.yaml.tftpl"
 APP = "11111111-2222-3333-4444-55555555555a"
 TENANT = "66666666-7777-8888-9999-000000000000"
+SUB = "00000000-0000-0000-0000-000000000001"
+SUB_ENV = {"ARM_SUBSCRIPTION_ID": SUB}
 
 STUB = r"""#!/usr/bin/env python3
 import json, os, sys
@@ -274,7 +276,11 @@ CLEAN = [
 
 def test_leftovers_clean(tmp_path):
     proc, calls = run(
-        tmp_path, "check-leftovers.sh", ["example-walk", "example-walk-vm_disk1_0123abcd"], CLEAN
+        tmp_path,
+        "check-leftovers.sh",
+        ["example-walk", "example-walk-vm_disk1_0123abcd"],
+        CLEAN,
+        SUB_ENV,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert mutating(calls) == []
@@ -294,7 +300,7 @@ def test_leftovers_clean(tmp_path):
 
 def test_leftover_disk_fails(tmp_path):
     rules = [["resource list --resource-type Microsoft.Compute/disks", "1", 0], *CLEAN]
-    proc, _ = run(tmp_path, "check-leftovers.sh", ["example-walk"], rules)
+    proc, _ = run(tmp_path, "check-leftovers.sh", ["example-walk"], rules, SUB_ENV)
     assert proc.returncode == 1
     assert "LEFTOVER OS disks: 1" in proc.stdout
 
@@ -307,7 +313,11 @@ def test_leftover_group_and_tag(tmp_path):
         *CLEAN,
     ]
     proc, _ = run(
-        tmp_path, "check-leftovers.sh", ["example-walk"], rules, {"LEFTOVER_TAG": "walk=1"}
+        tmp_path,
+        "check-leftovers.sh",
+        ["example-walk"],
+        rules,
+        {**SUB_ENV, "LEFTOVER_TAG": "walk=1"},
     )
     assert proc.returncode == 1
     assert "LEFTOVER resource group example-walk-bot-rg" in proc.stdout
@@ -316,9 +326,85 @@ def test_leftover_group_and_tag(tmp_path):
 
 @pytest.mark.parametrize("args", [["AB"], ["example-walk", "bad'name"], []])
 def test_leftovers_rejects_bad_input(tmp_path, args):
-    proc, calls = run(tmp_path, "check-leftovers.sh", args, CLEAN)
+    proc, calls = run(tmp_path, "check-leftovers.sh", args, CLEAN, SUB_ENV)
     assert proc.returncode == 2
     assert calls == []
+
+
+def test_leftovers_every_az_call_has_subscription(tmp_path):
+    rules = [
+        ["group exists -n example-walk-bot-rg", "true", 0],
+        ["resource list --tag walk=1", "0", 0],
+        ["group list --tag walk=1", "0", 0],
+        *CLEAN,
+    ]
+    proc, calls = run(
+        tmp_path,
+        "check-leftovers.sh",
+        ["--subscription", SUB, "example-walk"],
+        rules,
+        {"LEFTOVER_TAG": "walk=1"},
+    )
+    assert proc.returncode == 1
+    az_calls = [c for c in calls if c[0] == "az"]
+    assert len(az_calls) == 6
+    for c in az_calls:
+        assert c[-2:] == ["--subscription", SUB]
+
+
+def test_leftovers_refuses_without_subscription(tmp_path):
+    proc, calls = run(tmp_path, "check-leftovers.sh", ["example-walk"], CLEAN)
+    assert proc.returncode == 2
+    assert calls == []
+
+    proc, calls = run(
+        tmp_path,
+        "check-leftovers.sh",
+        ["--subscription", "not-a-guid", "example-walk"],
+        CLEAN,
+    )
+    assert proc.returncode == 2
+    assert calls == []
+    assert "not-a-guid" not in proc.stdout and "not-a-guid" not in proc.stderr
+
+
+def test_rg_tags_missing_key_fails(tmp_path):
+    rules = [
+        [
+            "group show -n example-walk-rg --query tags",
+            '{"purpose": "example-walk", "owner": "example-team"}',
+            0,
+        ]
+    ]
+    proc, calls = run(
+        tmp_path,
+        "check-rg-tags.sh",
+        ["--subscription", SUB, "example-walk-rg", "purpose", "owner", "deadline"],
+        rules,
+    )
+    assert proc.returncode == 1
+    assert "missing tag key: deadline" in proc.stdout
+    for c in calls:
+        assert c[0] == "az"
+        assert c[-2:] == ["--subscription", SUB]
+
+    rules_all = [
+        [
+            "group show -n example-walk-rg --query tags",
+            '{"purpose": "example-walk", "owner": "example-team", "deadline": "example-date"}',
+            0,
+        ]
+    ]
+    proc, calls = run(
+        tmp_path,
+        "check-rg-tags.sh",
+        ["example-walk-rg", "purpose", "owner", "deadline"],
+        rules_all,
+        SUB_ENV,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert len(calls) == 1
+    assert calls[0][-2:] == ["--subscription", SUB]
 
 
 def render_runcmd_items():

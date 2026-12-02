@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
 # Read-only leftover check after terraform destroy. Never changes anything.
 #
-# Usage: scripts/check-leftovers.sh NAME_PREFIX [OS_DISK_NAME]
-# OS_DISK_NAME is the value of `terraform output -raw os_disk_name`, recorded
-# before destroy. Azure names OS disks differently between builds, so disks are
-# matched on that recorded name or on the VM name prefix, never on a fixed word.
-# Optional env LEFTOVER_TAG=key=value also checks resources and groups by tag.
-# Exit 0 when clean, 1 when anything is left, 2 on bad input.
+# Usage: scripts/check-leftovers.sh [--subscription <id>] NAME_PREFIX [OS_DISK_NAME]
+# Subscription via --subscription or ARM_SUBSCRIPTION_ID. Optional LEFTOVER_TAG. Exits 0/1/2.
 set -euo pipefail
 
-[[ $# -ge 1 && $# -le 2 ]] || { echo "usage: $0 NAME_PREFIX [OS_DISK_NAME]" >&2; exit 2; }
+guid='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
+sub=${ARM_SUBSCRIPTION_ID:-}
+[[ $# -ge 2 && $1 == --subscription ]] && { sub=$2; shift 2; }
+[[ $sub =~ $guid ]] || { echo "subscription must be set via --subscription or ARM_SUBSCRIPTION_ID" >&2; exit 2; }
+az() { command az "$@" --subscription "$sub"; }
+
+[[ $# -ge 1 && $# -le 2 ]] || { echo "usage: $0 [--subscription <id>] NAME_PREFIX [OS_DISK_NAME]" >&2; exit 2; }
 prefix=$1
 disk=${2:-}
 [[ $prefix =~ ^[a-z0-9-]{3,20}$ ]] || { echo "NAME_PREFIX must match ^[a-z0-9-]{3,20}$" >&2; exit 2; }
