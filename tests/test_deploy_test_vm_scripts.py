@@ -368,6 +368,26 @@ def test_leftovers_refuses_without_subscription(tmp_path):
     assert "not-a-guid" not in proc.stdout and "not-a-guid" not in proc.stderr
 
 
+def test_leftovers_lone_subscription_flag_fails_closed(tmp_path):
+    proc, calls = run(tmp_path, "check-leftovers.sh", ["--subscription"], CLEAN, SUB_ENV)
+    assert proc.returncode == 2
+    assert calls == []
+    assert SUB not in proc.stdout and SUB not in proc.stderr
+
+
+def test_rg_tags_lone_subscription_flag_fails_closed(tmp_path):
+    proc, calls = run(
+        tmp_path,
+        "check-rg-tags.sh",
+        ["--subscription"],
+        CLEAN,
+        SUB_ENV,
+    )
+    assert proc.returncode == 2
+    assert calls == []
+    assert SUB not in proc.stdout and SUB not in proc.stderr
+
+
 def test_rg_tags_missing_key_fails(tmp_path):
     rules = [
         [

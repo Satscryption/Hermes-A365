@@ -4,7 +4,7 @@
 set -euo pipefail
 guid='^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$'
 sub=${ARM_SUBSCRIPTION_ID:-}
-[[ $# -ge 2 && $1 == --subscription ]] && { sub=$2; shift 2; }
+[[ ${1:-} == --subscription ]] && { [[ $# -ge 2 ]] || { echo "subscription must be set via --subscription or ARM_SUBSCRIPTION_ID" >&2; exit 2; }; sub=$2; shift 2; }
 [[ $sub =~ $guid ]] || { echo "subscription must be set via --subscription or ARM_SUBSCRIPTION_ID" >&2; exit 2; }
 az() { command az "$@" --subscription "$sub"; }
 [[ $# -ge 2 ]] || { echo "usage: $0 [--subscription <id>] RESOURCE_GROUP KEY [KEY...]" >&2; exit 2; }
