@@ -10,7 +10,7 @@ az() { command az "$@" --subscription "$sub"; }
 [[ $# -ge 2 ]] || { echo "usage: $0 [--subscription <id>] RESOURCE_GROUP KEY [KEY...]" >&2; exit 2; }
 rg=$1; shift
 [[ $rg =~ ^[A-Za-z0-9_.-]{1,90}$ ]] || { echo "RESOURCE_GROUP has unexpected characters" >&2; exit 2; }
-for k; do [[ $k =~ ^[a-zA-Z0-9_.-]{1,512}$ ]] || { echo "tag key has unexpected characters" >&2; exit 2; }; done
+for k; do [[ $k =~ ^[a-zA-Z0-9_.-]+$ && ${#k} -le 512 ]] || { echo "tag key has unexpected characters" >&2; exit 2; }; done
 tags_json=$(az group show -n "$rg" --query tags -o json)
 missing=0
 for k; do jq -e --arg k "$k" '(. // {}) | has($k)' <<<"$tags_json" >/dev/null || { echo "missing tag key: $k"; missing=1; }; done

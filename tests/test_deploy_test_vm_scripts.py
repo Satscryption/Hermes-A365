@@ -385,7 +385,42 @@ def test_rg_tags_lone_subscription_flag_fails_closed(tmp_path):
     )
     assert proc.returncode == 2
     assert calls == []
+    assert proc.stdout == ""
+    assert proc.stderr == "subscription must be set via --subscription or ARM_SUBSCRIPTION_ID\n"
     assert SUB not in proc.stdout and SUB not in proc.stderr
+
+
+def test_rg_tags_tag_key_length_bound(tmp_path):
+    key512 = "a" * 512
+    key513 = "a" * 513
+    rules = [
+        [
+            "group show -n example-walk-rg --query tags",
+            '{"a": "x"}',
+            0,
+        ]
+    ]
+    proc, calls = run(
+        tmp_path,
+        "check-rg-tags.sh",
+        ["example-walk-rg", key512],
+        rules,
+        SUB_ENV,
+    )
+    assert proc.returncode == 1
+    assert len(calls) == 1
+    assert "unexpected characters" not in proc.stderr
+
+    proc, calls = run(
+        tmp_path,
+        "check-rg-tags.sh",
+        ["example-walk-rg", key513],
+        rules,
+        SUB_ENV,
+    )
+    assert proc.returncode == 2
+    assert calls == []
+    assert proc.stderr == "tag key has unexpected characters\n"
 
 
 def test_rg_tags_missing_key_fails(tmp_path):
