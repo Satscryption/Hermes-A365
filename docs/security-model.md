@@ -97,6 +97,8 @@ After JWT validation, both runtimes reject unsupported `channelId` values (`_inb
 
 **End-user authorization** runs on activities that require a user principal. Candidate senders are built in preference order: delegated JWT `oid` when present, then — on Microsoft 365 authenticated channels only — lowercase-normalized aliases from the activity body's `from` object (`aadObjectId`, `id`, `userPrincipalName`, `email`). On client or unknown channels, body `from` fields are never treated as Entra identities; only a validated JWT oid may match the allowlist. The gateway additionally evaluates body-only aliases through Hermes sender pairing (`_activity_body_user_candidates`) before the bridge allowlist check; standalone `activity-bridge serve` uses the bridge allowlist directly. Authorization succeeds when any candidate matches the configured user list or allow-all is enabled.
 
+**UPN/email allowlist entries on Path B.** Path B activities carry the sender's Entra object ID, not a UPN or email. The recommended configuration lists object IDs, which operators can produce offline with `hermes-a365 allowlist resolve` under their own `az login`. UPN/email entries left in the list are resolved at runtime through Microsoft Graph only if the app minting the Path B Graph token has User.Read.All (application, admin consent), the documented least-privileged permission for this lookup. Resolved object IDs are added to the configured list; a failed or missing lookup admits no one.
+
 Aliases live in the **activity body**; inbound platform authenticity is established by JWT validation, not by calling the activity "signed."
 
 ## Routing gate and delivery idempotency

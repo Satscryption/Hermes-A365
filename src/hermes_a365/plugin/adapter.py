@@ -17460,8 +17460,11 @@ def interactive_setup() -> None:
     print_info("Testing: A365_ALLOW_ALL_USERS=true accepts any signed-in tenant user.")
     print_info(
         "Production: set A365_ALLOWED_USERS to Entra object IDs (aadObjectId) for "
-        "Path B senders. UPN/email entries resolve through Graph with User.ReadBasic.All "
-        "(application, admin consent) on A365_BF_APP_ID when set, else the blueprint; "
+        "Path B senders. Recommended: convert UPN/email entries with "
+        "`hermes-a365 allowlist resolve` (reads stdin, uses your az login). "
+        "Optional runtime resolution of UPN/email entries needs User.Read.All "
+        "(application, admin consent; the documented least-privileged permission) "
+        "on A365_BF_APP_ID when set, else the blueprint; "
         "without it they match no Path B sender."
     )
     allow_all = prompt_yes_no(

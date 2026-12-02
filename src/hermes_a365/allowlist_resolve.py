@@ -43,7 +43,10 @@ def _az_get(url: str) -> tuple[int, dict]:
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=30)
         if proc.returncode == 0:
-            return 200, json.loads(proc.stdout)
+            body = json.loads(proc.stdout)
+            if isinstance(body, dict) and isinstance(body.get("value", []), list):
+                return 200, body
+            return 503, {}
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return 503, {}
     found = (s for s, marks in _MARKS if any(m in proc.stderr for m in marks))

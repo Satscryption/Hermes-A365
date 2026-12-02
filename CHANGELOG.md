@@ -14,6 +14,20 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
   Remarks sent as part of the answer itself are not covered. Refs
   [#383](https://github.com/Satscryption/Hermes-A365/issues/383),
   [#389](https://github.com/Satscryption/Hermes-A365/pull/389).
+- **#325 — ``allowlist resolve`` fails closed on unexpected Graph JSON.**
+  A successful ``az rest`` response that is not a user object or a user list
+  now exits 4 with the standard message instead of a traceback. Refs
+  [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+
+### Docs
+
+- **#325 — Allowlist UPN/email guidance.** Recommends
+  ``hermes-a365 allowlist resolve`` for converting UPN/email entries in
+  ``A365_ALLOWED_USERS`` to object IDs, and documents runtime Graph resolution
+  as optional. Corrects the permission it needs to User.Read.All
+  (application, admin consent), the documented least-privileged permission
+  for the user lookup. Refs
+  [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
 
 ## [0.9.8] — 2026-11-30
 
