@@ -10,6 +10,10 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ### Fixed
 
+- **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged (#389).**
+  Remarks sent as part of the answer itself are not covered. Refs
+  [#383](https://github.com/Satscryption/Hermes-A365/issues/383),
+  [#389](https://github.com/Satscryption/Hermes-A365/pull/389).
 - **#325 — ``allowlist resolve`` fails closed on unexpected Graph JSON.**
   A successful ``az rest`` response that is not a user object or a user list
   now exits 4 with the standard message instead of a traceback. Refs
