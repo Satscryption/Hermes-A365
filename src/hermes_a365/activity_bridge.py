@@ -1746,7 +1746,8 @@ class UpnObjectIdResolver:
         if not allow_stale:
             return False
         task = self._refresh_task
-        return task is not None and not task.done() and now < self._stale_until
+        until = min(self._stale_until, expiry + UPN_OBJECT_ID_GRACE_SECONDS)
+        return task is not None and not task.done() and now < until
 
     def effective_allowed_users(self, *, allow_stale: bool = False) -> tuple[str, ...]:
         return self._cfg.allowed_users + tuple(

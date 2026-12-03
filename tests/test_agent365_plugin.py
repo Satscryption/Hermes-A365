@@ -3827,7 +3827,8 @@ class TestLifecycleCapture:
                 assert await asyncio.wait_for(ping_task, timeout=0.5) is None
                 assert await asyncio.wait_for(eviction, timeout=2) is True
             assert "timed out" in caplog.text
-            assert session_key in caplog.text
+            assert session_key not in caplog.text
+            assert adapter_mod._session_ref(session_key) in caplog.text
         finally:
             release.set()
             await asyncio.to_thread(finished.wait, 2)
@@ -38283,3 +38284,106 @@ class TestUpnObjectIdAllowlist:
                 assert rt.token.call_count == 2
             finally:
                 release.set()
+
+
+class TestAliasKeyNotLogged:
+    """#325: a listed UPN/email can be a session key or user id; never log it raw."""
+
+    KEY = "agent:main:msteams:group:19:chat:zz-canary+325@example.test"
+
+    @staticmethod
+    def _assert_clean(caplog: pytest.LogCaptureFixture) -> None:
+        assert caplog.records
+        assert "zz-canary" not in caplog.text
+        assert "example.test" not in caplog.text
+        assert all(r.exc_info is None for r in caplog.records)
+
+    @pytest.mark.asyncio
+    async def test_hard_interrupt_failure_does_not_log_key(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+
+        class _Agent:
+            def hard_interrupt(self, message=None, tool_reason=None) -> None:
+                raise RuntimeError(TestAliasKeyNotLogged.KEY)
+
+        a.gateway_runner = SimpleNamespace(_running_agents={self.KEY: _Agent()})
+        with caplog.at_level(logging.WARNING):
+            assert await a._hard_interrupt_session(self.KEY) is False
+        self._assert_clean(caplog)
+        digest = hashlib.sha256(self.KEY.encode("utf-8")).hexdigest()
+        assert len(digest) == 64
+        assert adapter_mod._session_ref(self.KEY) == digest
+        assert digest in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_retired_session_cancel_failure_does_not_log_key(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+
+        async def fail_cancel(key: str, **_kwargs: Any) -> None:
+            raise RuntimeError(key)
+
+        monkeypatch.setattr(a, "cancel_session_processing", fail_cancel)
+        with caplog.at_level(logging.WARNING):
+            await a._finish_matched_agent_turns([{"session_key": self.KEY}])
+        self._assert_clean(caplog)
+
+    @pytest.mark.asyncio
+    async def test_exec_approval_and_origin_lookup_errors_do_not_echo_key(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+
+        def boom(key: str, *_a: Any, **_kw: Any) -> Any:
+            raise RuntimeError(key)
+
+        monkeypatch.setattr(a, "_gw_list_approvals", boom)
+        db = MagicMock()
+        db.find_session_by_origin.side_effect = RuntimeError(self.KEY)
+        monkeypatch.setattr(a, "_open_handoff_session_db", lambda: db)
+        monkeypatch.setattr(a, "_close_handoff_session_db", lambda _db: None)
+        with caplog.at_level(logging.INFO):
+            await a.send_exec_approval("conv-1", "danger", self.KEY)
+            assert a._lookup_live_origin_session(conversation_id="c", user_id=self.KEY) is None
+        self._assert_clean(caplog)
+
+    @pytest.mark.asyncio
+    async def test_origin_session_read_failure_logs_type_only(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        db = MagicMock()
+        db.find_session_by_origin.return_value = "session-1"
+        db.get_session.side_effect = RuntimeError(self.KEY)
+        monkeypatch.setattr(a, "_open_handoff_session_db", lambda: db)
+        monkeypatch.setattr(a, "_close_handoff_session_db", lambda _db: None)
+        with caplog.at_level(logging.INFO):
+            assert a._lookup_live_origin_session(conversation_id="c", user_id="u") is None
+        self._assert_clean(caplog)
+        assert "RuntimeError" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_card_action_resolve_error_does_not_echo_key(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        monkeypatch.setattr(a, "_gw_list_approvals", MagicMock(return_value=[{"request_id": "r1"}]))
+        monkeypatch.setattr(
+            a, "_gw_resolve_approval", MagicMock(side_effect=RuntimeError(self.KEY))
+        )
+        activity = _make_inbound(conv_id="conv-1")
+        value = _seed_card_capability(
+            a,
+            activity,
+            kind="exec_approval",
+            choice="once",
+            resolver={"session_key": self.KEY, "request_id": "r1"},
+        )
+        with caplog.at_level(logging.INFO):
+            resp = await a._handle_card_action(activity, value)
+        assert resp.status_code == 200
+        self._assert_clean(caplog)
+        assert "RuntimeError" in caplog.text

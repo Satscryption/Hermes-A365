@@ -6222,3 +6222,63 @@ def test_path_b_sender_admitted_only_by_listed_object_id():
     assert not _activity_user_authorized(
         upn_only, allowed_users=cfg.allowed_users, allow_all=cfg.allow_all_users
     )
+
+
+# ---- #325 v1.0.0: grace cap and resolver pins --------------------------------
+
+
+def _resolved_resolver(monkeypatch, fetch_oid):
+    from hermes_a365 import activity_bridge as bridge
+
+    cfg = _cfg()
+    cfg.allowed_users = (TestUpnObjectIdResolver.UPN,)
+    clock = [10.0]
+    monkeypatch.setattr(bridge, "acquire_token", lambda **_kw: {"access_token": "token"})
+    state = {"oid": fetch_oid}
+    resolver = bridge.UpnObjectIdResolver(
+        cfg,
+        fetch=lambda *_a, **_kw: BytesIO(json.dumps({"id": state["oid"]}).encode()),
+        clock=lambda: clock[0],
+    )
+    resolver.refresh()
+    return bridge, resolver, clock, state
+
+
+def test_path_b_grace_never_revives_long_expired_object_id(monkeypatch):
+    oid = TestUpnObjectIdResolver.OID
+    bridge, resolver, clock, _ = _resolved_resolver(monkeypatch, oid)
+    assert bridge.UPN_OBJECT_ID_TTL_SECONDS == 3600
+    assert bridge.UPN_OBJECT_ID_GRACE_SECONDS == 15
+    expiry = clock[0] + bridge.UPN_OBJECT_ID_TTL_SECONDS
+    resolver._refresh_task = MagicMock(done=MagicMock(return_value=False))
+    # Refresh started 5 s after expiry: still inside the 15 s window.
+    clock[0] = expiry + 5
+    resolver._stale_until = clock[0] + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+    assert oid in resolver.effective_allowed_users(allow_stale=True)
+    assert resolver.resolved_aliases(allow_stale=True) == {oid: TestUpnObjectIdResolver.UPN}
+    # Boundary: expiry + 15 s is already outside.
+    clock[0] = expiry + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+    assert oid not in resolver.effective_allowed_users(allow_stale=True)
+    # Idle for a day, then a request starts a refresh: the old id stays denied.
+    clock[0] = expiry + 86400
+    resolver._stale_until = clock[0] + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+    assert oid not in resolver.effective_allowed_users(allow_stale=True)
+    assert resolver.resolved_aliases(allow_stale=True) == {}
+
+
+def test_reassigned_upn_admits_new_object_id_after_refresh(monkeypatch):
+    oid, other = TestUpnObjectIdResolver.OID, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+    bridge, resolver, clock, state = _resolved_resolver(monkeypatch, oid)
+    assert oid in resolver.effective_allowed_users()
+    clock[0] += bridge.UPN_OBJECT_ID_TTL_SECONDS
+    state["oid"] = other
+    resolver.refresh()
+    assert oid not in resolver.effective_allowed_users()
+    assert other in resolver.effective_allowed_users()
+    assert resolver.resolved_aliases() == {other: TestUpnObjectIdResolver.UPN}
+    hit = _inbound_message_activity()
+    hit["from"] = {"id": "29:opaque", "aadObjectId": other}
+    assert bridge._activity_user_authorized(
+        hit, allowed_users=resolver.effective_allowed_users(), allow_all=False
+    )
+

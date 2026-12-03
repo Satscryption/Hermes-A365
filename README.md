@@ -785,9 +785,21 @@ as `ok`.
 > are resolved through Graph only when the app minting the Path B Graph token
 > (`A365_BF_APP_ID` when set, else the blueprint) has User.Read.All
 > (application, admin consent), the documented least-privileged permission
-> for this lookup; without it they match no Path B sender.
+> for this lookup; without it they match no Path B sender by object ID.
 > If the app was granted only User.ReadBasic.All (application), grant
 > User.Read.All or use the offline `allowlist resolve` instead.
+> Runtime resolution is a cache: each entry is looked up once per 3600 s (a
+> failed lookup is also cached for 3600 s and resolves no object ID
+> meanwhile). Path B keeps an expired id for at most 15 s after it expires
+> while a refresh runs; Path A never does. The resolved object ID of a renamed
+> or deleted user stops matching at the next refresh, and a UPN reassigned to
+> someone else admits the new person. Object IDs do not follow reassignment. Resolved ids are
+> checked next to `A365_ALLOWED_USERS`; the configured value is not
+> changed, and edits to it need a restart. Runtime lookup is by UPN only, so
+> an email that is not the UPN is not resolved to an object ID; `allowlist
+> resolve` also tries `mail`. An unresolved UPN or email entry stays in the
+> list and can still match the activity's `userPrincipalName` or `email`
+> fields.
 > Bot Framework `personal` /
 > `groupChat` / `channel` values
 > are normalized to Hermes `dm` / `group` / `channel`; JWT-authenticated
