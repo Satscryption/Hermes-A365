@@ -8,6 +8,18 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+### Fixed
+
+- Session-key references in uninstall and retirement warnings are now digests,
+  and several handoff and card-action error logs record only the exception
+  type. A Path B resolver id no longer stays eligible beyond 15 seconds after
+  it expires. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+
+### Docs
+
+- Path B allowlist docs describe the resolver cache, refresh and admission
+  behaviour. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+
 ## [0.9.9] — 2026-12-03
 
 Copilot app reply fixes, allowlist guidance, and documentation updates.

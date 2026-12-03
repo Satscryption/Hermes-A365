@@ -418,6 +418,11 @@ def _registry_fingerprint(registry: ConversationRegistry) -> bytes:
     return hashlib.sha256(payload).digest()
 
 
+def _session_ref(session_key: str) -> str:
+    """Opaque log reference; a group key can embed a listed UPN or email."""
+    return hashlib.sha256(session_key.encode("utf-8")).hexdigest()
+
+
 def _media_cache_state(path: Path) -> dict[str, Any]:
     key = str(path.expanduser().resolve(strict=False))
     with _MEDIA_STATE_GUARD:
@@ -5360,9 +5365,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 return True
             except Exception:
                 logger.warning(
-                    "agent365 hard interrupt failed for session %s",
-                    session_key,
-                    exc_info=True,
+                    "agent365 hard interrupt failed for session_ref=%s", _session_ref(session_key)
                 )
                 return False
             finally:
@@ -5380,16 +5383,14 @@ class Agent365Adapter(BasePlatformAdapter):
             )
         except TimeoutError:
             logger.warning(
-                "agent365 hard interrupt timed out for session %s; continuing uninstall",
-                session_key,
+                "agent365 hard interrupt timed out for session_ref=%s; continuing uninstall",
+                _session_ref(session_key),
             )
             return False
         except Exception:
             self._hard_interrupt_inflight.discard(session_key)
             logger.warning(
-                "agent365 hard interrupt failed for session %s",
-                session_key,
-                exc_info=True,
+                "agent365 hard interrupt failed for session_ref=%s", _session_ref(session_key)
             )
             return False
 
@@ -13746,8 +13747,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 return None
             try:
                 found = finder(platform=platform, chat_id=conversation_id, user_id=user_id)
-            except Exception:
-                logger.warning("agent365 handoff origin lookup failed", exc_info=True)
+            except Exception as exc:
+                logger.warning("agent365 handoff origin lookup failed (%s)", type(exc).__name__)
                 return None
             if not found:
                 return None
@@ -13756,8 +13757,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 return None
             try:
                 row = getter(found)
-            except Exception:
-                logger.warning("agent365 handoff session read failed", exc_info=True)
+            except Exception as exc:
+                logger.warning("agent365 handoff session read failed (%s)", type(exc).__name__)
                 return None
             if not self._origin_session_row_is_live(
                 row, conversation_id=conversation_id, user_id=user_id
@@ -14256,7 +14257,9 @@ class Agent365Adapter(BasePlatformAdapter):
         try:
             pending = self._gw_list_approvals(session_key)
         except Exception as e:
-            logger.info("agent365 exec_approval: pending approvals unavailable: %s", e)
+            logger.info(
+                "agent365 exec_approval: pending approvals unavailable: %s", type(e).__name__
+            )
             return SendResult(success=False, error="agent365 exec_approval: approvals unavailable")
         pending_ids = {entry.get("request_id") for entry in pending}
         for nonce, capability in list(self._card_capabilities.items()):
@@ -14677,7 +14680,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 else:
                     self._gw_resolve_clarify(clarify_id, choice)
         except Exception as e:
-            logger.error("agent365 card action (%s) resolve failed: %s", kind, e)
+            logger.error("agent365 card action (%s) resolve failed: %s", kind, type(e).__name__)
         finally:
             if action_task is not None:
                 tasks = self._card_action_tasks_by_chat.get(conv_id)
@@ -16161,9 +16164,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 await self.cancel_session_processing(session_key)
             except Exception:
                 logger.warning(
-                    "agent365 failed to cancel retired session %s",
-                    session_key,
-                    exc_info=True,
+                    "agent365 failed to cancel retired session_ref=%s", _session_ref(session_key)
                 )
                 return
             # Let a just-cancelled asyncio task settle before deciding the
@@ -17572,7 +17573,7 @@ def interactive_setup() -> None:
         "Optional runtime resolution of UPN/email entries needs User.Read.All "
         "(application, admin consent; the documented least-privileged permission) "
         "on A365_BF_APP_ID when set, else the blueprint; "
-        "without it they match no Path B sender."
+        "without it they match no Path B sender by object ID."
     )
     allow_all = prompt_yes_no(
         "Allow all users (testing only)?",

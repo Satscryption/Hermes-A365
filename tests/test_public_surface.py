@@ -263,5 +263,24 @@ def test_path_b_allowlist_documents_graph_application_permission(relative_path: 
     assert "application, admin consent" in text
     assert "A365_BF_APP_ID" in text
     assert "else the blueprint" in text
-    assert "match no Path B sender" in text
+    assert "match no Path B sender by object ID" in text
     assert "hermes-a365 allowlist resolve" in text
+
+
+@pytest.mark.parametrize(
+    "relative_path", ["README.md", "docs/quickstart-path-b.md", "docs/security-model.md"]
+)
+def test_path_b_allowlist_documents_cache_contract(relative_path: str) -> None:
+    text = (REPO_ROOT / relative_path).read_text()
+    text = " ".join(text.replace("> ", " ").split())
+    for needle in (
+        "3600 s",
+        "at most 15 s",
+        "reassign",
+        "restart",
+        "UPN only",
+        "can still match",
+        "resolved object ID of a renamed or deleted user",
+    ):
+        assert needle in text, needle
+    assert "added to the configured list" not in text
