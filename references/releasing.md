@@ -21,8 +21,8 @@ one release with the same title and notes (and, where applicable,
 Latest/prerelease flags) plus artifacts. For a semver prerelease, if PyPI
 fails, the UI release stays a prerelease and is not promoted. For a
 stable release, a PyPI failure leaves a published Latest release with
-the approved notes and no distribution assets; recover using the Reruns
-guidance below.
+the approved notes and no distribution assets; recover using **Re-run all
+jobs** in Reruns below.
 
 ## Before you mint the tag
 
@@ -94,17 +94,18 @@ from the release owner, only after the tag exists and the checks in
 After PyPI publishes and the workflow finalizes (or after a successful
 rerun of the release job):
 
-- The GitHub release is **Latest** for a stable version (and not Latest
-  for a semver prerelease). Fetch the release and flags, for example:
+- A semver prerelease is not Latest. A stable version is Latest only when
+  no other stable release is newer or equal, so a back-filled patch cannot
+  steal Latest. Fetch the release and flags, for example:
 
   ```bash
   gh release view vX.Y.Z --json body,isLatest,isPrerelease,name
   ```
 
-  The release `name` matches the approved title. The release `body`
-  sha256 matches the approved `notes.md`, or differs only where the
-  workflow rewrote the same changelog section with equivalent content;
-  compare digests or diff the text against the preflight `notes.md`.
+  The release `name` equals the approved title exactly. The sha256 of the
+  release `body` equals the sha256 recorded for the approved `notes.md`
+  (the workflow publishes those bytes unchanged, including the single
+  trailing newline).
 
 - The [PyPI version page](https://pypi.org/project/hermes-a365/) shows
   `X.Y.Z`.

@@ -12,36 +12,66 @@ def _runbook_text() -> str:
     return _RUNBOOK.read_text(encoding="utf-8")
 
 
-def test_stable_release_mints_as_latest_with_approved_preflight_text() -> None:
-    text = _runbook_text()
-
-    assert "sha256" in text and "notes.md" in text
-    assert re.search(
-        r"release owner approves.*notes\.md",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    ), "runbook must require notes approval before minting the tag"
-    assert "metadata.json" in text and "`title`" in text
-
-    assert re.search(
-        r"stable.*pre-release.*unchecked.*latest release.*checked",
-        text,
-        flags=re.IGNORECASE | re.DOTALL,
-    ) or (
-        "pre-release** unchecked" in text
-        and "latest release**" in text
-        and "stable" in text
+def _section(text: str, heading: str) -> str:
+    pattern = re.compile(
+        rf"^## {re.escape(heading)}\s*$",
+        flags=re.MULTILINE,
     )
+    match = pattern.search(text)
+    if match is None:
+        return ""
+    start = match.end()
+    next_heading = re.search(r"^## ", text[start:], flags=re.MULTILINE)
+    end = start + next_heading.start() if next_heading else len(text)
+    return text[start:end]
 
-    assert "placeholders" not in text.lower()
-    assert "Title and description:" not in text
+
+def _before_mint_step_five(text: str) -> str:
+    section = _section(text, "Before you mint the tag")
+    step = re.search(
+        r"^5\. The release owner.*?(?=^## |\Z)",
+        section,
+        flags=re.MULTILINE | re.DOTALL,
+    )
+    return step.group(0) if step else ""
+
+
+def test_mint_stable_and_prerelease_ui_flags() -> None:
+    mint = _section(_runbook_text(), "Mint the tag")
+
+    stable_start = mint.index("For a stable `X.Y.Z`")
+    stable_end = mint.index("For a semver prerelease")
+    stable_block = mint[stable_start:stable_end]
+    assert "pre-release** unchecked" in stable_block
+    assert "check **Set as the latest release**" in stable_block
+
+    prerelease_start = mint.index("For a semver prerelease")
+    prerelease_end = mint.index("- Publish the release")
+    prerelease_block = mint[prerelease_start:prerelease_end]
+    assert "latest release** unchecked" in prerelease_block
+
+
+def test_notes_approved_by_sha256_before_tag() -> None:
+    step_five = _before_mint_step_five(_runbook_text())
+
+    assert "release owner approves" in step_five
+    assert "notes.md" in step_five
+    assert "sha256" in step_five
+    assert "before the tag" in step_five
 
 
 def test_readback_uses_gh_and_pypi_digests() -> None:
-    text = _runbook_text()
+    readback = _section(_runbook_text(), "Read back after release")
 
-    assert "Read back after release" in text
-    assert "gh release view" in text
-    assert "--json body,isLatest,isPrerelease,name" in text
-    assert "SHA256SUMS" in text
-    assert "pypi" in text.lower()
+    assert "gh release view" in readback
+    assert "--json body,isLatest,isPrerelease,name" in readback
+    assert "pypi.org/project/hermes-a365" in readback
+    assert "sha256sum --check SHA256SUMS" in readback
+    assert "`name` equals the approved title exactly" in readback
+    assert (
+        "release `body` equals the sha256 recorded for the approved `notes.md`"
+        in readback
+    )
+    assert "trailing newline" in readback
+    assert "semver prerelease is not Latest" in readback
+    assert "no other stable release is newer or equal" in readback
