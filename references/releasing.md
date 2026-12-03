@@ -17,9 +17,12 @@ the release was published, the tag appeared, and `publish.yml` started.
 The workflow therefore does not create tags. It checks the tag that the
 UI just minted, publishes the already-built files to PyPI after the
 reviewer approves the `pypi` environment, and only then rewrites that
-one release with the changelog, title, Latest/prerelease flags, and
-artifacts. If PyPI fails, the UI release stays a prerelease and is not
-promoted.
+one release with the same title and notes (and, where applicable,
+Latest/prerelease flags) plus artifacts. For a semver prerelease, if PyPI
+fails, the UI release stays a prerelease and is not promoted. For a
+stable release, a PyPI failure leaves a published Latest release with
+the approved notes and no distribution assets; recover using **Re-run all
+jobs** in Reruns below.
 
 ## Before you mint the tag
 
@@ -57,8 +60,14 @@ promoted.
 
    `--sha` checks that `HEAD` is that commit, that the worktree matches
    it, and that the commit is contained in `origin/main`. Inspect
-   `/tmp/hermes-a365-release-check/notes.md` and `metadata.json`. Do not
-   publish those files yourself.
+   `/tmp/hermes-a365-release-check/notes.md` and `metadata.json`. Record
+   the sha256 digest of `notes.md` (for example
+   `sha256sum notes.md`). Do not publish those files yourself.
+5. The release owner approves the exact release notes (`notes.md`, by that
+   sha256) and the exact title (`title` in `metadata.json`) before the tag
+   is minted. Any change to the notes requires editing `CHANGELOG.md` on
+   `main` and re-running the preflight. Do not hand-edit the notes in the
+   Release UI.
 
 ## Mint the tag
 
@@ -66,14 +75,49 @@ On GitHub: **Releases → Draft a new release**.
 
 - **Choose a tag:** `vX.Y.Z` (create it on publish).
 - **Target:** `main`, at the commit checked above.
-- **Title and description:** placeholders. The workflow replaces both.
-- Check **Set as a pre-release**.
-- Leave **Set as the latest release** unchecked.
+- **Title:** the approved `title` from preflight `metadata.json`.
+- **Description:** the approved `notes.md` content verbatim.
+- For a stable `X.Y.Z` (no prerelease suffix): leave **Set as a
+  pre-release** unchecked and check **Set as the latest release**.
+- For a semver prerelease: check **Set as a pre-release** and leave
+  **Set as the latest release** unchecked.
 - Publish the release. Do not use `git push` to create the tag, and do
   not add a ruleset bypass so that Actions can.
 
 Publishing the release creates `refs/tags/vX.Y.Z` and starts
-**Publish to PyPI**.
+**Publish to PyPI**. Approving the `pypi` deployment is a separate go
+from the release owner, only after the tag exists and the checks in
+**Before you approve the pypi deployment** pass.
+
+## Read back after release
+
+After PyPI publishes and the workflow finalizes (or after a successful
+rerun of the release job):
+
+- A semver prerelease is not Latest. A stable version is Latest only when
+  no other stable release is newer or equal, so a back-filled patch cannot
+  steal Latest. Fetch the release and flags, for example:
+
+  ```bash
+  gh release view vX.Y.Z --json body,isPrerelease,name
+  gh release list --json tagName,isLatest,isPrerelease
+  ```
+
+  The release `name` equals the approved title exactly. The sha256 of the
+  release `body` equals the sha256 recorded for the approved `notes.md`
+  (the workflow publishes those bytes unchanged, including the single
+  trailing newline). In the list output, the row for `vX.Y.Z` must show
+  `isPrerelease` false for a stable release, and `isLatest` true only
+  when no other stable release is newer or equal (a back-filled stable
+  patch stays `isLatest` false). For a semver prerelease, `isLatest`
+  false and `isPrerelease` true.
+
+- The [PyPI version page](https://pypi.org/project/hermes-a365/X.Y.Z/) shows
+  `X.Y.Z`.
+
+- The wheel and sdist sha256 digests on PyPI match the entries in
+  `SHA256SUMS` on the GitHub Release (download the assets and run
+  `sha256sum --check SHA256SUMS` in that folder).
 
 ## What the workflow does
 
