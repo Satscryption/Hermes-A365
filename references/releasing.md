@@ -107,8 +107,10 @@ rerun of the release job):
   release `body` equals the sha256 recorded for the approved `notes.md`
   (the workflow publishes those bytes unchanged, including the single
   trailing newline). In the list output, the row for `vX.Y.Z` must show
-  `isLatest` true and `isPrerelease` false for a stable release, and
-  `isLatest` false and `isPrerelease` true for a semver prerelease.
+  `isPrerelease` false for a stable release, and `isLatest` true only
+  when no other stable release is newer or equal (a back-filled stable
+  patch stays `isLatest` false). For a semver prerelease, `isLatest`
+  false and `isPrerelease` true.
 
 - The [PyPI version page](https://pypi.org/project/hermes-a365/X.Y.Z/) shows
   `X.Y.Z`.

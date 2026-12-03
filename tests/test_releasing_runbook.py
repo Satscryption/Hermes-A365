@@ -87,3 +87,12 @@ def test_readback_uses_gh_and_pypi_digests() -> None:
     assert "trailing newline" in readback
     assert "semver prerelease is not Latest" in readback
     assert "no other stable release is newer or equal" in readback
+    list_row_start = readback.index("In the list output")
+    list_row = readback[list_row_start : readback.index("- The [PyPI version page]")]
+    list_row_collapsed = re.sub(r"\s+", " ", list_row)
+    assert "isLatest` true only when" in list_row_collapsed
+    assert "newer or equal" in list_row_collapsed
+    assert (
+        "`isLatest` true and `isPrerelease` false for a stable release"
+        not in readback
+    )
