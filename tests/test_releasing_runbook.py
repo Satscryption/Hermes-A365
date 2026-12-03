@@ -48,6 +48,8 @@ def test_mint_stable_and_prerelease_ui_flags() -> None:
     prerelease_start = mint.index("For a semver prerelease")
     prerelease_end = mint.index("- Publish the release")
     prerelease_block = mint[prerelease_start:prerelease_end]
+    assert "check **Set as a pre-release**" in prerelease_block
+    assert "pre-release** unchecked" not in prerelease_block
     assert "latest release** unchecked" in prerelease_block
 
 
@@ -64,8 +66,18 @@ def test_readback_uses_gh_and_pypi_digests() -> None:
     readback = _section(_runbook_text(), "Read back after release")
 
     assert "gh release view" in readback
-    assert "--json body,isLatest,isPrerelease,name" in readback
-    assert "pypi.org/project/hermes-a365" in readback
+    view_match = re.search(r"gh release view[^\n]*--json ([^\n]+)", readback)
+    assert view_match is not None
+    assert "isLatest" not in view_match.group(1)
+    assert "body,isPrerelease,name" in view_match.group(1)
+    assert "gh release list" in readback
+    assert "tagName,isLatest,isPrerelease" in readback
+
+    pypi_start = readback.index("PyPI version page")
+    pypi_end = readback.index("SHA256SUMS", pypi_start)
+    pypi_bullet = readback[pypi_start:pypi_end]
+    assert "pypi.org/project/hermes-a365/X.Y.Z/" in pypi_bullet
+    assert "`X.Y.Z`" in pypi_bullet
     assert "sha256sum --check SHA256SUMS" in readback
     assert "`name` equals the approved title exactly" in readback
     assert (

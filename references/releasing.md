@@ -99,15 +99,18 @@ rerun of the release job):
   steal Latest. Fetch the release and flags, for example:
 
   ```bash
-  gh release view vX.Y.Z --json body,isLatest,isPrerelease,name
+  gh release view vX.Y.Z --json body,isPrerelease,name
+  gh release list --json tagName,isLatest,isPrerelease
   ```
 
   The release `name` equals the approved title exactly. The sha256 of the
   release `body` equals the sha256 recorded for the approved `notes.md`
   (the workflow publishes those bytes unchanged, including the single
-  trailing newline).
+  trailing newline). In the list output, the row for `vX.Y.Z` must show
+  `isLatest` true and `isPrerelease` false for a stable release, and
+  `isLatest` false and `isPrerelease` true for a semver prerelease.
 
-- The [PyPI version page](https://pypi.org/project/hermes-a365/) shows
+- The [PyPI version page](https://pypi.org/project/hermes-a365/X.Y.Z/) shows
   `X.Y.Z`.
 
 - The wheel and sdist sha256 digests on PyPI match the entries in
