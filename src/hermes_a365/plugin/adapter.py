@@ -86,7 +86,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import datetime
@@ -10241,6 +10241,20 @@ class Agent365Adapter(BasePlatformAdapter):
             parts.append(piece)
         return parts
 
+    def _split_raw_message_head(self, text: str) -> tuple[str, str]:
+        """Cut at the largest index within the limit that keeps a surrogate pair whole.
+
+        No whitespace preference or fence repair: ``head + tail == text``.
+        """
+        cut = min(len(text), self.MAX_MESSAGE_LENGTH)
+        if (
+            0 < cut < len(text)
+            and "\ud800" <= text[cut - 1] <= "\udbff"
+            and "\udc00" <= text[cut] <= "\udfff"
+        ):
+            cut -= 1
+        return text[:cut], text[cut:]
+
     def _expand_oversized_flush_segments(
         self, buf: dict[str, Any], segments: list[dict[str, str]]
     ) -> list[dict[str, str]]:
@@ -10435,6 +10449,36 @@ class Agent365Adapter(BasePlatformAdapter):
             return True
         return not pending_ids <= in_flight
 
+    async def _send_turn_buffer_plain_piece_locked(
+        self, turn: dict[str, Any], *, content: str, **send: Any
+    ) -> SendResult:
+        """Post the turn's carry plus one chunk, cut to one message.
+
+        The unsent tail becomes the carry once the post is accepted or timed
+        out after sending. Otherwise the exact prior carry is restored.
+        """
+        saved_carry = str(turn.get("answer_prefix_carry") or "")
+        body, tail = self._split_raw_message_head(saved_carry + content)
+        turn["answer_prefix_carry"] = tail
+        settled = False
+        try:
+            result = await self._send_reply_activity(content=body, **send)
+            error = str(result.error or "").casefold()
+            settled = result.success or _POST_SEND_TIMEOUT_MARKER in error
+            return result
+        finally:
+            if not settled:
+                turn["answer_prefix_carry"] = saved_carry
+
+    @staticmethod
+    def _turn_flush_work(
+        turn: dict[str, Any], chunks: list[tuple[list[dict[str, str]], str]]
+    ) -> Iterator[tuple[list[dict[str, str]], str]]:
+        """Each answer chunk in order, then carry-only work while the turn holds carry."""
+        yield from chunks
+        while turn.get("answer_prefix_carry"):
+            yield [], ""
+
     async def _flush_closed_turns(self, chat_id: str) -> None:
         buf = self._turn_buffers.get(chat_id)
         if not buf or self._disconnecting:
@@ -10450,6 +10494,14 @@ class Agent365Adapter(BasePlatformAdapter):
             if turn.get("open"):
                 continue
             seq = str(turn.get("seq") or "")
+            own = _turn_segments_for_seq(list(buf.get("segments") or []), seq)
+            # Leftover prefix commentary must not be repartitioned into the
+            # answer: it stays, unsent, until the carry drains.
+            if turn.get("answer_prefix_carry") and not any(
+                self._turn_buffer_segment_kind(segment) == "answer" for segment in own
+            ):
+                plan.append((turn, [], [str(segment.get("id") or "") for segment in own]))
+                continue
             kept, drop_ids = self._partition_turn_flush_segments(
                 list(buf.get("segments") or []),
                 seq,
@@ -10463,7 +10515,7 @@ class Agent365Adapter(BasePlatformAdapter):
         for index, (turn, kept, drop_ids) in enumerate(plan):
             if not self._turn_buffers.get(chat_id) or self._disconnecting:
                 return
-            if not kept:
+            if not kept and not turn.get("answer_prefix_carry"):
                 self._remove_turn_segments(buf, drop_ids)
                 continue
             inbound = turn.get("inbound")
@@ -10504,9 +10556,10 @@ class Agent365Adapter(BasePlatformAdapter):
             chunked_flush = len(chunks) > 1
             if chunked_flush and str(self._keepalive_state(buf).get("stream_id") or ""):
                 self._cancel_turn_buffer_keepalive(buf)
-            for chunk_segments, content in chunks:
+            for chunk_segments, content in self._turn_flush_work(turn, chunks):
                 if not self._turn_buffers.get(chat_id) or self._turn_reply_blocked(chat_id):
                     return
+                first_chunk_on_stream = first_chunk_on_stream and bool(chunk_segments)
                 if first_chunk_on_stream:
                     chunk_ids = [str(segment.get("id") or "") for segment in chunk_segments]
                     record = self._delivery_record(buf, turn)
@@ -10625,7 +10678,8 @@ class Agent365Adapter(BasePlatformAdapter):
                         live["plain_overflow_keepalive_block"] = True
                         buf = live
                 try:
-                    result = await self._send_reply_activity(
+                    result = await self._send_turn_buffer_plain_piece_locked(
+                        turn,
                         inbound=inbound,
                         content=content,
                         log_context="turn buffer",
@@ -10686,6 +10740,7 @@ class Agent365Adapter(BasePlatformAdapter):
                         live = self._turn_buffers.get(chat_id)
                         if isinstance(live, dict):
                             live.pop("plain_overflow_keepalive_block", None)
+            turn.pop("answer_prefix_carry", None)
             if link_alone and suffix.strip():
                 link_closed = await self._close_turn_buffer_keepalive_locked(chat_id)
                 if not self._turn_buffers.get(chat_id) or self._turn_reply_blocked(chat_id):

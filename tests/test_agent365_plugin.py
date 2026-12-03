@@ -7776,6 +7776,507 @@ class TestIssue383WorkingTextByPosition:
         assert posted == f"{fact}\n\n{answer}"
 
 
+class _Issue386Receiver:
+    """Attempt trace and delivered ledger for the #386 prefix-overflow tests.
+
+    A failed post never reaches the ledger. Keep-alive closes carry status
+    text rather than reply text, so they are traced but not delivered.
+    """
+
+    def __init__(self) -> None:
+        self.attempts: list[dict[str, Any]] = []
+        self.ledger: list[dict[str, str]] = []
+        self.plain_outcomes: list[str] = []
+        self.close_ok = True
+        self.on_plain: Any = None
+
+    def land(self, turn_id: str, text: str, *, stream_id: str = "") -> None:
+        for entry in self.ledger:
+            if stream_id and entry["stream_id"] == stream_id:
+                entry["text"] = text
+                return
+        self.ledger.append({"turn": turn_id, "stream_id": stream_id, "text": text})
+
+    def delivered(self, turn_id: str) -> str:
+        return "".join(entry["text"] for entry in self.ledger if entry["turn"] == turn_id)
+
+    def plain_bodies(self, outcome: str | None = None) -> list[str]:
+        return [
+            str(attempt["text"])
+            for attempt in self.attempts
+            if attempt["kind"] == "plain" and outcome in (None, attempt["outcome"])
+        ]
+
+    async def send_reply(self, **kwargs: Any) -> None:
+        text = str(kwargs["reply"]["text"])
+        turn_id = str(kwargs["inbound"].get("id") or "")
+        outcome = self.plain_outcomes.pop(0) if self.plain_outcomes else "ok"
+        self.attempts.append({"kind": "plain", "turn": turn_id, "text": text, "outcome": outcome})
+        if self.on_plain is not None:
+            self.on_plain(text)
+        if outcome == "fail":
+            raise RuntimeError("issue386 receiver rejected the post")
+        self.land(turn_id, text)
+        if outcome == "timeout":
+            raise RuntimeError(f"issue386 receiver: {adapter_mod._POST_SEND_TIMEOUT_MARKER}")
+
+    async def http_post(self, *_args: Any, **kwargs: Any) -> MagicMock:
+        activity = kwargs["json"]
+        entity = (activity.get("entities") or [{}])[0]
+        stream_id = str(entity.get("streamId") or "")
+        if entity.get("streamType") != "final":
+            return TestEditMessage._http_result(202 if stream_id else 201, stream_id or "ka-386")
+        status = 202 if self.close_ok else 500
+        self.attempts.append(
+            {
+                "kind": "close",
+                "stream_id": stream_id,
+                "text": str(activity.get("text") or ""),
+                "outcome": status,
+            }
+        )
+        return TestEditMessage._http_result(status)
+
+
+class TestIssue386PrefixOverflow:
+    """#386: overflow from a prefixed remark stays with the rest of the reply."""
+
+    @staticmethod
+    def _answer(length: int) -> str:
+        return f"1. Section 1\n\n{TestIssue366LongFinalReply._body(length)}"
+
+    @staticmethod
+    def _remark(length: int) -> str:
+        sentence = "Remark: the source table changed after the first pass, so totals moved. "
+        return (sentence * (length // len(sentence) + 1))[:length]
+
+    @staticmethod
+    def _words(length: int) -> str:
+        sentence = "Body words for a long first section. "
+        return (sentence * (length // len(sentence) + 1))[:length]
+
+    @staticmethod
+    def _inbound(chat: str, activity_id: str) -> dict[str, Any]:
+        inbound = _make_inbound(conv_id=chat, activity_id=activity_id)
+        inbound["conversation"]["conversationType"] = "groupChat"
+        return inbound
+
+    @staticmethod
+    def _event(chat: str, activity_id: str) -> _StubMessageEvent:
+        return _StubMessageEvent(
+            text="long",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id=activity_id,
+        )
+
+    @staticmethod
+    def _wire(
+        monkeypatch: pytest.MonkeyPatch, a: Any, inbound: dict[str, Any]
+    ) -> _Issue386Receiver:
+        TestEditMessage._wire_adapter(a, inbound=inbound)
+        TestEditMessage._patch_token_mint(monkeypatch)
+        monkeypatch.setattr(adapter_mod, "_STREAMING_MIN_GAP_SEC", 0)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_FIRST_SEC", 0)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_INTERVAL_SEC", 3600)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_DISABLE_SLEEPER", True)
+        monkeypatch.setattr(a, "_turn_buffer_keepalive_needed", lambda _chat_id: False)
+        a._copilot_min_stream_age_before_final_sec = 0.0
+        receiver = _Issue386Receiver()
+        a._http_client.post = receiver.http_post
+        monkeypatch.setattr(adapter_mod._import_bridge(), "send_reply", receiver.send_reply)
+        return receiver
+
+    @staticmethod
+    def _seed_settled_head(
+        monkeypatch: pytest.MonkeyPatch,
+        a: Any,
+        receiver: _Issue386Receiver,
+        remarks: dict[str, str],
+        *,
+        after_head: Any = None,
+    ) -> list[tuple[str, list[str]]]:
+        """Land each turn's head as a stream final and commit its carry.
+
+        Head and carry are cut from the original remark and first chunk.
+        """
+        calls: list[tuple[str, list[str]]] = []
+
+        async def settle(
+            chat_id: str, turn: dict[str, Any], content: str, chunk_segment_ids: list[str]
+        ) -> tuple[str, str | None]:
+            seq = str(turn["seq"])
+            calls.append((seq, list(chunk_segment_ids)))
+            remark = remarks.get(seq, "")
+            body = f"{remark}\n\n{content}" if remark else content
+            head, carry = body[:4000], body[4000:]
+            turn_id = str(turn["activity_id"])
+            receiver.attempts.append(
+                {"kind": "final", "turn": turn_id, "text": head, "outcome": 202}
+            )
+            receiver.land(turn_id, head, stream_id=f"head-{seq}")
+            buf = a._turn_buffers[chat_id]
+            outcome = a._finish_delivered(
+                chat_id,
+                buf,
+                turn,
+                a._delivery_record(buf, turn),
+                stream_id=f"head-{seq}",
+                content=head,
+                activity_id=None,
+                chunk_segment_ids=chunk_segment_ids,
+            )
+            if carry:
+                turn["answer_prefix_carry"] = carry
+            if after_head is not None:
+                after_head(buf, turn)
+            return outcome
+
+        monkeypatch.setattr(a, "_deliver_turn_answer_locked", settle)
+        return calls
+
+    @staticmethod
+    async def _send_turn(a: Any, chat: str, activity_id: str, remark: str, answer: str) -> None:
+        if remark:
+            await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to=activity_id)
+
+    @staticmethod
+    def _answer_chunks(a: Any, chat: str, seq: str) -> tuple[list[str], list[list[str]]]:
+        segments = [
+            segment
+            for segment in a._turn_buffers[chat]["segments"]
+            if segment["turn"] == seq and adapter_mod._segment_is_marked_answer(segment)
+        ]
+        chunks = a._chunk_turn_segments(segments)
+        return (
+            ["\n\n".join(str(segment["text"]) for segment in chunk) for chunk in chunks],
+            [[str(segment["id"]) for segment in chunk] for chunk in chunks],
+        )
+
+    @staticmethod
+    async def _run_scheduled_retry(a: Any, chat: str) -> None:
+        task = a._turn_buffers[chat].get("retry_task")
+        assert isinstance(task, asyncio.Task)
+        await task
+
+    @staticmethod
+    def _assert_bounded(receiver: _Issue386Receiver) -> None:
+        assert receiver.attempts
+        assert all(len(attempt["text"]) <= 4000 for attempt in receiver.attempts)
+
+    @classmethod
+    def _b04_answer(cls, kind: str) -> str:
+        if kind == "answer4514":
+            return cls._answer(4500)
+        if kind == "answer7514":
+            return cls._answer(7500)
+        first = f"{cls._words(3600)}\n\n"
+        if kind == "whitespace_before_cut":
+            second = "B" * 3380 + "\n\n" + "B" * 10 + " " + "B" * 600
+        elif kind == "open_fence_at_cut":
+            second = "```python\n" + "value = compute(index)\n" * 170 + "```\n"
+        else:
+            second = "B" * 3395 + "\ud83d\ude00" + "C" * 200
+        return first + second
+
+    @pytest.mark.parametrize(
+        ("remark_len", "answer_kind", "cut"),
+        [
+            pytest.param(4500, "answer4514", 4000, id="remark4500-answer4514"),
+            pytest.param(1000, "answer7514", 4000, id="remark1000-answer7514"),
+            pytest.param(1000, "whitespace_before_cut", 4000, id="whitespace-before-cut"),
+            pytest.param(1000, "open_fence_at_cut", 4000, id="open-fence-at-cut"),
+            pytest.param(1000, "surrogate_pair_at_cut", 3999, id="surrogate-pair-at-cut"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_failed_plain_with_tail_restores_snapshot(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        remark_len: int,
+        answer_kind: str,
+        cut: int,
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b04-{answer_kind}"
+        inbound = self._inbound(chat, "act-386-b04")
+        receiver = self._wire(monkeypatch, a, inbound)
+        remark = self._remark(remark_len)
+        answer = self._b04_answer(answer_kind)
+        committed: list[str] = []
+        self._seed_settled_head(
+            monkeypatch,
+            a,
+            receiver,
+            {"1": remark},
+            after_head=lambda _buf, turn: committed.append(turn.get("answer_prefix_carry")),
+        )
+        event = self._event(chat, "act-386-b04")
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, "act-386-b04", remark, answer)
+        chunks, chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        assert len(chunks) == 2
+        turn = a._turn_buffers[chat]["turns"][0]
+        provisional: list[str] = []
+        receiver.on_plain = lambda _text: provisional.append(turn.get("answer_prefix_carry"))
+        receiver.plain_outcomes = ["fail"]
+        await a.on_processing_complete(event, outcome="success")
+
+        saved = f"{remark}\n\n{chunks[0]}"[4000:]
+        merged = saved + chunks[1]
+        assert committed == [saved]
+        assert saved
+        assert receiver.plain_bodies() == [merged[:cut]]
+        assert provisional == [merged[cut:]]
+        assert provisional[0]
+        assert turn.get("answer_prefix_carry") == saved
+        remaining = {str(segment["id"]) for segment in a._turn_buffers[chat]["segments"]}
+        assert set(chunk_ids[1]) <= remaining
+        assert not set(chunk_ids[0]) & remaining
+        assert receiver.delivered("act-386-b04") == f"{remark}\n\n{chunks[0]}"[:4000]
+
+        await self._run_scheduled_retry(a, chat)
+        assert receiver.delivered("act-386-b04") == f"{remark}\n\n{answer}"
+        assert receiver.plain_bodies("ok")[0] == merged[:cut]
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert chat not in a._turn_buffers
+
+    @pytest.mark.asyncio
+    async def test_issue386_retry_does_not_resend_successful_plain_piece(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = "conv-G-386-b05"
+        inbound = self._inbound(chat, "act-386-b05")
+        receiver = self._wire(monkeypatch, a, inbound)
+        remark = self._remark(4500)
+        answer = self._answer(12500)
+        self._seed_settled_head(monkeypatch, a, receiver, {"1": remark})
+        event = self._event(chat, "act-386-b05")
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, "act-386-b05", remark, answer)
+        chunks, _chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        assert len(chunks) == 4
+        receiver.plain_outcomes = ["ok", "fail"]
+        await a.on_processing_complete(event, outcome="success")
+        accepted = receiver.plain_bodies("ok")
+        failed = receiver.plain_bodies("fail")
+        assert len(accepted) == 1
+        assert len(failed) == 1
+
+        await self._run_scheduled_retry(a, chat)
+        head = f"{remark}\n\n{chunks[0]}"[:4000]
+        assert receiver.delivered("act-386-b05") == f"{remark}\n\n{answer}"
+        plain = receiver.plain_bodies()
+        assert len(plain) == 5
+        assert head not in plain
+        assert plain.count(accepted[0]) == 1
+        assert plain.count(failed[0]) == 2
+        delivered_texts = [entry["text"] for entry in receiver.ledger]
+        assert delivered_texts.count(head) == 1
+        assert delivered_texts.count(accepted[0]) == 1
+        self._assert_bounded(receiver)
+
+    @pytest.mark.parametrize(
+        ("remark_len", "answer_len", "outcomes"),
+        [
+            pytest.param(4500, 8500, ["timeout"], id="timeout-then-source-chunk"),
+            pytest.param(4500, 4500, ["timeout"], id="timeout-then-carry-only"),
+            pytest.param(9000, 4500, ["ok", "timeout"], id="carry-only-timeout"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_plain_timeout_retains_unsent_tail(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        remark_len: int,
+        answer_len: int,
+        outcomes: list[str],
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b06-{remark_len}-{answer_len}-{len(outcomes)}"
+        inbound = self._inbound(chat, "act-386-b06")
+        receiver = self._wire(monkeypatch, a, inbound)
+        remark = self._remark(remark_len)
+        answer = self._answer(answer_len)
+        self._seed_settled_head(monkeypatch, a, receiver, {"1": remark})
+        event = self._event(chat, "act-386-b06")
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, "act-386-b06", remark, answer)
+        chunks, _chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        turn = a._turn_buffers[chat]["turns"][0]
+        provisional: list[str] = []
+        receiver.on_plain = lambda _text: provisional.append(turn.get("answer_prefix_carry"))
+        receiver.plain_outcomes = list(outcomes)
+        await a.on_processing_complete(event, outcome="success")
+
+        plain = receiver.plain_bodies()
+        timed_out = receiver.plain_bodies("timeout")
+        assert len(timed_out) == 1
+        index = plain.index(timed_out[0])
+        tail = provisional[index]
+        assert tail
+        following = plain[index + 1 : index + 2]
+        assert following
+        assert following[0].startswith(tail)
+        if len(chunks) == 2:
+            assert following == [tail]
+        assert receiver.delivered("act-386-b06") == f"{remark}\n\n{answer}"
+        assert plain.count(timed_out[0]) == 1
+        assert [entry["text"] for entry in receiver.ledger].count(timed_out[0]) == 1
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert chat not in a._turn_buffers
+
+    @pytest.mark.parametrize(
+        ("case", "purge_record"),
+        [
+            pytest.param("undisplayed_3900", False, id="undisplayed-3900"),
+            pytest.param("undisplayed_3900", True, id="undisplayed-3900-record-purged"),
+            pytest.param("displayed_prefix", False, id="displayed-prefix"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_carry_only_retry_and_turn_isolation(
+        self, monkeypatch: pytest.MonkeyPatch, case: str, purge_record: bool
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b13-{case}-{int(purge_record)}"
+        first, second = "act-386-b13-t1", "act-386-b13-t2"
+        inbound = self._inbound(chat, first)
+        receiver = self._wire(monkeypatch, a, inbound)
+        if case == "undisplayed_3900":
+            remark, answer = self._remark(3900), self._answer(4500)
+        else:
+            remark = self._remark(300)
+            answer = f"{self._words(3900)}\n\n{self._words(3990)}"
+        second_answer = self._answer(4500).replace("Explanation", "Follow-up")
+        assert remark not in answer
+        assert remark not in second_answer
+
+        def mark_remark_displayed(buf: dict[str, Any], turn: dict[str, Any]) -> None:
+            if case == "displayed_prefix":
+                for segment in buf["segments"]:
+                    if segment["turn"] == turn["seq"] and segment["kind"] == "commentary":
+                        segment["informative_displayed"] = True
+
+        head_calls = self._seed_settled_head(
+            monkeypatch, a, receiver, {"1": remark}, after_head=mark_remark_displayed
+        )
+        event = self._event(chat, first)
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, first, remark, answer)
+        buf = a._turn_buffers[chat]
+        turn = buf["turns"][0]
+        remark_ids = [
+            str(segment["id"])
+            for segment in buf["segments"]
+            if not adapter_mod._segment_is_marked_answer(segment)
+        ]
+        chunks, _chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        assert len(chunks) == 2
+        receiver.plain_outcomes = ["ok", "fail"]
+        await a.on_processing_complete(event, outcome="success")
+
+        tail = (f"{remark}\n\n{chunks[0]}"[4000:] + chunks[1])[4000:]
+        assert tail
+        assert receiver.attempts[-1]["outcome"] == "fail"
+        assert receiver.plain_bodies()[-1] == tail
+        assert all(remark not in body for body in receiver.plain_bodies())
+        assert turn.get("answer_prefix_carry") == tail
+        own = [segment for segment in buf["segments"] if segment["turn"] == "1"]
+        assert not any(adapter_mod._segment_is_marked_answer(segment) for segment in own)
+        assert [str(segment["id"]) for segment in own] == remark_ids
+        displayed = [bool(segment.get("informative_displayed")) for segment in own]
+        assert displayed == [case == "displayed_prefix"] * len(own)
+        assert a._turn_buffers.get(chat) is buf
+        assert isinstance(buf.get("retry_task"), asyncio.Task)
+        if purge_record:
+            buf["delivery_by_turn"].pop(a._delivery_record(buf, turn)["turn_key"])
+
+        inbound2 = copy.deepcopy(inbound)
+        inbound2["id"] = second
+        event2 = self._event(chat, second)
+        _prime_processing_turn(a, inbound2, event2)
+        await a.on_processing_start(event2)
+        await self._send_turn(a, chat, second, "", second_answer)
+        await a.on_processing_complete(event2, outcome="success")
+
+        full = receiver.delivered(first)
+        assert full == f"{remark}\n\n{answer}"
+        assert full.encode("utf-8").count(remark.encode("utf-8")) == 1
+        assert receiver.delivered(second) == second_answer
+        assert [seq for seq, _ids in head_calls] == ["1", "2"]
+        assert all(ids for _seq, ids in head_calls)
+        assert {attempt["turn"] for attempt in receiver.attempts} == {first, second}
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert chat not in a._turn_buffers
+
+    @pytest.mark.parametrize(
+        ("answer_len", "source_chunks"),
+        [
+            pytest.param(4500, 2, id="close-before-source-chunk"),
+            pytest.param(3000, 1, id="close-before-carry-only"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_failed_stream_close_preserves_carry(
+        self, monkeypatch: pytest.MonkeyPatch, answer_len: int, source_chunks: int
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b14-{answer_len}"
+        inbound = self._inbound(chat, "act-386-b14")
+        receiver = self._wire(monkeypatch, a, inbound)
+        remark = self._remark(4500)
+        answer = self._answer(answer_len)
+
+        def informative_stream_open(buf: dict[str, Any], _turn: dict[str, Any]) -> None:
+            buf["keepalive"] = {
+                "stream_id": "ka-386-b14",
+                "opened_mono": time.monotonic(),
+                "sequence": 1,
+            }
+
+        self._seed_settled_head(
+            monkeypatch, a, receiver, {"1": remark}, after_head=informative_stream_open
+        )
+        event = self._event(chat, "act-386-b14")
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, "act-386-b14", remark, answer)
+        chunks, chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        assert len(chunks) == source_chunks
+        turn = a._turn_buffers[chat]["turns"][0]
+        receiver.close_ok = False
+        await a.on_processing_complete(event, outcome="success")
+
+        closes = [attempt for attempt in receiver.attempts if attempt["kind"] == "close"]
+        assert closes
+        assert all(attempt["outcome"] == 500 for attempt in closes)
+        assert all(attempt["stream_id"] == "ka-386-b14" for attempt in closes)
+        assert receiver.plain_bodies() == []
+        assert turn.get("answer_prefix_carry") == f"{remark}\n\n{chunks[0]}"[4000:]
+        remaining = {str(segment["id"]) for segment in a._turn_buffers[chat]["segments"]}
+        assert {segment_id for ids in chunk_ids[1:] for segment_id in ids} <= remaining
+        assert not set(chunk_ids[0]) & remaining
+
+        receiver.close_ok = True
+        await self._run_scheduled_retry(a, chat)
+        assert receiver.delivered("act-386-b14") == f"{remark}\n\n{answer}"
+        closes = [attempt for attempt in receiver.attempts if attempt["kind"] == "close"]
+        assert closes[-1]["outcome"] == 202
+        assert {attempt["text"] for attempt in closes} == {adapter_mod._TURN_BUFFER_KEEPALIVE_TEXT}
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert chat not in a._turn_buffers
+
+
 # ---------------------------------------------------------------------------
 # Slice 19o — send_typing + send_image
 # ---------------------------------------------------------------------------
