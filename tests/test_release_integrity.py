@@ -453,10 +453,10 @@ def test_staged_v1_combination_is_not_a_zero_release(tmp_path: Path) -> None:
     assert mod.staged_zero_release_problem("1.0.0", [_STABLE_CLASSIFIER], True) is None
     assert mod.staged_zero_release_problem("0.9.6", [], False) is None
 
-    assert mod.evaluate(_ROOT, "refs/tags/v0.9.8").version == "0.9.8"
+    assert mod.evaluate(_ROOT, "refs/tags/v0.9.9").version == "0.9.9"
 
-    live_notes = mod.check(_ROOT, "refs/tags/v0.9.8")
-    assert live_notes.version == "0.9.8"
+    live_notes = mod.check(_ROOT, "refs/tags/v0.9.9")
+    assert live_notes.version == "0.9.9"
 
     v1_root = _staged_release_repo(tmp_path, "1.0.0")
     notes = mod.check(v1_root, "refs/tags/v1.0.0")
@@ -504,24 +504,40 @@ def test_live_0_9_7_section_still_parses() -> None:
 
 
 def test_live_0_9_8_section_still_parses() -> None:
-    notes = mod.evaluate(_ROOT, "refs/tags/v0.9.8")
+    text = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading, body = mod.changelog_section(text, "0.9.8")
 
-    assert notes.version == "0.9.8"
-    assert notes.title == (
+    assert heading.startswith("## [0.9.8] \u2014 2026-11-30")
+    assert "2026-11-30" in heading
+    assert mod.release_title("v0.9.8", body) == (
         "v0.9.8 \u2014 Stricter inbound token validation on Path B, turn-buffer and "
         "coalesced-reply fixes, Path B allowlist admission, doctor update notices, "
         "soak preparation, Teams and Copilot delivery fixes, and an offline "
         "allowlist resolve command."
     )
-    assert len(notes.title) <= mod.TITLE_LIMIT
-    assert not notes.title.endswith("...")
     assert (
         "Ships from ``main`` via PRs #344, #345, #346, #347, #348, #349, #350,\n"
         "#351, #352, #353, #354, #355, #360, #361, #362, #365, #367, #368, #375,\n"
         "#376, #377, #378, #380, and #381, and commit\n"
         "``e85a17ad``."
+    ) in body
+
+
+def test_live_0_9_9_section_still_parses() -> None:
+    notes = mod.evaluate(_ROOT, "refs/tags/v0.9.9")
+
+    assert notes.version == "0.9.9"
+    assert notes.title == (
+        "v0.9.9 \u2014 Copilot app reply fixes, allowlist guidance, and documentation "
+        "updates."
+    )
+    assert len(notes.title) <= mod.TITLE_LIMIT
+    assert not notes.title.endswith("...")
+    assert "2026-12-03" in notes.body
+    assert (
+        "Ships from ``main`` via PRs #384, #388, #389, #390, #391, #392, #393,\n"
+        "and #394."
     ) in notes.body
-    assert "2026-11-30" in notes.body
 
 
 def test_unreleased_heading_is_not_a_release_section(tmp_path: Path) -> None:
