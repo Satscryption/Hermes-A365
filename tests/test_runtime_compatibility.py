@@ -278,8 +278,8 @@ def test_part2_preserved_surfaces() -> None:
     from hermes_a365 import __version__
     from hermes_a365.register import RegisterInputs
 
-    assert _project()["version"] == "0.9.8"
-    assert __version__ == "0.9.8"
+    assert _project()["version"] == "0.9.9"
+    assert __version__ == "0.9.9"
     names = tuple(f.name for f in fields(RegisterInputs))
     assert names == (
         "agent_name",

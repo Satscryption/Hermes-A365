@@ -8,6 +8,17 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+## [0.9.9] — 2026-12-03
+
+Copilot app reply fixes, allowlist guidance, and documentation updates.
+Working text is no longer added to the start of a reply, long split
+replies no longer lose text, ``allowlist resolve`` fails closed on
+unexpected Graph JSON, test-VM leftover and tag checks are pinned to a
+subscription, and the release runbook now publishes stable releases as
+Latest with the approved notes.
+Ships from ``main`` via PRs #384, #388, #389, #390, #391, #392, #393,
+and #394.
+
 ### Known issues
 
 - [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Copilot Chat,
@@ -15,12 +26,15 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
   appear later or after the conversation is reopened. A plain (non-streamed)
   first reply was tested and showed no clear difference, so default delivery
   is unchanged.
-- [#386](https://github.com/Satscryption/Hermes-A365/issues/386): a long reply that
-  is split into several messages can lose some text when an earlier remark was
-  held back. Planned for v1.0.0.
 
 ### Fixed
 
+- **#386 — Copilot app: a long reply that is split into several messages no longer loses text when an earlier remark was held back (#392).**
+  Overflow from a prefixed remark stays with the remaining reply, in order;
+  each message stays within the 4000-character limit, and a retried message
+  does not repeat an already delivered part. Refs
+  [#386](https://github.com/Satscryption/Hermes-A365/issues/386),
+  [#392](https://github.com/Satscryption/Hermes-A365/pull/392).
 - **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged (#389).**
   Remarks sent as part of the answer itself are not covered. Refs
   [#383](https://github.com/Satscryption/Hermes-A365/issues/383),
@@ -28,7 +42,17 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 - **#325 — ``allowlist resolve`` fails closed on unexpected Graph JSON.**
   A successful ``az rest`` response that is not a user object or a user list
   now exits 4 with the standard message instead of a traceback. Refs
-  [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+  [#325](https://github.com/Satscryption/Hermes-A365/issues/325),
+  [#388](https://github.com/Satscryption/Hermes-A365/pull/388).
+
+### Changed
+
+- **Test-VM leftover and tag checks are pinned to a subscription (#390).**
+  ``check-leftovers.sh`` now requires ``--subscription`` or
+  ``ARM_SUBSCRIPTION_ID`` and passes it to every ``az`` call. A read-only
+  ``check-rg-tags.sh`` confirms the VM resource group's tags still include
+  the expected keys after the bot step. Refs
+  [#390](https://github.com/Satscryption/Hermes-A365/pull/390).
 
 ### Docs
 
@@ -48,6 +72,18 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
   >= v0.22.3 still resolve without `overrides.txt`; combined dashboard
   plus bridge installs still use `overrides.txt` (`fastapi>=0.143`).
   Refs [#220](https://github.com/Satscryption/Hermes-A365/issues/220).
+- **#338 — Walk-plan keep-alive rotation description (#384).**
+  Aligns the keep-alive rotation text in ``docs/walk-live-plan.md`` with
+  the adapter: the 120 s cap is the bridge's own timer, rotation at 115 s
+  is not gated on kept answer segments, and after rotation the answer is
+  sent as one plain message. Refs
+  [#338](https://github.com/Satscryption/Hermes-A365/issues/338),
+  [#384](https://github.com/Satscryption/Hermes-A365/pull/384).
+- **Release runbook: stable releases are published as Latest (#393).**
+  The release owner approves the preflight notes and title before the tag
+  is created, the PyPI upload is a separate approval, and a readback step
+  checks the published release and PyPI digests. Refs
+  [#393](https://github.com/Satscryption/Hermes-A365/pull/393).
 
 ## [0.9.8] — 2026-11-30
 
@@ -3324,7 +3360,8 @@ Microsoft.Agents.A365.DevTools.Cli **1.1.171** (round-5 walkthrough,
   operators (only "blocked" via the M365 Admin Centre). Microsoft
   platform limitation; not a wrapper bug.
 
-[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v0.9.8...HEAD
+[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v0.9.9...HEAD
+[0.9.9]: https://github.com/satscryption/Hermes-A365/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/satscryption/Hermes-A365/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/satscryption/Hermes-A365/compare/v0.9.6...v0.9.7
 [0.9.6]: https://github.com/satscryption/Hermes-A365/compare/v0.9.5...v0.9.6

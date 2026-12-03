@@ -186,9 +186,6 @@ proactive long-running reply pattern. Outstanding gaps:
   the conversation is reopened. Later replies in the same conversation were not
   affected in our testing. This is observed on the client side and the default
   delivery is unchanged. Tracked in [#290](../../issues/290).
-- **Very long split replies (Copilot app).** A long reply that is split into
-  several messages can, when an earlier remark was held back, lose some of its
-  text. A fix is planned for v1.0.0. Tracked in [#386](../../issues/386).
 
 Three issues filed upstream during the validation walkthroughs:
 [microsoft/Agent365-devTools#402](https://github.com/microsoft/Agent365-devTools/issues/402)
