@@ -29,7 +29,7 @@ which references files were refreshed.
 | [`walk-v0.9.0.md`](walk-v0.9.0.md) | Focused hardening walk, preflight findings and live acceptance ledger (#123) | — |
 | [`releasing.md`](releasing.md) | Operator flow for a PyPI release and its GitHub Release (#98) | — |
 | [`v1-compatibility-matrix.md`](v1-compatibility-matrix.md) | **v1.0 support policy** — Python, OS, Hermes, Microsoft tooling, manifest/schema (#126) | — |
-| [`hermes-runtime-compatibility.md`](hermes-runtime-compatibility.md) | Hermes Agent install contract versus the bridge security floors (#148), plus the #82 session pin (safety floor `v2026.7.20`, resolution floor `v2026.9.7`) | — |
+| [`hermes-runtime-compatibility.md`](hermes-runtime-compatibility.md) | Hermes Agent install contract versus the bridge security floors (#148, #220), plus the #82 session pin (safety floor `v2026.7.20`, resolution floor `v2026.9.7`) | — |
 | [`webhook-contract.md`](webhook-contract.md) | Stable JSON contract between `activity-bridge serve` and the operator's responder (slice 19b) | — |
 | [`exposing-the-bot-endpoint.md`](exposing-the-bot-endpoint.md) | Operator-side options for exposing the local bridge to Microsoft (cloudflared / devtunnels / ngrok / reverse-proxy) | — |
 | [`m365-surface-coverage.md`](m365-surface-coverage.md) | Per-surface coverage matrix for the `agent365` plugin (Teams 1:1, group/channel, Copilot Chat, Outlook) | — |

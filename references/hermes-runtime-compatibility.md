@@ -1,12 +1,14 @@
 # Hermes runtime compatibility
 
-Snapshot date: 2026-10-25.
+Snapshot date: 2026-10-25. Re-checked 2026-12-03 (Hermes v0.23.6 [web] FastAPI pin).
 
 This note is the installation contract for running Hermes Agent and
 `hermes-a365[bridge]` in one environment. v0.9.0+ ships against Hermes'
 Python 3.14 runtime and keeps `pyjwt[crypto]>=2.15.0`. Issue
-[#148](https://github.com/Satscryption/Hermes-A365/issues/148) tracks the
-remaining `hermes-agent[web]` FastAPI pin; refs #148.
+[#220](https://github.com/Satscryption/Hermes-A365/issues/220) tracks the
+remaining `hermes-agent[web]` FastAPI pin (split from #148). Issue
+[#148](https://github.com/Satscryption/Hermes-A365/issues/148) originally
+documented the FastAPI conflict; refs #148 and #220.
 
 ## Floors this package will not lower
 
@@ -64,17 +66,22 @@ Python 3.14, including **v0.22.2**, plugin floor **0.12.0** / `v2026.4.30`,
 multiplex floor **0.17.0** / `v2026.6.19`, and session-pin floor **0.21.1** /
 `v2026.9.7`. Use `overrides.txt` for those installs (see below).
 
-The optional `web` extra (including via `hermes-agent[all]`) still declares:
+Re-checked 3 December 2026 against the current latest Hermes Agent
+GitHub release **v0.23.6**
+(`a6d60eda2aa6d0bf59189a79647ca8e35600a141`). The optional `web` extra
+(including via `hermes-agent[all]`) still declares:
 
 ```text
 fastapi==0.133.1
-starlette==1.3.1
+starlette==1.9.0
 ```
 
-`starlette==1.3.1` meets our floor. `fastapi==0.133.1` does not meet
-`fastapi>=0.141.1`. Selecting `hermes-agent[web]` together with
-`hermes-a365[bridge]` remains unsatisfiable without an override. The gateway
-plugin does not need that extra; the Hermes dashboard does.
+`starlette==1.9.0` meets our `>=1.3.1` floor. `fastapi==0.133.1` does
+not meet `fastapi>=0.141.1`. The tag's `uv.lock` still resolves
+`fastapi==0.133.1`. Selecting `hermes-agent[web]` together with
+`hermes-a365[bridge]` remains unsatisfiable without an override. The
+gateway plugin does not need that extra; the Hermes dashboard does. On
+**v0.23.6**, core `cryptography` is `50.0.2` (still above `>=50.0.0`).
 
 [NousResearch/hermes-agent#134394](https://github.com/NousResearch/hermes-agent/issues/134394)
 landed the PyJWT bump (closed 2026-10-22). It is not the FastAPI exit and did

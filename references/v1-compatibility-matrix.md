@@ -14,7 +14,7 @@ probes the host against this matrix (Python, OS, Hermes floors, keychain).
 | Role | Supported range | CI evidence |
 | --- | --- | --- |
 | **Standalone CLI / wheel** (`hermes-a365`, `pipx install`) | `>=3.11` (3.11–3.14 tested in CI; 3.15+ untested) | **Ubuntu:** ruff + full pytest on 3.11–3.14 |
-| **Hermes gateway plugin** | **Python 3.14** in the Hermes venv | **Ubuntu 3.14** + **macOS 3.14** (same pytest suite; `overrides.txt` for PyJWT on Hermes < v0.22.3 and for FastAPI when `hermes-agent[web]`/`[all]` is present — refs [#148](https://github.com/Satscryption/Hermes-A365/issues/148)) |
+| **Hermes gateway plugin** | **Python 3.14** in the Hermes venv | **Ubuntu 3.14** + **macOS 3.14** (same pytest suite; `overrides.txt` for PyJWT on Hermes < v0.22.3 and for FastAPI when `hermes-agent[web]`/`[all]` is present — refs [#148](https://github.com/Satscryption/Hermes-A365/issues/148), [#220](https://github.com/Satscryption/Hermes-A365/issues/220)) |
 
 Hermes Agent upstream still declares `requires-python = ">=3.11,<3.15"` and
 documents **3.14** as the supported gateway runtime. This package does not
@@ -56,7 +56,10 @@ live gateway walk remains on the #90 gate.
 **Recommended for new installs:** Hermes tag **>= v0.22.3** (**v0.22.5**
 recommended) on Python 3.14, installed from the **git tag** or Hermes
 installer / `hermes update` — **not** PyPI (`hermes-agent` latest there is
-`0.19.0`). Core only (no `[web]` / `[all]`):
+`0.19.0`). The `hermes-agent[web]` / `[all]` FastAPI pin was re-checked on
+**v0.23.6** (current latest GitHub release, 3 December 2026) and is still
+`fastapi==0.133.1`; use `overrides.txt` when that extra is present. Core only
+(no `[web]` / `[all]`):
 
 ```bash
 uv pip install 'hermes-a365[bridge]'
@@ -71,7 +74,7 @@ uv pip install --override overrides.txt 'hermes-a365[bridge]'
 ```
 
 (`overrides.txt`: PyJWT for Hermes < v0.22.3; FastAPI for `[web]`/`[all]`; refs
-#148.)
+#148, #220.)
 
 ## Microsoft operator tooling
 
@@ -110,6 +113,6 @@ Record exact CLI builds used on the #90 walk in the closing report.
 
 ## Related references
 
-- [`hermes-runtime-compatibility.md`](hermes-runtime-compatibility.md) — Hermes v0.22.5 PyJWT resolve + FastAPI override + session-pin floors
+- [`hermes-runtime-compatibility.md`](hermes-runtime-compatibility.md) — Hermes v0.22.5 PyJWT resolve + FastAPI override (v0.23.6 re-check / #220) + session-pin floors
 - [`a365-cli-reference.md`](a365-cli-reference.md) — real `a365` subcommands and CLI drift
 - [`live-tenant-test.md`](live-tenant-test.md) — operator walk (uses versions declared here)
