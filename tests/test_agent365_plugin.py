@@ -7779,16 +7779,23 @@ class TestIssue383WorkingTextByPosition:
 class _Issue386Receiver:
     """Attempt trace and delivered ledger for the #386 prefix-overflow tests.
 
-    A failed post never reaches the ledger. Keep-alive closes carry status
-    text rather than reply text, so they are traced but not delivered.
+    A failed post never reaches the ledger. A final that lands fills its
+    stream's entry once, even when its response is lost. Informative posts
+    are replaced by the final and keep-alive closes carry status text, so
+    both are traced but not delivered.
     """
 
     def __init__(self) -> None:
         self.attempts: list[dict[str, Any]] = []
         self.ledger: list[dict[str, str]] = []
         self.plain_outcomes: list[str] = []
+        self.final_outcomes: list[str] = []
+        self.close_outcomes: list[int] = []
         self.close_ok = True
+        self.open_ok = True
         self.on_plain: Any = None
+        self.active_turn = ""
+        self.opened = 0
 
     def land(self, turn_id: str, text: str, *, stream_id: str = "") -> None:
         for entry in self.ledger:
@@ -7807,6 +7814,16 @@ class _Issue386Receiver:
             if attempt["kind"] == "plain" and outcome in (None, attempt["outcome"])
         ]
 
+    def final_bodies(self) -> list[str]:
+        return [str(attempt["text"]) for attempt in self.attempts if attempt["kind"] == "final"]
+
+    @staticmethod
+    def _response(status: int, body: dict[str, Any] | None = None) -> MagicMock:
+        payload = dict(body or {})
+        return MagicMock(
+            status_code=status, text="", headers={}, json=lambda payload=payload: payload
+        )
+
     async def send_reply(self, **kwargs: Any) -> None:
         text = str(kwargs["reply"]["text"])
         turn_id = str(kwargs["inbound"].get("id") or "")
@@ -7821,21 +7838,61 @@ class _Issue386Receiver:
             raise RuntimeError(f"issue386 receiver: {adapter_mod._POST_SEND_TIMEOUT_MARKER}")
 
     async def http_post(self, *_args: Any, **kwargs: Any) -> MagicMock:
+        import httpx
+
+        from hermes_a365.outbound_retry import OutboundBudgetExhausted
+
         activity = kwargs["json"]
-        entity = (activity.get("entities") or [{}])[0]
-        stream_id = str(entity.get("streamId") or "")
-        if entity.get("streamType") != "final":
-            return TestEditMessage._http_result(202 if stream_id else 201, stream_id or "ka-386")
-        status = 202 if self.close_ok else 500
+        entities = activity.get("entities") or [{}]
+        stream_id = str(entities[0].get("streamId") or "")
+        text = str(activity.get("text") or "")
+        if entities[0].get("streamType") != "final":
+            status = 202 if stream_id else 201 if self.open_ok else 500
+            self.attempts.append(
+                {"kind": "informative", "stream_id": stream_id, "text": text, "outcome": status}
+            )
+            if stream_id or status != 201:
+                return self._response(status)
+            self.opened += 1
+            return self._response(201, {"id": f"ka-386-{self.opened}"})
+        if not any(
+            "AIGeneratedContent" in (entity.get("additionalType") or []) for entity in entities
+        ):
+            if self.close_outcomes:
+                status = self.close_outcomes.pop(0)
+            else:
+                status = 202 if self.close_ok else 500
+            self.attempts.append(
+                {"kind": "close", "stream_id": stream_id, "text": text, "outcome": status}
+            )
+            return self._response(status)
+        outcome = self.final_outcomes.pop(0) if self.final_outcomes else "ok"
         self.attempts.append(
             {
-                "kind": "close",
+                "kind": "final",
+                "turn": self.active_turn,
                 "stream_id": stream_id,
-                "text": str(activity.get("text") or ""),
-                "outcome": status,
+                "text": text,
+                "outcome": outcome,
             }
         )
-        return TestEditMessage._http_result(status)
+        if outcome in ("ok", "lost_response", "read_timeout"):
+            self.land(self.active_turn, text, stream_id=stream_id)
+        if outcome == "not_sent":
+            raise httpx.ConnectError("issue386 receiver refused the connection")
+        if outcome == "lost_response":
+            raise RuntimeError("issue386 receiver lost the response")
+        if outcome == "read_timeout":
+            raise httpx.ReadTimeout("issue386 receiver timed out reading")
+        if outcome == "budget":
+            raise OutboundBudgetExhausted("issue386 receiver: budget spent before send")
+        if outcome == "503":
+            return self._response(503)
+        if outcome == "already_completed":
+            return self._response(403, {"error": {"message": "Stream has already completed."}})
+        if outcome == "terminal":
+            return self._response(403, {"error": {"message": "Content stream is not allowed."}})
+        return self._response(202)
 
 
 class TestIssue386PrefixOverflow:
@@ -7884,6 +7941,15 @@ class TestIssue386PrefixOverflow:
         receiver = _Issue386Receiver()
         a._http_client.post = receiver.http_post
         monkeypatch.setattr(adapter_mod._import_bridge(), "send_reply", receiver.send_reply)
+        post_final = a._post_answer_final
+
+        async def attribute_final(
+            chat_id: str, buf: dict[str, Any], turn: dict[str, Any], *args: Any, **kwargs: Any
+        ) -> Any:
+            receiver.active_turn = str(turn.get("activity_id") or "")
+            return await post_final(chat_id, buf, turn, *args, **kwargs)
+
+        monkeypatch.setattr(a, "_post_answer_final", attribute_final)
         return receiver
 
     @staticmethod
@@ -7934,6 +8000,120 @@ class TestIssue386PrefixOverflow:
         monkeypatch.setattr(a, "_deliver_turn_answer_locked", settle)
         return calls
 
+    @classmethod
+    def _install_head(
+        cls,
+        producer: str,
+        monkeypatch: pytest.MonkeyPatch,
+        a: Any,
+        receiver: _Issue386Receiver,
+        remarks: dict[str, str],
+        *,
+        after_head: Any = None,
+    ) -> list[tuple[str, list[str]]]:
+        """Seed the settled head, or observe the real head delivery producing the carry."""
+        if producer == "seeded":
+            return cls._seed_settled_head(monkeypatch, a, receiver, remarks, after_head=after_head)
+        calls: list[tuple[str, list[str]]] = []
+        deliver = a._deliver_turn_answer_locked
+
+        async def observe(
+            chat_id: str, turn: dict[str, Any], content: str, chunk_segment_ids: list[str]
+        ) -> tuple[str, str | None]:
+            calls.append((str(turn["seq"]), list(chunk_segment_ids)))
+            outcome = await deliver(chat_id, turn, content, chunk_segment_ids)
+            if after_head is not None and outcome[0] == "delivered":
+                after_head(a._turn_buffers[chat_id], turn)
+            return outcome
+
+        monkeypatch.setattr(a, "_deliver_turn_answer_locked", observe)
+        return calls
+
+    @staticmethod
+    def _observe_uncertain(monkeypatch: pytest.MonkeyPatch, a: Any) -> list[tuple[str, int]]:
+        """Context and counted final attempts of each uncertain settlement."""
+        seen: list[tuple[str, int]] = []
+        mark_uncertain = a._answer_uncertain_for_turn
+
+        def observe(
+            chat_id: str,
+            buf: dict[str, Any],
+            turn: dict[str, Any],
+            record: dict[str, Any],
+            **kwargs: Any,
+        ) -> tuple[str, str | None]:
+            seen.append((kwargs["context"], int(record.get("answer_final_attempts") or 0)))
+            return mark_uncertain(chat_id, buf, turn, record, **kwargs)
+
+        monkeypatch.setattr(a, "_answer_uncertain_for_turn", observe)
+        return seen
+
+    @staticmethod
+    def _observe_classified(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+        seen: list[str] = []
+        classify = adapter_mod._classify_answer_final_post
+
+        def observe(result: Any) -> str:
+            seen.append(classify(result))
+            return seen[-1]
+
+        monkeypatch.setattr(adapter_mod, "_classify_answer_final_post", observe)
+        return seen
+
+    async def _start_turn(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        name: str,
+        remark: str,
+        answer: str,
+        *,
+        final_outcomes: tuple[str, ...] = (),
+    ) -> SimpleNamespace:
+        """Buffer one remark and answer; the caller completes the turn through the real head."""
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-{name}"
+        activity_id = f"act-386-{name}"
+        receiver = self._wire(monkeypatch, a, self._inbound(chat, activity_id))
+        receiver.final_outcomes = list(final_outcomes)
+        event = self._event(chat, activity_id)
+        await a.on_processing_start(event)
+        await self._send_turn(a, chat, activity_id, remark, answer)
+        chunks, chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        buf = a._turn_buffers[chat]
+        turn = buf["turns"][0]
+        remarks = [
+            segment
+            for segment in buf["segments"]
+            if self._is_commentary(segment) and segment["turn"] == "1"
+        ]
+        return SimpleNamespace(
+            a=a,
+            chat=chat,
+            activity_id=activity_id,
+            receiver=receiver,
+            event=event,
+            buf=buf,
+            turn=turn,
+            chunks=chunks,
+            chunk_ids=chunk_ids,
+            remarks=remarks,
+        )
+
+    @staticmethod
+    def _plan_head(turn: dict[str, Any]) -> str | None:
+        return (turn.get("answer_prefix_plan") or {}).get("head")
+
+    @staticmethod
+    def _is_commentary(segment: dict[str, Any]) -> bool:
+        return not adapter_mod._segment_is_marked_answer(segment)
+
+    @staticmethod
+    def _assert_settled(state: SimpleNamespace) -> None:
+        assert "answer_prefix_carry" not in state.turn
+        assert "answer_prefix_plan" not in state.turn
+        assert state.chat not in state.a._turn_buffers
+
     @staticmethod
     async def _send_turn(a: Any, chat: str, activity_id: str, remark: str, answer: str) -> None:
         if remark:
@@ -7979,6 +8159,222 @@ class TestIssue386PrefixOverflow:
             second = "B" * 3395 + "\ud83d\ude00" + "C" * 200
         return first + second
 
+    @staticmethod
+    def _observe_heads(monkeypatch: pytest.MonkeyPatch, a: Any) -> list[tuple[str, str | None]]:
+        seen: list[tuple[str, str | None]] = []
+        deliver = a._deliver_turn_answer_locked
+
+        async def observe(*args: Any) -> tuple[str, str | None]:
+            seen.append(await deliver(*args))
+            return seen[-1]
+
+        monkeypatch.setattr(a, "_deliver_turn_answer_locked", observe)
+        return seen
+
+    @staticmethod
+    def _age_stream(buf: dict[str, Any]) -> None:
+        buf["keepalive"]["opened_mono"] = (
+            time.monotonic() - adapter_mod._TURN_BUFFER_KEEPALIVE_STREAM_MAX_AGE_SEC - 1.0
+        )
+
+    @classmethod
+    def _b01_input(cls, case: str) -> tuple[str, str]:
+        answer = cls._answer(4500)
+        if case.startswith("remark"):
+            return cls._remark(int(case.removeprefix("remark"))), answer
+        if case == "blank":
+            return " \n\t ", answer
+        if case in ("exact_limit", "one_past_limit"):
+            first = adapter_mod.Agent365Adapter._split_text_for_message_limit(answer, 4000)[0]
+            length = 4000 - len("\n\n") - len(first) + (case == "one_past_limit")
+            return cls._remark(length), answer
+        if case == "single_chunk":
+            return cls._remark(3000), cls._answer(3000)
+        if case == "edited":
+            return cls._remark(1000), answer
+        if case == "whitespace_near_cut":
+            return cls._remark(1000), "A" * 2988 + " " + "B" * 600
+        return cls._remark(1000), "A" * 2997 + "\ud83d\ude00" + "B" * 500
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param("remark60", id="remark60"),
+            pytest.param("remark400", id="remark400"),
+            pytest.param("remark500", id="remark500"),
+            pytest.param("remark1000", id="remark1000"),
+            pytest.param("remark3000", id="remark3000"),
+            pytest.param("blank", id="blank-remark"),
+            pytest.param("exact_limit", id="exact-limit"),
+            pytest.param("one_past_limit", id="one-past-limit"),
+            pytest.param("single_chunk", id="single-answer-chunk-overflow"),
+            pytest.param("edited", id="answer-edited-before-completion"),
+            pytest.param("whitespace_near_cut", id="whitespace-near-cut"),
+            pytest.param("surrogate_at_cut", id="surrogate-pair-at-cut"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_prefix_overflow_delivers_exact_text(
+        self, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        remark, answer = self._b01_input(case)
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b01-{case}"
+        receiver = self._wire(monkeypatch, a, self._inbound(chat, "act-386-b01"))
+        event = self._event(chat, "act-386-b01")
+        await a.on_processing_start(event)
+        await a.send(chat_id=chat, content=remark, reply_to=None)
+        if case == "edited":
+            draft = await a.send(
+                chat_id=chat,
+                content="Drafting the reply.",
+                reply_to="act-386-b01",
+                metadata={"expect_edits": True},
+            )
+            await a.edit_message(chat, str(draft.message_id), answer)
+        else:
+            await a.send(chat_id=chat, content=answer, reply_to="act-386-b01")
+        chunks, _chunk_ids = self._answer_chunks(a, chat, "1")
+        assert "".join(chunks) == answer
+        turn = a._turn_buffers[chat]["turns"][0]
+        await a.on_processing_complete(event, outcome="success")
+
+        blank = not remark.strip()
+        body = chunks[0] if blank else f"{remark}\n\n{chunks[0]}"
+        cut = min(len(body), 4000)
+        if case == "whitespace_near_cut":
+            assert body[3990] == " "
+        if case == "surrogate_at_cut":
+            assert "\ud800" <= body[3999] <= "\udbff"
+            assert "\udc00" <= body[4000] <= "\udfff"
+            cut = 3999
+        if case == "exact_limit":
+            assert len(body) == 4000
+        if case == "one_past_limit":
+            assert len(body) == 4001
+        expected = answer if blank else f"{remark}\n\n{answer}"
+        assert receiver.delivered("act-386-b01") == expected
+        assert receiver.final_bodies() == [body[:cut]]
+        assert "".join(receiver.plain_bodies()) == body[cut:] + "".join(chunks[1:])
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert "answer_prefix_plan" not in turn
+        assert chat not in a._turn_buffers
+
+    @pytest.mark.parametrize(
+        "second_remark",
+        [
+            pytest.param("", id="split-remark"),
+            pytest.param("  Second remark: the footnotes were renumbered.  ", id="two-remarks"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_split_remarks_preserve_raw_whitespace(
+        self, monkeypatch: pytest.MonkeyPatch, second_remark: str
+    ) -> None:
+        first_remark = self._remark(4497) + " \t "
+        remarks = [first_remark, second_remark] if second_remark else [first_remark]
+        answer = self._answer(4500)
+        a = _make_adapter(monkeypatch)
+        chat = f"conv-G-386-b02-{len(remarks)}"
+        receiver = self._wire(monkeypatch, a, self._inbound(chat, "act-386-b02"))
+        event = self._event(chat, "act-386-b02")
+        await a.on_processing_start(event)
+        for remark in remarks:
+            await a.send(chat_id=chat, content=remark, reply_to=None)
+        await a.send(chat_id=chat, content=answer, reply_to="act-386-b02")
+        buf = a._turn_buffers[chat]
+        pieces = [
+            str(segment["text"]) for segment in buf["segments"] if self._is_commentary(segment)
+        ]
+        assert len(pieces) == len(remarks) + 1
+        assert pieces[0].endswith(" ")
+        assert "".join(pieces[:2]) == first_remark
+        assert pieces[2:] == remarks[1:]
+        chunks, _chunk_ids = self._answer_chunks(a, chat, "1")
+        turn = buf["turns"][0]
+        await a.on_processing_complete(event, outcome="success")
+
+        prefix = "\n\n".join(remarks)
+        assert receiver.final_bodies() == [f"{prefix}\n\n{chunks[0]}"[:4000]]
+        assert receiver.delivered("act-386-b02") == f"{prefix}\n\n{answer}"
+        self._assert_bounded(receiver)
+        assert "answer_prefix_carry" not in turn
+        assert chat not in a._turn_buffers
+
+    @pytest.mark.parametrize(
+        ("retry_site", "remark_len", "answer_len"),
+        [
+            pytest.param("deferred_task", 900, 4500, id="deferred-retry-after-opener"),
+            pytest.param("later_turn", 3000, 3000, id="retry-in-later-turn-completion"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_not_sent_retry_keeps_frozen_prefix(
+        self, monkeypatch: pytest.MonkeyPatch, retry_site: str, remark_len: int, answer_len: int
+    ) -> None:
+        remark = self._remark(remark_len)
+        answer = self._answer(answer_len)
+        state = await self._start_turn(
+            monkeypatch,
+            f"b03-{retry_site}",
+            remark,
+            answer,
+            final_outcomes=("not_sent", "not_sent"),
+        )
+        a, receiver, buf, turn = state.a, state.receiver, state.buf, state.turn
+        [remark_segment] = state.remarks
+        await a.on_processing_complete(state.event, outcome="success")
+
+        body = f"{remark}\n\n{state.chunks[0]}"
+        head = body[:4000]
+
+        def remark_posts() -> list[str]:
+            return [
+                str(attempt["text"])
+                for attempt in receiver.attempts
+                if attempt["kind"] == "informative" and remark[:200] in attempt["text"]
+            ]
+
+        assert remark_posts() == [remark.strip()[:1000]]
+        assert receiver.final_bodies() == [head, head]
+        assert receiver.ledger == []
+        assert "answer_prefix_carry" not in turn
+        assert self._plan_head(turn) == head
+        assert not remark_segment.get("informative_displayed")
+        if retry_site == "deferred_task":
+            async with a._turn_buffer_lock(buf):
+                await a._post_informative_locked(
+                    state.chat, buf, allow_restart=False, for_answer=True, turn_for_text=turn
+                )
+            assert remark_segment.get("informative_displayed")
+            await self._run_scheduled_retry(a, state.chat)
+        else:
+            # The retry runs inside the next turn's completion, while
+            # informative posts are allowed again for this unsplit answer.
+            second = "act-386-b03-t2"
+            event2 = self._event(state.chat, second)
+            _prime_processing_turn(a, self._inbound(state.chat, second), event2)
+            await a.on_processing_start(event2)
+            await self._run_scheduled_retry(a, state.chat)
+            assert receiver.final_bodies() == [head, head]
+            monkeypatch.setattr(a, "_turn_buffer_keepalive_needed", lambda _chat_id: True)
+            await self._send_turn(a, state.chat, second, "", "Second turn answer.")
+            await a.on_processing_complete(event2, outcome="success")
+            assert receiver.delivered(second) == "Second turn answer."
+            assert len(remark_posts()) == 1
+
+        assert receiver.final_bodies()[:3] == [head, head, head]
+        assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        own_plain = [
+            str(attempt["text"])
+            for attempt in receiver.attempts
+            if attempt["kind"] == "plain" and attempt["turn"] == state.activity_id
+        ]
+        assert own_plain == [body[4000:] + "".join(state.chunks[1:])]
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
     @pytest.mark.parametrize(
         ("remark_len", "answer_kind", "cut"),
         [
@@ -7989,6 +8385,7 @@ class TestIssue386PrefixOverflow:
             pytest.param(1000, "surrogate_pair_at_cut", 3999, id="surrogate-pair-at-cut"),
         ],
     )
+    @pytest.mark.parametrize("producer", ["seeded", "natural"])
     @pytest.mark.asyncio
     async def test_issue386_failed_plain_with_tail_restores_snapshot(
         self,
@@ -7996,15 +8393,17 @@ class TestIssue386PrefixOverflow:
         remark_len: int,
         answer_kind: str,
         cut: int,
+        producer: str,
     ) -> None:
         a = _make_adapter(monkeypatch)
-        chat = f"conv-G-386-b04-{answer_kind}"
+        chat = f"conv-G-386-b04-{answer_kind}-{producer}"
         inbound = self._inbound(chat, "act-386-b04")
         receiver = self._wire(monkeypatch, a, inbound)
         remark = self._remark(remark_len)
         answer = self._b04_answer(answer_kind)
         committed: list[str] = []
-        self._seed_settled_head(
+        self._install_head(
+            producer,
             monkeypatch,
             a,
             receiver,
@@ -8025,6 +8424,7 @@ class TestIssue386PrefixOverflow:
 
         saved = f"{remark}\n\n{chunks[0]}"[4000:]
         merged = saved + chunks[1]
+        assert receiver.final_bodies() == [f"{remark}\n\n{chunks[0]}"[:4000]]
         assert committed == [saved]
         assert saved
         assert receiver.plain_bodies() == [merged[:cut]]
@@ -8043,17 +8443,18 @@ class TestIssue386PrefixOverflow:
         assert "answer_prefix_carry" not in turn
         assert chat not in a._turn_buffers
 
+    @pytest.mark.parametrize("producer", ["seeded", "natural"])
     @pytest.mark.asyncio
     async def test_issue386_retry_does_not_resend_successful_plain_piece(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, producer: str
     ) -> None:
         a = _make_adapter(monkeypatch)
-        chat = "conv-G-386-b05"
+        chat = f"conv-G-386-b05-{producer}"
         inbound = self._inbound(chat, "act-386-b05")
         receiver = self._wire(monkeypatch, a, inbound)
         remark = self._remark(4500)
         answer = self._answer(12500)
-        self._seed_settled_head(monkeypatch, a, receiver, {"1": remark})
+        self._install_head(producer, monkeypatch, a, receiver, {"1": remark})
         event = self._event(chat, "act-386-b05")
         await a.on_processing_start(event)
         await self._send_turn(a, chat, "act-386-b05", remark, answer)
@@ -8088,6 +8489,7 @@ class TestIssue386PrefixOverflow:
             pytest.param(9000, 4500, ["ok", "timeout"], id="carry-only-timeout"),
         ],
     )
+    @pytest.mark.parametrize("producer", ["seeded", "natural"])
     @pytest.mark.asyncio
     async def test_issue386_plain_timeout_retains_unsent_tail(
         self,
@@ -8095,14 +8497,15 @@ class TestIssue386PrefixOverflow:
         remark_len: int,
         answer_len: int,
         outcomes: list[str],
+        producer: str,
     ) -> None:
         a = _make_adapter(monkeypatch)
-        chat = f"conv-G-386-b06-{remark_len}-{answer_len}-{len(outcomes)}"
+        chat = f"conv-G-386-b06-{remark_len}-{answer_len}-{len(outcomes)}-{producer}"
         inbound = self._inbound(chat, "act-386-b06")
         receiver = self._wire(monkeypatch, a, inbound)
         remark = self._remark(remark_len)
         answer = self._answer(answer_len)
-        self._seed_settled_head(monkeypatch, a, receiver, {"1": remark})
+        self._install_head(producer, monkeypatch, a, receiver, {"1": remark})
         event = self._event(chat, "act-386-b06")
         await a.on_processing_start(event)
         await self._send_turn(a, chat, "act-386-b06", remark, answer)
@@ -8133,6 +8536,372 @@ class TestIssue386PrefixOverflow:
         assert chat not in a._turn_buffers
 
     @pytest.mark.parametrize(
+        ("condition", "site", "context"),
+        [
+            pytest.param("user_cancel", "initial", "user cancelled", id="cancel-initial"),
+            pytest.param("user_cancel", "post_opener", "user cancelled", id="cancel-post-opener"),
+            pytest.param("user_cancel", "post_wait", "user cancelled", id="cancel-post-wait"),
+            pytest.param(
+                "forced_plain",
+                "initial",
+                "forced plain after stream retries",
+                id="forced-plain-initial",
+            ),
+            pytest.param(
+                "forced_plain",
+                "post_opener",
+                "forced plain after stream retries",
+                id="forced-plain-post-opener",
+            ),
+            pytest.param(
+                "forced_plain",
+                "post_wait",
+                "forced plain after stream retries",
+                id="forced-plain-post-wait",
+            ),
+            pytest.param("turn_other", "initial", "unknown stream closer", id="other-initial"),
+            pytest.param(
+                "turn_other", "post_opener", "unknown stream closer", id="other-post-opener"
+            ),
+            pytest.param("turn_other", "post_wait", "unknown stream closer", id="other-post-wait"),
+            pytest.param("had_landed_cancel", "initial", None, id="had-landed-cancel-delivered"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_uncertain_preflight_preserves_overflow(
+        self, monkeypatch: pytest.MonkeyPatch, condition: str, site: str, context: str | None
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        state = await self._start_turn(
+            monkeypatch,
+            f"b07-{condition}-{site}",
+            remark,
+            answer,
+            final_outcomes=("lost_response", "lost_response"),
+        )
+        a, receiver, buf, turn = state.a, state.receiver, state.buf, state.turn
+        heads = self._observe_heads(monkeypatch, a)
+        uncertain = self._observe_uncertain(monkeypatch, a)
+        cancels: list[tuple[str, str | None]] = []
+        apply_cancel = a._apply_user_cancel
+
+        def observe_cancel(*args: Any, **kwargs: Any) -> tuple[str, str | None]:
+            cancels.append(apply_cancel(*args, **kwargs))
+            return cancels[-1]
+
+        monkeypatch.setattr(a, "_apply_user_cancel", observe_cancel)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        assert heads == [("retry", None)]
+        assert receiver.final_bodies() == [head, head]
+        assert receiver.delivered(state.activity_id) == head
+        assert "answer_prefix_carry" not in turn
+        assert self._plan_head(turn) == head
+        record = a._delivery_record(buf, turn)
+        assert record["may_have_landed"]
+
+        def arm(target: dict[str, Any]) -> None:
+            stream = target["keepalive"]
+            if condition == "forced_plain":
+                record["plain_due"] = True
+                record["force_plain"] = True
+            elif condition == "turn_other":
+                stream["closed_by"] = "turn:other"
+            else:
+                stream["stopped"] = True
+            if condition == "had_landed_cancel":
+                record["may_have_landed"] = False
+
+        if site == "initial":
+            arm(buf)
+        elif site == "post_opener":
+            buf["keepalive"]["stream_id"] = ""
+            post_informative = a._post_informative_locked
+
+            async def open_then_arm(chat_id: str, target: dict[str, Any], **kwargs: Any) -> bool:
+                restart = await post_informative(chat_id, target, **kwargs)
+                if kwargs.get("for_answer"):
+                    arm(target)
+                return restart
+
+            monkeypatch.setattr(a, "_post_informative_locked", open_then_arm)
+        else:
+            gap = a._sleep_turn_buffer_stream_gap_locked
+
+            async def wait_then_arm(chat_id: str, target: dict[str, Any]) -> None:
+                await gap(chat_id, target)
+                arm(target)
+
+            monkeypatch.setattr(a, "_sleep_turn_buffer_stream_gap_locked", wait_then_arm)
+        await self._run_scheduled_retry(a, state.chat)
+
+        if context is None:
+            assert heads == [("retry", None), ("delivered", None)]
+            assert cancels == [("delivered", None)]
+            assert uncertain == []
+        else:
+            assert heads == [("retry", None), ("uncertain", None)]
+            assert [seen for seen, _attempts in uncertain] == [context]
+        if site == "post_opener":
+            opened = [attempt for attempt in receiver.attempts if attempt["kind"] == "informative"]
+            assert [attempt["outcome"] for attempt in opened] == [201, 201]
+        assert receiver.final_bodies() == [head, head]
+        assert all(remark not in body for body in receiver.plain_bodies())
+        carry = f"{remark}\n\n{state.chunks[0]}"[4000:]
+        assert receiver.plain_bodies() == [carry + state.chunks[1]]
+        assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.asyncio
+    async def test_issue386_budget_exhausted_uncertain_preserves_overflow(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        state = await self._start_turn(
+            monkeypatch, "b08", remark, answer, final_outcomes=("lost_response", "budget")
+        )
+        a, receiver = state.a, state.receiver
+        uncertain = self._observe_uncertain(monkeypatch, a)
+        classified = self._observe_classified(monkeypatch)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        assert classified == [
+            adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED,
+            adapter_mod._ANSWER_FINAL_NOT_SENT,
+        ]
+        assert [context for context, _attempts in uncertain] == ["stream outbound budget exhausted"]
+        finals = [attempt for attempt in receiver.attempts if attempt["kind"] == "final"]
+        assert [attempt["outcome"] for attempt in finals] == ["lost_response", "budget"]
+        assert receiver.final_bodies() == [head, head]
+        assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.asyncio
+    async def test_issue386_retry_cap_uncertain_preserves_overflow(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        cap = adapter_mod._ANSWER_FINAL_MAX_ATTEMPTS
+        state = await self._start_turn(
+            monkeypatch,
+            "b09",
+            remark,
+            answer,
+            final_outcomes=("lost_response",) + ("503",) * cap,
+        )
+        a, receiver = state.a, state.receiver
+        uncertain = self._observe_uncertain(monkeypatch, a)
+        classified = self._observe_classified(monkeypatch)
+        waits: list[float] = []
+
+        async def no_wait(_chat_id: str, _buf: dict[str, Any], delay: float) -> None:
+            waits.append(delay)
+
+        monkeypatch.setattr(a, "_sleep_turn_buffer_locked", no_wait)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        retryable = [adapter_mod._ANSWER_FINAL_RETRYABLE] * cap
+        assert classified == [adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED, *retryable]
+        assert adapter_mod._ANSWER_FINAL_REJECTED_TERMINAL not in classified
+        assert uncertain == [("stream retry exhausted", cap)]
+        # One uncounted probe follows the first possibly landed final.
+        assert receiver.final_bodies() == [head] * (cap + 1)
+        assert len(waits) == cap - 1
+        assert all(delay > 0 for delay in waits)
+        assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.parametrize("case", ["age_uncertain", "retrying_close"])
+    @pytest.mark.asyncio
+    async def test_issue386_age_budget_uncertain_preserves_overflow(
+        self, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        outcomes = ("lost_response",) * 2 if case == "age_uncertain" else ("not_sent",) * 2
+        state = await self._start_turn(
+            monkeypatch, f"b10-{case}", remark, answer, final_outcomes=outcomes
+        )
+        a, receiver, buf, turn = state.a, state.receiver, state.buf, state.turn
+        uncertain = self._observe_uncertain(monkeypatch, a)
+        classified = self._observe_classified(monkeypatch)
+        routes: list[tuple[str, str | None] | None] = []
+        route = a._maybe_route_plain_turn_answer
+
+        async def observe_route(*args: Any, **kwargs: Any) -> tuple[str, str | None] | None:
+            routes.append(await route(*args, **kwargs))
+            return routes[-1]
+
+        monkeypatch.setattr(a, "_maybe_route_plain_turn_answer", observe_route)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        assert routes == [None]
+        assert receiver.final_bodies() == [head, head]
+        assert self._plan_head(turn) == head
+        self._age_stream(buf)
+        if case == "retrying_close":
+            receiver.close_outcomes = [500]
+        await self._run_scheduled_retry(a, state.chat)
+
+        if case == "age_uncertain":
+            assert routes == [None, ("uncertain", None)]
+            assert [context for context, _attempts in uncertain] == [
+                "stream outbound budget exhausted"
+            ]
+            assert classified == [adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED] * 2
+            assert receiver.final_bodies() == [head, head]
+            assert all(remark not in body for body in receiver.plain_bodies())
+            assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        else:
+            assert routes == [None, ("retry", None)]
+            assert self._plan_head(turn) == head
+            assert "answer_prefix_carry" not in turn
+            assert receiver.plain_bodies() == []
+            await self._run_scheduled_retry(a, state.chat)
+            assert routes == [None, ("retry", None), ("fallback", "rotated")]
+            closes = [attempt for attempt in receiver.attempts if attempt["kind"] == "close"]
+            assert [attempt["outcome"] for attempt in closes] == [500, 202]
+            assert uncertain == []
+            assert receiver.plain_bodies() == state.chunks
+            assert receiver.delivered(state.activity_id) == answer
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.parametrize(
+        ("outcomes", "classified", "finished", "context"),
+        [
+            pytest.param(
+                ("read_timeout",),
+                [adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED],
+                ["timeout"],
+                None,
+                id="read-timeout",
+            ),
+            pytest.param(
+                ("lost_response", "already_completed"),
+                [
+                    adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED,
+                    adapter_mod._ANSWER_FINAL_ALREADY_COMPLETED,
+                ],
+                ["already completed"],
+                None,
+                id="already-completed-after-landing",
+            ),
+            pytest.param(
+                ("lost_response", "terminal"),
+                [
+                    adapter_mod._ANSWER_FINAL_MAY_HAVE_LANDED,
+                    adapter_mod._ANSWER_FINAL_REJECTED_TERMINAL,
+                ],
+                [],
+                "terminal stream response",
+                id="terminal-after-possible-landing",
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_final_settlement_variants_preserve_overflow(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        outcomes: tuple[str, ...],
+        classified: list[str],
+        finished: list[str],
+        context: str | None,
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        state = await self._start_turn(
+            monkeypatch, f"b11-{outcomes[-1]}", remark, answer, final_outcomes=outcomes
+        )
+        a, receiver = state.a, state.receiver
+        uncertain = self._observe_uncertain(monkeypatch, a)
+        seen = self._observe_classified(monkeypatch)
+        finishes: list[str] = []
+        finish = a._finish_delivered
+
+        def observe_finish(*args: Any, **kwargs: Any) -> tuple[str, str | None]:
+            finishes.append(str(kwargs.get("log_suffix") or ""))
+            return finish(*args, **kwargs)
+
+        monkeypatch.setattr(a, "_finish_delivered", observe_finish)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        assert seen == classified
+        assert finishes == finished
+        assert [seen_context for seen_context, _attempts in uncertain] == (
+            [context] if context else []
+        )
+        assert receiver.final_bodies() == [head] * len(outcomes)
+        assert [entry["text"] for entry in receiver.ledger].count(head) == 1
+        assert receiver.delivered(state.activity_id) == f"{remark}\n\n{answer}"
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.parametrize(
+        "case",
+        [
+            pytest.param("already_completed", id="already-completed-without-landing"),
+            pytest.param("rejected_opener", id="rejected-opener"),
+            pytest.param("age", id="age-fallback-without-landing"),
+            pytest.param("rotation", id="rotation-fallback-without-landing"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_issue386_fallback_uses_original_chunks_without_carry(
+        self, monkeypatch: pytest.MonkeyPatch, case: str
+    ) -> None:
+        remark = self._remark(3000)
+        answer = self._answer(4500)
+        outcomes = {
+            "already_completed": ("already_completed",),
+            "rejected_opener": (),
+            "age": ("not_sent", "not_sent"),
+            "rotation": ("not_sent", "not_sent"),
+        }[case]
+        state = await self._start_turn(
+            monkeypatch, f"b12-{case}", remark, answer, final_outcomes=outcomes
+        )
+        a, receiver, buf, turn = state.a, state.receiver, state.buf, state.turn
+        receiver.open_ok = case != "rejected_opener"
+        heads = self._observe_heads(monkeypatch, a)
+        await a.on_processing_complete(state.event, outcome="success")
+
+        head = f"{remark}\n\n{state.chunks[0]}"[:4000]
+        if case in ("age", "rotation"):
+            assert heads == [("retry", None)]
+            assert self._plan_head(turn) == head
+            assert "answer_prefix_carry" not in turn
+            if case == "age":
+                self._age_stream(buf)
+            else:
+                buf["keepalive_rotated"] = True
+            await self._run_scheduled_retry(a, state.chat)
+        reason = {
+            "already_completed": "stream already closed",
+            "rejected_opener": "open rejected",
+            "age": "age_budget",
+            "rotation": "rotated",
+        }[case]
+        assert heads[-1] == ("fallback", reason)
+        assert receiver.final_bodies() == [head] * len(outcomes)
+        assert receiver.plain_bodies() == state.chunks
+        assert all(remark not in body for body in receiver.plain_bodies())
+        assert receiver.delivered(state.activity_id) == answer
+        self._assert_bounded(receiver)
+        self._assert_settled(state)
+
+    @pytest.mark.parametrize(
         ("case", "purge_record"),
         [
             pytest.param("undisplayed_3900", False, id="undisplayed-3900"),
@@ -8140,12 +8909,13 @@ class TestIssue386PrefixOverflow:
             pytest.param("displayed_prefix", False, id="displayed-prefix"),
         ],
     )
+    @pytest.mark.parametrize("producer", ["seeded", "natural"])
     @pytest.mark.asyncio
     async def test_issue386_carry_only_retry_and_turn_isolation(
-        self, monkeypatch: pytest.MonkeyPatch, case: str, purge_record: bool
+        self, monkeypatch: pytest.MonkeyPatch, case: str, purge_record: bool, producer: str
     ) -> None:
         a = _make_adapter(monkeypatch)
-        chat = f"conv-G-386-b13-{case}-{int(purge_record)}"
+        chat = f"conv-G-386-b13-{case}-{int(purge_record)}-{producer}"
         first, second = "act-386-b13-t1", "act-386-b13-t2"
         inbound = self._inbound(chat, first)
         receiver = self._wire(monkeypatch, a, inbound)
@@ -8164,8 +8934,14 @@ class TestIssue386PrefixOverflow:
                     if segment["turn"] == turn["seq"] and segment["kind"] == "commentary":
                         segment["informative_displayed"] = True
 
-        head_calls = self._seed_settled_head(
-            monkeypatch, a, receiver, {"1": remark}, after_head=mark_remark_displayed
+        # A real answer opener displays the short remark after it was frozen into the head.
+        head_calls = self._install_head(
+            producer,
+            monkeypatch,
+            a,
+            receiver,
+            {"1": remark},
+            after_head=mark_remark_displayed if producer == "seeded" else None,
         )
         event = self._event(chat, first)
         await a.on_processing_start(event)
@@ -8213,7 +8989,10 @@ class TestIssue386PrefixOverflow:
         assert receiver.delivered(second) == second_answer
         assert [seq for seq, _ids in head_calls] == ["1", "2"]
         assert all(ids for _seq, ids in head_calls)
-        assert {attempt["turn"] for attempt in receiver.attempts} == {first, second}
+        replies = [
+            attempt for attempt in receiver.attempts if attempt["kind"] in ("plain", "final")
+        ]
+        assert {attempt["turn"] for attempt in replies} == {first, second}
         self._assert_bounded(receiver)
         assert "answer_prefix_carry" not in turn
         assert chat not in a._turn_buffers
@@ -8225,12 +9004,13 @@ class TestIssue386PrefixOverflow:
             pytest.param(3000, 1, id="close-before-carry-only"),
         ],
     )
+    @pytest.mark.parametrize("producer", ["seeded", "natural"])
     @pytest.mark.asyncio
     async def test_issue386_failed_stream_close_preserves_carry(
-        self, monkeypatch: pytest.MonkeyPatch, answer_len: int, source_chunks: int
+        self, monkeypatch: pytest.MonkeyPatch, answer_len: int, source_chunks: int, producer: str
     ) -> None:
         a = _make_adapter(monkeypatch)
-        chat = f"conv-G-386-b14-{answer_len}"
+        chat = f"conv-G-386-b14-{answer_len}-{producer}"
         inbound = self._inbound(chat, "act-386-b14")
         receiver = self._wire(monkeypatch, a, inbound)
         remark = self._remark(4500)
@@ -8243,8 +9023,8 @@ class TestIssue386PrefixOverflow:
                 "sequence": 1,
             }
 
-        self._seed_settled_head(
-            monkeypatch, a, receiver, {"1": remark}, after_head=informative_stream_open
+        self._install_head(
+            producer, monkeypatch, a, receiver, {"1": remark}, after_head=informative_stream_open
         )
         event = self._event(chat, "act-386-b14")
         await a.on_processing_start(event)
