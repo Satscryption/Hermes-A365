@@ -17,9 +17,12 @@ the release was published, the tag appeared, and `publish.yml` started.
 The workflow therefore does not create tags. It checks the tag that the
 UI just minted, publishes the already-built files to PyPI after the
 reviewer approves the `pypi` environment, and only then rewrites that
-one release with the changelog, title, Latest/prerelease flags, and
-artifacts. If PyPI fails, the UI release stays a prerelease and is not
-promoted.
+one release with the same title and notes (and, where applicable,
+Latest/prerelease flags) plus artifacts. For a semver prerelease, if PyPI
+fails, the UI release stays a prerelease and is not promoted. For a
+stable release, a PyPI failure leaves a published Latest release with
+the approved notes and no distribution assets; recover using the Reruns
+guidance below.
 
 ## Before you mint the tag
 
@@ -57,8 +60,14 @@ promoted.
 
    `--sha` checks that `HEAD` is that commit, that the worktree matches
    it, and that the commit is contained in `origin/main`. Inspect
-   `/tmp/hermes-a365-release-check/notes.md` and `metadata.json`. Do not
-   publish those files yourself.
+   `/tmp/hermes-a365-release-check/notes.md` and `metadata.json`. Record
+   the sha256 digest of `notes.md` (for example
+   `sha256sum notes.md`). Do not publish those files yourself.
+5. The release owner approves the exact release notes (`notes.md`, by that
+   sha256) and the exact title (`title` in `metadata.json`) before the tag
+   is minted. Any change to the notes requires editing `CHANGELOG.md` on
+   `main` and re-running the preflight. Do not hand-edit the notes in the
+   Release UI.
 
 ## Mint the tag
 
@@ -66,14 +75,43 @@ On GitHub: **Releases → Draft a new release**.
 
 - **Choose a tag:** `vX.Y.Z` (create it on publish).
 - **Target:** `main`, at the commit checked above.
-- **Title and description:** placeholders. The workflow replaces both.
-- Check **Set as a pre-release**.
-- Leave **Set as the latest release** unchecked.
+- **Title:** the approved `title` from preflight `metadata.json`.
+- **Description:** the approved `notes.md` content verbatim.
+- For a stable `X.Y.Z` (no prerelease suffix): leave **Set as a
+  pre-release** unchecked and check **Set as the latest release**.
+- For a semver prerelease: check **Set as a pre-release** and leave
+  **Set as the latest release** unchecked.
 - Publish the release. Do not use `git push` to create the tag, and do
   not add a ruleset bypass so that Actions can.
 
 Publishing the release creates `refs/tags/vX.Y.Z` and starts
-**Publish to PyPI**.
+**Publish to PyPI**. Approving the `pypi` deployment is a separate go
+from the release owner, only after the tag exists and the checks in
+**Before you approve the pypi deployment** pass.
+
+## Read back after release
+
+After PyPI publishes and the workflow finalizes (or after a successful
+rerun of the release job):
+
+- The GitHub release is **Latest** for a stable version (and not Latest
+  for a semver prerelease). Fetch the release and flags, for example:
+
+  ```bash
+  gh release view vX.Y.Z --json body,isLatest,isPrerelease,name
+  ```
+
+  The release `name` matches the approved title. The release `body`
+  sha256 matches the approved `notes.md`, or differs only where the
+  workflow rewrote the same changelog section with equivalent content;
+  compare digests or diff the text against the preflight `notes.md`.
+
+- The [PyPI version page](https://pypi.org/project/hermes-a365/) shows
+  `X.Y.Z`.
+
+- The wheel and sdist sha256 digests on PyPI match the entries in
+  `SHA256SUMS` on the GitHub Release (download the assets and run
+  `sha256sum --check SHA256SUMS` in that folder).
 
 ## What the workflow does
 
