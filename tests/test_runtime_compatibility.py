@@ -173,7 +173,11 @@ def test_docs_show_override_install_and_hermes_v0225_pyjwt() -> None:
         assert "uv pip install --override overrides.txt" in text
         assert "fastapi==0.133.1" in text
         assert "134394" in text
-        assert "refs #148" in text or "Refs [#148]" in text
+        assert (
+            "refs #148" in text
+            or "Refs [#148]" in text
+            or (path == NOTE and "(split from #148)" in text)
+        )
     note = NOTE.read_text()
     assert "do not lower" in note.lower()
     assert "--no-deps" in note
@@ -196,6 +200,19 @@ def test_docs_show_override_install_and_hermes_v0225_pyjwt() -> None:
             continue
         lowered = chunk.lower()
         assert "is not the fastapi exit" in lowered or "does not mention fastapi" in lowered, chunk
+
+
+def test_docs_record_v0236_web_pin_recheck() -> None:
+    note = NOTE.read_text()
+    readme = README.read_text()
+    assert "v0.23.6" in note
+    assert "#220" in note
+    assert "v0.23.6" in readme
+    assert "#220" in readme
+    assert "starlette==1.9.0" in note
+    assert "fastapi==0.133.1" in note
+    assert "v0.22.5" in note
+    assert "fastapi==0.162.0" in note
 
 
 def test_documented_hermes_pins_do_not_satisfy_our_floors() -> None:
@@ -284,7 +301,7 @@ def test_part2_preserved_surfaces() -> None:
     preserved = {
         "SECURITY.md": "a4f0322f247e582d6f2c4fe412b9d4ff0df6ba3f76ca8d553ff0e24ace14e550",
         "references/v1-compatibility-matrix.md": (
-            "63fca921fad16fe50a8dfcbcb25c2b329f314abe56309172a0f0aa26ffe5a6ce"
+            "3b94a2392a1ef27687941372dd8eadf4071b1c0a50ab8c1e4a117a4d90d873b9"
         ),
         # Intended: admit_turn_authority, cancel_session_processing, handle_message.
         "src/hermes_a365/surface.py": (

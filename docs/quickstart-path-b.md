@@ -140,6 +140,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 5. **Configure gateway sender policy** before C2.2 exposes `/api/messages`: run **`hermes gateway setup --platform agent365`**, then set `A365_ALLOW_ALL_USERS=true` or `A365_ALLOWED_USERS=<csv>` in `~/.hermes/.env` ([`README.md`](../README.md) → **Operator setup**). Leave **`gateway.multiplex_profiles` at the default (`false`)** for single-agent Path B.
    Path B senders are matched by Entra object ID (`aadObjectId`). Recommended (no Graph application permission): convert UPN/email entries once with your own `az login`: `printf '%s\n' <entries> | hermes-a365 allowlist resolve`, then paste the printed `A365_ALLOWED_USERS=` line.
    Optional runtime resolution: UPN/email entries left in `A365_ALLOWED_USERS` are resolved through Graph only when the app minting the Path B Graph token (`A365_BF_APP_ID` when set, else the blueprint) has User.Read.All (application, admin consent), the documented least-privileged permission for this lookup; without it they match no Path B sender.
+   If the app was granted only User.ReadBasic.All (application), grant User.Read.All or use the offline `allowlist resolve` instead.
 
 **C2.1 exit criteria:** blueprint + consent green; BF app registered with `Bot.Connector` consent; `A365_BLUEPRINT_CLIENT_SECRET` and both parent identifiers in profile env; `A365_BF_*` in operator and per-agent env; instance `.env` present; doctor shows no errors (warnings reviewed).
 
@@ -183,6 +184,7 @@ hermes a365 bot-service create \
 ```
 
 Omitted `--appid`, `--tenant-id`, or `--subscription-id` are read from `~/.hermes/.env` and `az` context when set. The wrapper registers `Microsoft.BotService`, creates or reconciles the bot resource, enables the Microsoft Teams channel, and applies publishing terms — detail in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.3–§11.4**.
+If `az bot msteams create` fails, follow the raw repair in live-tenant-test.md §11.4 (it re-runs `az bot msteams create`, then the publishing-terms request) and check the bot with `az bot show`; `bot-service verify` needs the sidecar that `bot-service create` writes, so it is unavailable after a failed create.
 
 **Verify:**
 
@@ -206,12 +208,14 @@ hermes a365 publish \
 ```
 
 **Expected:** Path-B-only output at `<cwd>/manifest/manifest.zip`. For MAC **Update in store** later, keep a stable catalog `manifest.id`; reserve `--manifest-id auto` for combined Path A+B publishes. Version bump rules: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.0**, **§11.6**.
+If no `copilot-chat-publish.json` record matches, pass `--app-version` above the version already in the admin centre.
 
 ## Upload in MAC and verify Copilot Chat (C2.2)
 
 **Upload (operator UI):** [Microsoft Admin Centre](https://admin.microsoft.com) → **Agents** → **Upload custom agent** → select `manifest.zip` from the publish step. First test: scope **Just me** — walkthrough in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.7**. **Re-uploads:** open the agent → **Update in store** (no assignment step on update).
 
 **Verify Copilot Chat (UI evidence):** after propagation (~5–15 min), open [M365 Copilot Chat](https://m365.cloud.microsoft). Under **Agents**, find the agent under **Available to add** → **Add**, then send a **distinctive test prompt** and confirm a **visible assistant reply** in the thread. Cowork `@` mentions may show manifest text **without** calling the bot — use Copilot Chat for end-to-end routing ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.8**). Gateway logs (`inbound path=B`, `Agent365Adapter.handle_message`) are diagnostics, not a substitute for UI reply evidence.
+If team install is not offered for an agent published to selected users, add it from your own Apps view and test in a personal chat.
 
 ## Endpoint changes; stop or clean up (C2.2)
 

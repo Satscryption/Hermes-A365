@@ -180,6 +180,15 @@ proactive long-running reply pattern. Outstanding gaps:
   with the model's own remarks about its draft (for example length or trimming
   notes). This is model-side; separating them structurally is tracked in
   [#383](../../issues/383).
+- **First reply in a new Copilot Chat conversation (Copilot app).** In some new
+  Microsoft 365 Copilot Chat (web) conversations, the first reply is not shown
+  live although the gateway's reply was accepted; it may appear later or after
+  the conversation is reopened. Later replies in the same conversation were not
+  affected in our testing. This is observed on the client side and the default
+  delivery is unchanged. Tracked in [#290](../../issues/290).
+- **Very long split replies (Copilot app).** A long reply that is split into
+  several messages can, when an earlier remark was held back, lose some of its
+  text. A fix is planned for v1.0.0. Tracked in [#386](../../issues/386).
 
 Three issues filed upstream during the validation walkthroughs:
 [microsoft/Agent365-devTools#402](https://github.com/microsoft/Agent365-devTools/issues/402)
@@ -506,11 +515,14 @@ directory required:
 (including **v0.22.5**, recommended) pin `PyJWT[crypto]==2.15.1` on Python 3.14
 ([NousResearch/hermes-agent#134394](https://github.com/NousResearch/hermes-agent/issues/134394)).
 Older supported Hermes refs (through **v0.22.2** and the v1 matrix floors) still
-pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x release** (latest is `0.19.0`,
-which pins `PyJWT[crypto]==2.13.0` and `cryptography==46.0.7`). Install Hermes
-from the git tag or the Hermes installer / `hermes update`, not `pip install
-hermes-agent==0.22.5`. `hermes-agent[web]` still pins `fastapi==0.133.1` below
-our `fastapi>=0.141.1` floor — refs
+pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
+`0.19.0`, which pins `PyJWT[crypto]==2.13.0` and
+`cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
+installer / `hermes update`, not `pip install hermes-agent==0.22.5`.
+Re-checked 3 December 2026: Hermes Agent **v0.23.6** (current latest
+GitHub release) still pins `fastapi==0.133.1` in `hermes-agent[web]`
+(and `[all]`), below our `fastapi>=0.141.1` floor — refs
+[#220](https://github.com/Satscryption/Hermes-A365/issues/220) and
 [#148](https://github.com/Satscryption/Hermes-A365/issues/148).
 
 **Hermes >= v0.22.3**, core only (no `[web]` / `[all]`), after Hermes is on the
@@ -777,6 +789,8 @@ as `ok`.
 > (`A365_BF_APP_ID` when set, else the blueprint) has User.Read.All
 > (application, admin consent), the documented least-privileged permission
 > for this lookup; without it they match no Path B sender.
+> If the app was granted only User.ReadBasic.All (application), grant
+> User.Read.All or use the offline `allowlist resolve` instead.
 > Bot Framework `personal` /
 > `groupChat` / `channel` values
 > are normalized to Hermes `dm` / `group` / `channel`; JWT-authenticated

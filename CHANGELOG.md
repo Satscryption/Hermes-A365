@@ -8,6 +8,17 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+### Known issues
+
+- [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Copilot Chat,
+  the first reply in a new conversation is sometimes not shown live; it may
+  appear later or after the conversation is reopened. A plain (non-streamed)
+  first reply was tested and showed no clear difference, so default delivery
+  is unchanged.
+- [#386](https://github.com/Satscryption/Hermes-A365/issues/386): a long reply that
+  is split into several messages can lose some text when an earlier remark was
+  held back. Planned for v1.0.0.
+
 ### Fixed
 
 - **#383 — Copilot app: unscoped working text sent before or between tool calls is no longer added to the start of the reply; answer text is delivered unchanged (#389).**
@@ -26,8 +37,17 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
   ``A365_ALLOWED_USERS`` to object IDs, and documents runtime Graph resolution
   as optional. Corrects the permission it needs to User.Read.All
   (application, admin consent), the documented least-privileged permission
-  for the user lookup. Refs
+  for the user lookup. If only User.ReadBasic.All (application) was granted, grant
+  User.Read.All, or use the offline ``hermes-a365 allowlist resolve`` instead.
+  Refs
   [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+- **#220 — Install docs: Hermes `web` extra FastAPI pin re-checked.**
+  Current Hermes Agent GitHub release v0.23.6 still pins
+  `fastapi==0.133.1` in `hermes-agent[web]` / `[all]`, below this
+  package's `fastapi>=0.141.1` floor. Core-only installs of Hermes
+  >= v0.22.3 still resolve without `overrides.txt`; combined dashboard
+  plus bridge installs still use `overrides.txt` (`fastapi>=0.143`).
+  Refs [#220](https://github.com/Satscryption/Hermes-A365/issues/220).
 
 ## [0.9.8] — 2026-11-30
 
