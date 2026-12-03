@@ -173,7 +173,11 @@ def test_docs_show_override_install_and_hermes_v0225_pyjwt() -> None:
         assert "uv pip install --override overrides.txt" in text
         assert "fastapi==0.133.1" in text
         assert "134394" in text
-        assert "refs #148" in text or "Refs [#148]" in text
+        assert (
+            "refs #148" in text
+            or "Refs [#148]" in text
+            or (path == NOTE and "(split from #148)" in text)
+        )
     note = NOTE.read_text()
     assert "do not lower" in note.lower()
     assert "--no-deps" in note

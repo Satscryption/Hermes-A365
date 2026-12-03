@@ -6,9 +6,7 @@ This note is the installation contract for running Hermes Agent and
 `hermes-a365[bridge]` in one environment. v0.9.0+ ships against Hermes'
 Python 3.14 runtime and keeps `pyjwt[crypto]>=2.15.0`. Issue
 [#220](https://github.com/Satscryption/Hermes-A365/issues/220) tracks the
-remaining `hermes-agent[web]` FastAPI pin (split from #148). Issue
-[#148](https://github.com/Satscryption/Hermes-A365/issues/148) originally
-documented the FastAPI conflict; refs #148 and #220.
+remaining `hermes-agent[web]` FastAPI pin (split from #148).
 
 ## Floors this package will not lower
 

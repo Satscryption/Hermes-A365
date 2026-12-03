@@ -8,7 +8,7 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
-#### Known issues
+### Known issues
 
 - [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Copilot Chat,
   the first reply in a new conversation is sometimes not shown live; it may
