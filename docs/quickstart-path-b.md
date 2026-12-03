@@ -126,7 +126,6 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
    ```
 
 3. **API permissions** — grant **application** permission **`Bot.Connector`** (resource `8d2d3342-cf29-4959-9577-0e0eafbd16bc`) and **admin consent** ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.2.5** step 3).
-   If the tenant does not list the Bot.Connector resource, skip this permission and consent; a Path B walk without it received replies.
 4. **Propagate to the per-agent env** with `instance create` (local files only; does not create the cloud agentic user):
 
    ```bash
@@ -185,7 +184,7 @@ hermes a365 bot-service create \
 ```
 
 Omitted `--appid`, `--tenant-id`, or `--subscription-id` are read from `~/.hermes/.env` and `az` context when set. The wrapper registers `Microsoft.BotService`, creates or reconciles the bot resource, enables the Microsoft Teams channel, and applies publishing terms — detail in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.3–§11.4**.
-If `az bot msteams create` fails, enable the Teams channel with the ARM request in live-tenant-test.md §11.3 and check the bot with `az bot show`; `bot-service verify` needs the sidecar that `bot-service create` writes, so it is unavailable after a failed create.
+If `az bot msteams create` fails, follow the raw repair in live-tenant-test.md §11.4 (it re-runs `az bot msteams create`, then the publishing-terms request) and check the bot with `az bot show`; `bot-service verify` needs the sidecar that `bot-service create` writes, so it is unavailable after a failed create.
 
 **Verify:**
 
