@@ -1153,6 +1153,7 @@ _INFORMATIVE_TEXT_MAX_CHARS = 1000
 _COPILOT_STREAM_TIMING_DEFAULT_SEC = 3.0
 _COPILOT_FIRST_TURN_STREAM_TIMING_DEFAULT_SEC = 10.0
 _COPILOT_STREAM_TIMING_MAX_SEC = 10.0
+_COPILOT_FIRST_TURN_EXTENDED_HOLD_MAX_SEC = 15.0
 _COPILOT_MEMBER_ADDED_PENDING_TTL_SEC = 600.0
 
 
@@ -1170,6 +1171,20 @@ def _copilot_stream_timing_sec(
     if not math.isfinite(parsed) or parsed < 0.0:
         return default
     return min(parsed, _COPILOT_STREAM_TIMING_MAX_SEC)
+
+
+def _copilot_first_turn_extended_hold_sec() -> float:
+    """Opt-in extended first-turn min stream age before final (#290). Default off."""
+    raw = _profile_env("HERMES_A365_COPILOT_FIRST_TURN_EXTENDED_STREAM_AGE_SEC")
+    if raw is None or not str(raw).strip():
+        return 0.0
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    if not math.isfinite(parsed) or parsed <= 0.0:
+        return 0.0
+    return min(parsed, _COPILOT_FIRST_TURN_EXTENDED_HOLD_MAX_SEC)
 
 
 class _KeepalivePost(NamedTuple):
@@ -2175,6 +2190,12 @@ class Agent365Adapter(BasePlatformAdapter):
         self._copilot_short_turn_max_duration_sec = _copilot_stream_timing_sec(
             "HERMES_A365_COPILOT_SHORT_TURN_MAX_DURATION_SEC",
         )
+        self._copilot_first_turn_extended_hold_sec = _copilot_first_turn_extended_hold_sec()
+        if self._copilot_first_turn_extended_hold_sec > 0:
+            logger.info(
+                "agent365 copilot first-turn extended hold enabled: sec=%s",
+                self._copilot_first_turn_extended_hold_sec,
+            )
         self._orphan_keepalive: dict[str, dict[str, Any]] = {}
         # Incremented when a turn buffer is dropped; late openers from an older
         # epoch must be finalized, even after a new turn starts (#203).
@@ -9782,6 +9803,15 @@ class Agent365Adapter(BasePlatformAdapter):
             self._turn_buffer_turn_duration_sec(turn) <= self._copilot_short_turn_max_duration_sec
         )
 
+    def _copilot_first_turn_min_age(self) -> float:
+        min_age = self._copilot_first_turn_min_stream_age_before_final_sec
+        if not math.isfinite(min_age) or min_age < 0:
+            min_age = _COPILOT_FIRST_TURN_STREAM_TIMING_DEFAULT_SEC
+        extended = self._copilot_first_turn_extended_hold_sec
+        if extended > 0.0:
+            min_age = max(min_age, extended)
+        return min_age
+
     async def _ensure_copilot_min_stream_age_before_final_locked(
         self,
         chat_id: str,
@@ -9793,14 +9823,12 @@ class Agent365Adapter(BasePlatformAdapter):
             turn["copilot_member_added_decided"] = True
             return
         if turn.get("copilot_post_member_added"):
-            min_age = self._copilot_first_turn_min_stream_age_before_final_sec
-            if not math.isfinite(min_age) or min_age < 0:
-                min_age = _COPILOT_FIRST_TURN_STREAM_TIMING_DEFAULT_SEC
+            min_age = self._copilot_first_turn_min_age()
         else:
             min_age = self._copilot_min_stream_age_before_final_sec
             if not math.isfinite(min_age) or min_age < 0:
                 min_age = _COPILOT_STREAM_TIMING_DEFAULT_SEC
-        min_age = min(min_age, _COPILOT_STREAM_TIMING_MAX_SEC)
+            min_age = min(min_age, _COPILOT_STREAM_TIMING_MAX_SEC)
         if min_age <= 0:
             turn["copilot_member_added_decided"] = True
             return
@@ -9826,10 +9854,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 recheck_member_added = False
                 self._copilot_needs_min_stream_age_before_final(chat_id, turn)
                 if turn.get("copilot_post_member_added"):
-                    min_age = self._copilot_first_turn_min_stream_age_before_final_sec
-                    if not math.isfinite(min_age) or min_age < 0:
-                        min_age = _COPILOT_FIRST_TURN_STREAM_TIMING_DEFAULT_SEC
-                    min_age = min(min_age, _COPILOT_STREAM_TIMING_MAX_SEC)
+                    min_age = self._copilot_first_turn_min_age()
         turn["copilot_member_added_decided"] = True
 
     def _clear_copilot_post_member_added(self, chat_id: str, turn: dict[str, Any]) -> None:

@@ -8,6 +8,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+### Added
+
+- Optional internal env ``HERMES_A365_COPILOT_FIRST_TURN_EXTENDED_STREAM_AGE_SEC``
+  (default off) can extend the minimum informative-stream hold before a
+  marker-claimed Copilot first-turn final, capped at 15 seconds.
+
 ### Fixed
 
 - Session-key references in uninstall and retirement warnings are now digests,

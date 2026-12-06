@@ -12725,6 +12725,140 @@ class TestEditMessage:
         a._open_or_nest_turn_buffer(chat, second_inbound, activity_id="act-3")
         assert not buf["turns"][-1].get("copilot_post_member_added")
 
+    @pytest.mark.parametrize("marker_timing", ["pending", "during_wait"])
+    @pytest.mark.asyncio
+    async def test_issue290_first_turn_extended_hold_waits_past_ten_sec(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        marker_timing: str,
+    ) -> None:
+        monkeypatch.setenv("HERMES_A365_COPILOT_FIRST_TURN_EXTENDED_STREAM_AGE_SEC", "15")
+        a = _make_adapter(monkeypatch)
+        chat = "19:copilot-extended-hold@thread.v2"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-1", path="B")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        self._wire_adapter(a, inbound=inbound)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_DISABLE_SLEEPER", True)
+        sleep_mock, clock = self._advance_monotonic_sleep(monkeypatch)
+        event = _StubMessageEvent(
+            text="first",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-1",
+        )
+        await a.on_processing_start(event)
+        buf = a._turn_buffers[chat]
+        turn = buf["turns"][0]
+
+        def note_marker() -> None:
+            a._note_copilot_member_added_pending(
+                chat,
+                {
+                    "type": "conversationUpdate",
+                    "conversation": inbound["conversation"],
+                    "membersAdded": [{"id": "agent-1"}],
+                },
+                "B",
+            )
+
+        if marker_timing == "pending":
+            note_marker()
+        opened = clock["t"] - 0.05
+        buf["keepalive"] = {
+            "stream_id": "ka-extended-hold",
+            "sequence": 1,
+            "opened_mono": opened,
+        }
+
+        marker_noted = False
+
+        async def sleep_with_marker(delay: float) -> None:
+            nonlocal marker_noted
+            if delay <= 0:
+                return
+            if marker_timing == "during_wait" and not marker_noted:
+                clock["t"] += 1.0
+                note_marker()
+                marker_noted = True
+                clock["t"] += delay - 1.0
+            else:
+                clock["t"] += delay
+
+        sleep_mock.side_effect = sleep_with_marker
+        lock = a._turn_buffer_lock(buf)
+        async with lock:
+            await a._ensure_copilot_min_stream_age_before_final_locked(chat, buf, turn)
+        waits = [float(call.args[0]) for call in sleep_mock.await_args_list if call.args[0] > 0]
+        assert sum(waits) == pytest.approx(15.0, abs=0.05)
+        assert clock["t"] - opened == pytest.approx(15.0)
+        assert turn["copilot_member_added_decided"] is True
+        assert turn.get("copilot_post_member_added") is True
+
+    @pytest.mark.parametrize(
+        ("raw_value", "parsed"),
+        [
+            (None, 0.0),
+            ("", 0.0),
+            ("0", 0.0),
+            ("-3", 0.0),
+            ("nan", 0.0),
+            ("inf", 0.0),
+            ("abc", 0.0),
+            ("99", 15.0),
+        ],
+    )
+    def test_issue290_extended_hold_default_off_and_bounded(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        raw_value: str | None,
+        parsed: float,
+    ) -> None:
+        name = "HERMES_A365_COPILOT_FIRST_TURN_EXTENDED_STREAM_AGE_SEC"
+        monkeypatch.delenv(name, raising=False)
+        if raw_value is not None:
+            monkeypatch.setenv(name, raw_value)
+        assert adapter_mod._copilot_first_turn_extended_hold_sec() == parsed
+        a = _make_adapter(monkeypatch)
+        assert a._copilot_first_turn_extended_hold_sec == parsed
+        if parsed == 0.0:
+            assert a._copilot_first_turn_min_age() == pytest.approx(10.0)
+
+    @pytest.mark.asyncio
+    async def test_issue290_extended_hold_ignores_non_first_turn(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("HERMES_A365_COPILOT_FIRST_TURN_EXTENDED_STREAM_AGE_SEC", "15")
+        a = _make_adapter(monkeypatch)
+        chat = "19:copilot-extended-ordinary@thread.v2"
+        inbound = _make_inbound(conv_id=chat, activity_id="act-1", path="B")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        self._wire_adapter(a, inbound=inbound)
+        monkeypatch.setattr(adapter_mod, "_TURN_BUFFER_KEEPALIVE_DISABLE_SLEEPER", True)
+        a._copilot_min_stream_age_before_final_sec = 3.0
+        a._copilot_short_turn_max_duration_sec = 3.0
+        sleep_mock, clock = self._advance_monotonic_sleep(monkeypatch)
+        event = _StubMessageEvent(
+            text="short",
+            source=_StubSessionSource(platform=None, chat_id=chat),
+            message_id="act-1",
+        )
+        await a.on_processing_start(event)
+        buf = a._turn_buffers[chat]
+        turn = buf["turns"][0]
+        assert not turn.get("copilot_post_member_added")
+        opened = clock["t"] - 0.05
+        buf["keepalive"] = {
+            "stream_id": "ka-extended-ordinary",
+            "sequence": 1,
+            "opened_mono": opened,
+        }
+        lock = a._turn_buffer_lock(buf)
+        async with lock:
+            await a._ensure_copilot_min_stream_age_before_final_locked(chat, buf, turn)
+        waits = [float(call.args[0]) for call in sleep_mock.await_args_list if call.args[0] > 0]
+        assert sum(waits) == pytest.approx(3.0, abs=0.05)
+        assert clock["t"] - opened == pytest.approx(3.0)
+        assert not turn.get("copilot_post_member_added")
+
     @pytest.mark.asyncio
     async def test_copilot_member_added_receipt_visible_while_lifecycle_persistence_awaits(
         self, monkeypatch: pytest.MonkeyPatch
