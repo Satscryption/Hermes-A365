@@ -305,7 +305,7 @@ def test_part2_preserved_surfaces() -> None:
         ),
         # Intended: admit_turn_authority, cancel_session_processing, handle_message.
         "src/hermes_a365/surface.py": (
-            "22d1231171ef751abc61db841400eebf64d7b5c05735ee157eebe52e5b15a19f"
+            "259508d7a37ef3985b97591c33036bb045ef7086f58cc8c06845b79b9e24c46b"
         ),
         "src/hermes_a365/publish.py": (
             "5a096fd642f5e8ddc953d3dba45232a5328dd324cd1a3e3c3e775086bcdb72bc"
