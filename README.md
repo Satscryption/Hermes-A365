@@ -65,45 +65,19 @@ reasoning behind the split.
 
 ## Status
 
-**v0.7.2** (released 2026-05-29). Both paths are GA — Path A
-(AI Teammate) and Path B (Copilot Chat) are live-validated
-end-to-end against the satscryption tenant.
+**v0.9.9** (released 2026-12-03) is the latest release. Both paths are GA: Path A (AI Teammate) and Path B (Copilot Chat via the `bot-service` wrapper family). Documented limits and known issues are under [Known limitations](#known-limitations), and per-release notes are in [CHANGELOG.md](CHANGELOG.md).
 
-- **v0.7.2** (2026-05-29) — Copilot Chat reply-quality: non-personal
-  turns coalesce into one rendered bubble (Copilot Chat doesn't render
-  BF streaming), the duplicated agent-name lines are gone, and a
-  stale-stream liveness guard protects the streaming path (closes
-  [#54](https://github.com/satscryption/Hermes-A365/issues/54) /
-  [#55](https://github.com/satscryption/Hermes-A365/issues/55) /
-  [#62](https://github.com/satscryption/Hermes-A365/issues/62) /
-  [#26](https://github.com/satscryption/Hermes-A365/issues/26) /
-  [#38](https://github.com/satscryption/Hermes-A365/issues/38)).
-- **v0.7.0 / v0.7.1** (2026-05-26) — the Path B `bot-service` wrapper
-  family GA (`create` / `verify` / `update-endpoint` / `cleanup`,
-  slice 20) plus operator-visible polish and docs corrections.
-- **v0.6.0** (2026-05-18) — **Path B Copilot Chat GA**: inbound
-  BF-shaped JWT validation ([#34](https://github.com/satscryption/Hermes-A365/issues/34)),
-  a separate non-agentic Bot Framework app
-  ([#36](https://github.com/satscryption/Hermes-A365/issues/36)), and
-  the end-to-end live walk ([#16](https://github.com/satscryption/Hermes-A365/issues/16)).
-  Closes the headline value-prop gap.
-- **v0.5.0 / v0.5.1** (2026-05-13) — Path A proactive long-running
-  reply pattern ([#4](https://github.com/satscryption/Hermes-A365/issues/4) /
-  [#27](https://github.com/satscryption/Hermes-A365/issues/27)).
-- **v0.3.0** (2026-05-11) — BF streaming-response protocol
-  ([#3](https://github.com/satscryption/Hermes-A365/issues/3)).
+Recent releases:
 
-**876 tests passing, ruff clean.** See [CHANGELOG.md](CHANGELOG.md)
-for the full per-release notes.
+- **v0.9.9** (2026-12-03): Copilot app reply fixes, allowlist guidance and documentation updates.
+- **v0.9.8** (2026-11-30): stricter inbound token validation on Path B, turn-buffer and coalesced-reply fixes, Path B allowlist admission, Teams and Copilot delivery fixes, and an offline allowlist resolve command.
+- **v0.9.7** (2026-11-20): client secret expiry, turn authority, reply delivery, register hardening, Path B fixes, and status / `doctor` probes.
+- **v0.9.5 / v0.9.6** (2026-10-27 / 2026-11-03): Copilot Chat streaming and keep-alive hardening, outbound 429 / Retry-After handling, per-kid JWKS refresh, and inbound channel and sender identity defaults.
+- **v0.9.0 to v0.9.4** (2026-10-16 to 2026-10-26): security and reliability hardening, operator walk and release integrity checks, the v1 compatibility matrix, and fail-closed inbound webhook JWKS handling.
+- **v0.8.0 to v0.8.5** (2026-07-01 to 2026-07-16): the Bot Framework invoke-activity foundation (v0.8.0) and a security point release (v0.8.5).
+- **v0.7.x and earlier** (2026-05-08 to 2026-06-30): Path A proactive replies (v0.5.0), Path B Copilot Chat GA (v0.6.0), the `bot-service` wrapper family (v0.7.0) and the v0.7.5 live walk.
 
-Path A (AI Teammate) validated end-to-end against the satscryption
-M365 tenant rounds 3 → 8, including full BF streaming protocol
-round-trip on 2026-05-11 and the v0.5.0 proactive soak on 2026-05-13.
-
-Path B (Custom Engine Agent) is GA since v0.6.0 — the live Copilot
-Chat round-trip is validated, provisioned via the `bot-service`
-wrapper family against a separate non-agentic Entra app. See the §11
-runbook in [`references/live-tenant-test.md`](references/live-tenant-test.md).
+The live-tenant runbook is [`references/live-tenant-test.md`](references/live-tenant-test.md) (§11 for Path B).
 
 ## What works today
 
@@ -121,7 +95,7 @@ Legend: ✅ shipped + validated · 🟡 shipped, validation deferred ·
 | **M365 Copilot Chat (standalone)** | Hermes-A365 Path B | ✅ GA since v0.6.0; provisioned via `bot-service` |
 | Word / Excel / PowerPoint Copilot side-panels (Hermes as Copilot agent) | Hermes-A365 Path B | ✅ same Custom Engine Agent registration |
 | Outlook — Copilot Chat side-panel inside Outlook | Hermes-A365 Path B | ✅ same |
-| Microsoft Search invocation | Hermes-A365 Path B + #18 | 🟡 Path B GA; invoke handlers pending (#18) |
+| Microsoft Search invocation | Hermes-A365 Path B | 🟡 Path B GA; search invokes are not handled in this release (see [`docs/SURFACE.md`](docs/SURFACE.md)) |
 | Outlook compose-action (`task/fetch` / `task/submit`) | Path B (Copilot fabric) or sibling adapter | 🟡 / 🔵 |
 | Teams compose extensions (`composeExtension/*`) | Sibling Teams adapter | 🔵 use sibling |
 | Cron / proactive sends on M365 surfaces (Path A) | Hermes-A365 | ✅ shipped in v0.5.0 / v0.5.1 (slices 19x-a..e, #4 closed) |
@@ -520,7 +494,7 @@ v0.1 design draft is archived at
 │           ├── consent-url.txt.j2
 │           ├── instance.env.j2
 │           └── adaptive-cards/      # greeting / confirmation / error
-└── tests/                   # 876 tests (pytest + ruff clean)
+└── tests/                   # pytest suite (ruff clean)
     ├── conftest.py
     ├── golden/
     └── test_*.py
@@ -931,28 +905,7 @@ Issues are tagged with `priority:next` / `priority:ready` /
 labels — `gh issue list --label "priority:ready"` surfaces the
 working set.
 
-Both paths are GA; the open backlog is feature-extension and
-internal cleanup, not blocked-on-Azure work. The open fronts are
-invoke activities ([#18](../../issues/18)), the v0.7.3 / v0.7.4 polish
-+ Hermes-core slices ([#48](../../issues/48) /
-[#65](../../issues/65) / [#53](../../issues/53)), and the
-deferred-pending-demand set ([#19](../../issues/19) /
-[#20](../../issues/20) / [#21](../../issues/21) /
-[#174](../../issues/174)).
-
-**Active feature work:**
-
-- **[#18](../../issues/18)** — Slice 19w: handle invoke activities
-  (BF wire-protocol). Foundation slices 19w-a (typed dispatch +
-  `InvokeContext` + response builders) and 19w-b (generalised
-  `TokenFactory`) land first; per-name children 19w-c..g handle
-  Path B-relevant invokes (`task/{fetch,submit}` via Copilot
-  side-panel, `signin/verifyState`, `search`,
-  `searchMessageExtension/query`) and invoke-aware idempotency
-  replay. Compose-extension invokes (`composeExtension/*`) moved
-  to sibling-Teams-adapter lane under the 2026-05-12 reframe.
-  Work IQ V2 amplifier work split out
-  to [#21](../../issues/21). Supersedes the older #5.
+Both paths are GA; the open backlog is feature extension and internal cleanup. Invoke-activity handling ([#18](../../issues/18)) closed on 2026-07-01 with the v0.8.0 foundation, and the invoke names this release handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md). The deferred-pending-demand set is [#20](../../issues/20) / [#21](../../issues/21) / [#174](../../issues/174). Known issues for this release are under [Known limitations](#known-limitations).
 
 **Deferred (pending operator demand):**
 
@@ -997,6 +950,8 @@ explicit triggers that would re-prioritise it.
   a Path B Graph token is an app-only token of the Path B app.
 
 **Recent closures:**
+
+Closures from v0.7.3 on are recorded per release in [CHANGELOG.md](CHANGELOG.md); the list below covers v0.7.2 and earlier.
 
 - ~~#54~~ / ~~#55~~ / ~~#62~~ / ~~#26~~ / ~~#38~~ — **v0.7.2**
   Copilot Chat reply-quality (coalesce non-streaming replies into one
