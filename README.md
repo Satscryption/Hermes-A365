@@ -132,36 +132,30 @@ Legend: ✅ shipped + validated · 🟡 shipped, validation deferred ·
 
 ## Known limitations
 
-v0.7.2 ships both paths GA — Path A (AI Teammate) and Path B
-(Copilot Chat via the `bot-service` wrapper family), the BF activity
-bridge + streaming protocol (with non-personal reply coalescing), the
-hardened setup wizard (with XDG-symlink auto-repair), and the Path A
-proactive long-running reply pattern. Outstanding gaps:
+This release ships both paths GA: Path A (AI Teammate) and Path B
+(Copilot Chat via the `bot-service` wrapper family). The items below
+are documented limits and known issues for this release, not regressions.
 
 - **Path B (Copilot Chat) requires Azure + a separate Entra app.** The
   Custom Engine Agent surfaces in Copilot Chat via an Azure Bot Service
   registration, provisioned with `hermes a365 bot-service create
-  --apply` (slice 20). It needs a **separate non-agentic Entra app**
+  --apply`. It needs a **separate non-agentic Entra app**
   (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Framework S2S —
   the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). This
   is a setup requirement, not a gap: Path B is GA and live-validated
   since v0.6.0. See the §11 runbook in
   [`references/live-tenant-test.md`](references/live-tenant-test.md).
-- **Path B proactive sends** — Path B *replies* (responding to an
-  inbound Copilot Chat message) are GA; agent-*initiated* proactive
-  sends on a Path B target are implemented and unit-covered via #33
-  (BF S2S `Bot.Connector` token + `sendToConversation`) but not yet
-  separately live-walked. Path A uses the agentic three-stage user-FIC
-  chain instead.
-- **Invoke activities (Path B)** — Outlook compose-action
-  (`task/fetch` / `task/submit`), Microsoft Search invocation, and
-  OAuth invoke (`signin/verifyState`) for tools inside Copilot Chat
-  are tracked under [#18](https://github.com/satscryption/Hermes-A365/issues/18);
-  umbrella not yet implemented. Teams compose-extension invokes
+- **Invoke activities (Path B).** The invoke names this release handles
+  are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
+  names**. Microsoft Search invocation, Outlook compose-action submit
+  (`task/submit`) and OAuth sign-in invokes for tools inside Copilot
+  Chat have no handler. Teams compose-extension invokes
   (`composeExtension/*`) are sibling-plugin lane, not Hermes-A365's.
 - **Plaintext on-disk secret on macOS / Linux.** DPAPI is Windows-only;
   on macOS / Linux the GA CLI writes the agent blueprint client secret
-  to `a365.generated.config.json` in plaintext. See [Security model](#security-model).
+  to `a365.generated.config.json` in plaintext. See [Security
+  model](#security-model). A keychain option is described under [Secrets
+  at rest](#secrets-at-rest).
 - **macOS 26 device-code prompt volume.** On macOS 26.x the GA `a365`
   CLI falls back to device-code per Entra-side mutation, so `register
   --apply --m365` hits ~10–12 prompts instead of 1–2. Documented in
@@ -169,30 +163,78 @@ proactive long-running reply pattern. Outstanding gaps:
 - **AI Teammate-flow `agentRegistry` entries cannot be deleted by
   operators** (only "blocked" via the M365 Admin Centre). Microsoft
   platform limitation, not a wrapper bug.
-- **Pluggable secrets / activity-bridge library split / Work IQ V2
-  amplifiers / user-delegated OBO on Path B** — tracked as deferred
-  ([#19](../../issues/19), [#20](../../issues/20),
-  [#21](../../issues/21), [#174](../../issues/174));
-  architecturally sound, picked up when concrete operator demand
-  surfaces. User-delegated OBO is out of scope for 1.0 (#88).
-
-- **Model drafting remarks (Copilot app).** A reply can occasionally begin
-  with the model's own remarks about its draft (for example length or trimming
-  notes). This is model-side; separating them structurally is tracked in
+- **Working text in Copilot app replies.** Since v0.9.9, short working
+  remarks that the agent sends before or between tool calls are left out
+  of the start of the final reply. Two cases are not covered. First, a
+  remark the agent sends as part of the answer, for example as a reply
+  or an editable answer message, is treated as answer text and stays in
+  the final reply. Second, a single message that mixes a working remark
+  with the answer is delivered as written, because the adapter has no
+  reliable way to tell where the remark ends and the answer begins.
+  Hermes does not guess in either case, so genuine answer text sent
+  before a tool call is never dropped. A later release may let the agent
+  mark exactly which text is the answer. Tracked in
   [#383](../../issues/383).
-- **First reply in a new Copilot Chat conversation (Copilot app).** In some new
-  Microsoft 365 Copilot Chat (web) conversations, the first reply is not shown
-  live although the gateway's reply was accepted; it may appear later or after
-  the conversation is reopened. Later replies in the same conversation were not
-  affected in our testing. This is observed on the client side and the default
-  delivery is unchanged. Tracked in [#290](../../issues/290).
+- **First reply in a new Copilot Chat conversation (Copilot app).** In
+  Microsoft 365 Copilot Chat on the web, the first reply in a brand-new
+  conversation is sometimes not shown live, even though the agent sent
+  the reply. The reply may appear later or after the conversation is
+  reopened. Later replies in the same conversation were not affected in
+  our testing. Default delivery is unchanged. Tracked in
+  [#290](../../issues/290).
+- **Combined dashboard and bridge install.** The optional
+  `hermes-agent[web]` extra (and `[all]`) pins `fastapi==0.133.1`, below
+  this package's `fastapi>=0.141.1` floor, so selecting it together with
+  `hermes-a365[bridge]` in one environment does not resolve on its own.
+  Core-only Hermes installs are not affected. Install with
+  `overrides.txt` (`fastapi>=0.143`) as described under
+  [Install](#install), or install core Hermes only. Fixing this needs an
+  upstream change to the pin; the latest Hermes Agent release at the time
+  of writing (v1.0.0) still has it. Tracked in [#220](../../issues/220).
+- **Sender allowlist on Path B.** Path B activities carry the sender's
+  Entra object ID, so list object IDs (`hermes-a365 allowlist resolve`
+  prints them). Details are under [Operator setup](#operator-setup).
+  Known limits:
+  - *Literal UPN/email matching.* A UPN or email entry in
+    `A365_ALLOWED_USERS` that is not resolved to an object ID stays in the
+    list and can still match the activity's `userPrincipalName` or `email`
+    field. This is the current behaviour, including when the activity also
+    carries a different `aadObjectId`.
+  - *Runtime lookup is by UPN only.* An email that is not the UPN is not
+    resolved to an object ID at runtime; `allowlist resolve` also tries
+    `mail`.
+  - *Persisted sender fields.* The saved conversation reference keeps the
+    inbound `from` fields, which can include `userPrincipalName` or
+    `email`, in the per-agent `conversations.json`.
+  - *Session keys.* In group and channel chats with per-user sessions (the
+    adapter default) the session key can contain the sender's identifier.
+    Hermes-A365 logs a digest of the key in its warnings; how Hermes core
+    composes the key is not covered by this package's tests.
+  - *Warning wording.* The Path B startup warning and the resolver summary
+    line say unresolved UPN/email entries match no Path B sender by object
+    ID. That wording refers to matching by object ID and is unchanged in
+    this release; the literal-match behaviour above still applies.
+  - <!-- Placeholder (#325): retry window for transient Graph lookup failures. To be completed before release. -->
+- **Deferred beyond 1.0.** Making the pluggable secrets provider the primary
+  store (the two-tier read and the keychain provider ship; see [Secrets at
+  rest](#secrets-at-rest)), the activity-bridge library split
+  ([#20](../../issues/20)), Work IQ V2 invoke amplifiers
+  ([#21](../../issues/21)) and user-delegated OBO on Path B
+  ([#174](../../issues/174)) are deferred until there is concrete operator
+  demand. User-delegated OBO is out of scope for 1.0.
+- **Teams Stop control and streaming time limit.** Teams 1:1 does not offer
+  a Stop control on streamed replies; the Microsoft 365 Copilot app may show
+  Stop, but it is client-side only and does not signal the agent. Copilot
+  Chat streams must finish within ten minutes. See
+  [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md)
+  for details.
 
 Three issues filed upstream during the validation walkthroughs:
 [microsoft/Agent365-devTools#402](https://github.com/microsoft/Agent365-devTools/issues/402)
 (cosmetic logging — fixed in 1.1.174),
 [microsoft/Agent365-devTools#408](https://github.com/microsoft/Agent365-devTools/issues/408)
 (`agentBlueprintClientSecret` null-on-disk regression — wrapper-side
-detection + `--auto-recover-secret` ships in this release), and
+detection and `--auto-recover-secret` are part of the wrapper), and
 [NousResearch/hermes-agent#20133](https://github.com/NousResearch/hermes-agent/issues/20133)
 (upstream skill-contribution check-in).
 
