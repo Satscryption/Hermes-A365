@@ -905,7 +905,7 @@ Issues are tagged with `priority:next` / `priority:ready` /
 labels — `gh issue list --label "priority:ready"` surfaces the
 working set.
 
-Both paths are GA; the open backlog is feature extension and internal cleanup. Invoke-activity handling ([#18](../../issues/18)) closed on 2026-07-01 with the v0.8.0 foundation, and the invoke names this release handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md). The deferred-pending-demand set is [#20](../../issues/20) / [#21](../../issues/21) / [#174](../../issues/174). Known issues for this release are under [Known limitations](#known-limitations).
+Both paths are GA; the open backlog is feature extension and internal cleanup. Invoke-activity handling ([#18](../../issues/18)) closed on 2026-07-01 with the v0.8.0 foundation, and the invoke names this release handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md). Deferred items are described under **Deferred (pending operator demand)** below; `gh issue list --label deferred-pending-demand` shows the current labelled set. Known issues for this release are under [Known limitations](#known-limitations).
 
 **Deferred (pending operator demand):**
 
