@@ -191,7 +191,12 @@ are documented limits and known issues for this release, not regressions.
     by object ID`. That wording refers to matching by object ID and is
     unchanged in this release; the literal-match behaviour above still
     applies.
-  - <!-- Placeholder (#325): retry window for transient Graph lookup failures. To be completed before release. -->
+  - *Retry after a failed lookup.* A failed runtime lookup resolves no
+    object ID for that entry until a retry succeeds. Retries run only
+    during qualifying inbound traffic, 60 s after the failure, or 300 s
+    after it when Graph answers 400, 401, 403 or 404. A 429 or 503 halts
+    the lookup pass and backs off for a numeric-seconds Retry-After between
+    60 s and 3600 s, or 60 s without one.
 - **Deferred beyond 1.0.** Making the pluggable secrets provider the primary
   store (the two-tier read and the keychain provider ship; see [Secrets at
   rest](#secrets-at-rest)), the activity-bridge library split

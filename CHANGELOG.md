@@ -31,7 +31,7 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 - [#383](https://github.com/Satscryption/Hermes-A365/issues/383): remarks the agent sends as part of the answer stay in the final reply. A single message that mixes a working remark with the answer is delivered as written, because the adapter has no reliable way to tell where the remark ends and the answer begins. Hermes does not guess, so genuine answer text sent before a tool call is never dropped.
 - [#220](https://github.com/Satscryption/Hermes-A365/issues/220): the optional `hermes-agent[web]` extra (and `[all]`) pins `fastapi==0.133.1`, below this package's `fastapi>=0.141.1` floor, so selecting it together with `hermes-a365[bridge]` in one environment does not resolve on its own. Combined dashboard plus bridge installs use `overrides.txt` (`fastapi>=0.143`).
 - [#325](https://github.com/Satscryption/Hermes-A365/issues/325): a UPN or email entry in `A365_ALLOWED_USERS` that is not resolved to an object ID can still match the activity's `userPrincipalName` or `email` field. Runtime lookup is by UPN only; `allowlist resolve` also tries `mail`. Persisted conversation references keep inbound `from` fields in per-agent `conversations.json`; in group and channel chats with per-user sessions the session key can contain the sender's identifier.
-  <!-- Placeholder (#325): retry window for transient Graph lookup failures. To be completed before release. -->
+  A failed runtime lookup resolves no object ID for that entry until a retry succeeds; the retry timing is under **Fixed** above.
 
 ## [0.9.9] — 2026-12-03
 
