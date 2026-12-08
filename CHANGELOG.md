@@ -25,6 +25,14 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 - Path B allowlist docs describe the resolver cache, refresh and admission
   behaviour. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
 
+### Known issues
+
+- [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Microsoft 365 Copilot Chat on the web, the first reply in a brand-new conversation is sometimes not shown live, even though the agent sent the reply. The reply may appear later or after the conversation is reopened. Later replies in the same conversation were not affected in our testing. Default delivery is unchanged.
+- [#383](https://github.com/Satscryption/Hermes-A365/issues/383): remarks the agent sends as part of the answer stay in the final reply. A single message that mixes a working remark with the answer is delivered as written, because the adapter has no reliable way to tell where the remark ends and the answer begins. Hermes does not guess, so genuine answer text sent before a tool call is never dropped.
+- [#220](https://github.com/Satscryption/Hermes-A365/issues/220): the optional `hermes-agent[web]` extra (and `[all]`) pins `fastapi==0.133.1`, below this package's `fastapi>=0.141.1` floor, so selecting it together with `hermes-a365[bridge]` in one environment does not resolve on its own. Combined dashboard plus bridge installs use `overrides.txt` (`fastapi>=0.143`).
+- [#325](https://github.com/Satscryption/Hermes-A365/issues/325): a UPN or email entry in `A365_ALLOWED_USERS` that is not resolved to an object ID can still match the activity's `userPrincipalName` or `email` field. Runtime lookup is by UPN only; `allowlist resolve` also tries `mail`. Persisted conversation references keep inbound `from` fields in per-agent `conversations.json`; in group and channel chats with per-user sessions the session key can contain the sender's identifier.
+  A failed runtime lookup resolves no object ID for that entry until a retry succeeds; the retry timing is under **Fixed** above.
+
 ## [0.9.9] — 2026-12-03
 
 Copilot app reply fixes, allowlist guidance, and documentation updates.
@@ -38,11 +46,7 @@ and #394.
 
 ### Known issues
 
-- [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Copilot Chat,
-  the first reply in a new conversation is sometimes not shown live; it may
-  appear later or after the conversation is reopened. A plain (non-streamed)
-  first reply was tested and showed no clear difference, so default delivery
-  is unchanged.
+- [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Microsoft 365 Copilot Chat on the web, the first reply in a brand-new conversation is sometimes not shown live, even though the agent sent the reply. The reply may appear later or after the conversation is reopened. Later replies in the same conversation were not affected in our testing. Default delivery is unchanged.
 
 ### Fixed
 

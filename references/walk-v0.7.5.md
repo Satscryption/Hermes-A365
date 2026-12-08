@@ -1,6 +1,10 @@
 # v0.7.5 combined live walk — #67 + #79 + #53
 
-**Status: planned, not yet walked.** This is a one-time, milestone-scoped
+**Status: completed.** The v0.7.5 live walk was carried out; see
+CHANGELOG `[0.7.5]` → **Validated (v0.7.5 live walk)** (#67 Path B
+proactive `sendToConversation`, #53 status coalescing). For #79, the
+`[0.7.5]` **Added** note records that lifecycle capture was live-walked
+and evict was unit-validated only. This is a one-time, milestone-scoped
 validation plan (like the locked v0.7.0 walk). It bundles three Path B /
 Copilot Chat validations into a single tenant standup so we only bring up
 the bot + tunnel + gateway once. Findings land in

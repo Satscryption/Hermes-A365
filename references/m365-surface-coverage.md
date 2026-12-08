@@ -90,14 +90,14 @@ Legend:
 | **M365 Copilot Chat** (standalone web app) | **Hermes-A365 Path B** | ✅ | GA since v0.6.0; provisioned via the `bot-service` wrapper family (slice 20), live-walked 2026-05-18 → 2026-05-29. **On the wire, Copilot Chat arrives as `conversationType=groupChat` + `channelId=msteams` + a `19:…@thread.v2` id — shape-indistinguishable from a real Teams group chat (row above)** — and does NOT render `streamType=streaming` chunk edits (#54), so the turn buffer delivers one informative stream whose final carries the merged reply (#182). See [`activity-protocol-shapes.md`](activity-protocol-shapes.md) → *Streaming and reply delivery*. User-delegated OBO (downstream calls as the signed-in user; sometimes called an "agentic path to Copilot" gateway) is an auth mode on Path B, not a separate surface. It is out of scope for 1.0 and tracked by [#174](https://github.com/satscryption/Hermes-A365/issues/174). |
 | Word / Excel / PowerPoint Copilot **side-panels** (Hermes as Copilot agent) | **Hermes-A365 Path B** | ✅ | Same Custom Engine Agent registration as Copilot Chat lights these up. Distinct from declarative Office Copilot agents (those are a different runtime — see "Out of scope" below). |
 | Outlook — chat-style invocation (Copilot Chat side-panel inside Outlook) | **Hermes-A365 Path B** | ✅ | Same Custom Engine Agent path. |
-| Microsoft Search invocation (`search` invoke) | **Hermes-A365 Path B** + #18 | 🟡 | Path B is GA; the `search` invoke handler is still pending (#18). Routed via Bot Service Microsoft Teams channel; specific to Copilot fabric. |
+| Microsoft Search invocation (`search` invoke) | **Hermes-A365 Path B** | 🟡 | Path B is GA; `search` invokes are not handled in this release (see [`../docs/SURFACE.md`](../docs/SURFACE.md)). Routed via Bot Service Microsoft Teams channel; specific to Copilot fabric. |
 | Outlook — compose-action panels (`task/fetch` / `task/submit`) | Sibling Teams adapter OR Hermes-A365 Path B | 🔵 / 🟡 | Depends on whether the operator wants the compose-action backed by classic BF (sibling) or by the Copilot-fabric Custom Engine Agent (Path B). Either way needs invoke handling (#18). |
 | Teams compose extensions ("@Hermes search …", `composeExtension/*` invokes) | **Sibling Teams adapter** + #18-shape work | 🔵 | Classic BF surface; sibling's lane. Hermes-A365 doesn't add value over the sibling here. |
 | Outlook — email-only flow (agent receives + sends real email) | **Sibling Teams adapter** (`emailoffice365` channel) or Graph email skill | 🔵 | Niche; sibling can take it via the BF email channel. Hermes-A365 has no specific advantage. |
 | Web chat / Direct Line embed | Sibling adapter or separate skill | 🔵 | Bypasses M365 entirely; not Hermes-A365's lane. |
 | SharePoint embedded chat (`SPEmbedded`) | Sibling adapter or separate skill | 🔵 | Same — Direct Line, no M365 directory presence. |
 | Slack / Telegram / WhatsApp / Twilio / Line / Kik / GroupMe | Use the respective Hermes platform adapters | 🔵 | Each external messenger has its own first-class Hermes adapter; Hermes-A365 not the right path. |
-| Cron / proactive sends (Path A surfaces) | **Hermes-A365** | ✅ | Shipped in v0.5.0 / v0.5.1 (slices 19x-a..e; #4 closed, #27 closed). `Agent365Adapter.send()` falls through to `_send_proactive` when this gateway lifetime hasn't captured an inbound for `chat_id`; POSTs to `<serviceUrl>/v3/conversations/<conv_id>/activities` (`sendToConversation` — no `replyToId`). Path B *replies* are GA; Path B agent-initiated proactive sends are implemented and unit-covered via #33 (BF S2S + `sendToConversation`) but not yet separately live-walked. Sibling Teams adapter handles its own proactive sends independently. |
+| Cron / proactive sends (Path A surfaces) | **Hermes-A365** | ✅ | Shipped in v0.5.0 / v0.5.1 (slices 19x-a..e; #4 closed, #27 closed). `Agent365Adapter.send()` falls through to `_send_proactive` when this gateway lifetime hasn't captured an inbound for `chat_id`; POSTs to `<serviceUrl>/v3/conversations/<conv_id>/activities` (`sendToConversation` — no `replyToId`). Path B *replies* are GA; Path B agent-initiated proactive sends were validated on the v0.7.5 live walk (#67: token mint → POST → visibly rendered in Copilot Chat). Sibling Teams adapter handles its own proactive sends independently. |
 | Word / Excel / PowerPoint Copilot side-panel as **declarative agent** | Separate skill (not this one) | 🔴 | Declarative agents are a different runtime — Microsoft hosts the orchestrator + LLM. Hermes' value prop is the orchestrator, so we're a custom-engine agent (see Path B), not a declarative one. |
 | Office Add-ins (ribbon button, task pane) | Separate skill | 🔴 | Different SDK entirely; would be a complementary `office-addin-*` package. |
 | Loop components | Separate skill | 🔴 | Loop SDK; not a BF-protocol surface. |
@@ -230,8 +230,8 @@ their state under the reframed positioning:
   both Path A and Path B.
 - **#4 (proactive)** — **closed 2026-05-13** by slices 19x-a..d in
   v0.5.0; v0.5.1 (#27, slice 19x-e) fixed the production gate.
-  Path A proactive ships; Path B proactive is implemented and
-  unit-covered via #33 but not yet separately live-walked.
+  Path A proactive ships; Path B proactive was validated on the v0.7.5
+  live walk (#67).
 - **#27 (proactive gate)** — **closed 2026-05-13** by slice 19x-e
   in v0.5.1. Per-lifetime `_seen_inbounds_this_lifetime` set drives
   `send()`'s decision between `replyToActivity` and
