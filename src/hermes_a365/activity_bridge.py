@@ -100,6 +100,7 @@ import logging
 import os
 import re
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -1666,6 +1667,11 @@ def sender_allowlist_path_b_warning(policy: SenderAllowlist) -> str | None:
 
 UPN_OBJECT_ID_TTL_SECONDS = 3600
 UPN_OBJECT_ID_GRACE_SECONDS = 15
+# A failed lookup is retried sooner than a success is refreshed: 404 and other
+# definite answers after 300 s, transient failures after 60 s (or Retry-After,
+# up to the success TTL). Only an expired entry is ever replaced.
+UPN_OBJECT_ID_NEGATIVE_TTL_SECONDS = 300
+UPN_OBJECT_ID_RETRY_SECONDS = 60
 
 
 class UpnObjectIdResolver:
@@ -1676,6 +1682,9 @@ class UpnObjectIdResolver:
         self._cache = {entry: (None, 0.0) for entry in cfg.allowed_users if "@" in entry}
         self._refresh_task: asyncio.Task | None = None
         self._stale_until = 0.0
+        self._lock = threading.Lock()  # one pass at a time; see refresh()
+        # entry -> order of its last lookup attempt (a Graph call for encodable entries)
+        self._attempts: dict[str, int] = {}
 
     @staticmethod
     def _log_error(exc: Exception) -> None:
@@ -1683,10 +1692,27 @@ class UpnObjectIdResolver:
         safe_code = code if re.fullmatch(r"(?:[1-5][0-9]{2}|AADSTS[0-9]+)", code) else "unavailable"
         logger.warning("allowlist Graph resolution failed status=%s", safe_code)
 
+    @staticmethod
+    def _failure_ttl(exc: Exception) -> float:
+        if not isinstance(exc, urllib.error.HTTPError):
+            return UPN_OBJECT_ID_RETRY_SECONDS
+        if exc.code in (400, 401, 403, 404):
+            return UPN_OBJECT_ID_NEGATIVE_TTL_SECONDS
+        wait = str((getattr(exc, "headers", None) or {}).get("Retry-After", "")).strip()
+        if exc.code in (429, 503) and re.fullmatch(r"[0-9]{1,6}", wait):
+            return min(max(int(wait), UPN_OBJECT_ID_RETRY_SECONDS), UPN_OBJECT_ID_TTL_SECONDS)
+        return UPN_OBJECT_ID_RETRY_SECONDS
+
     def refresh(self) -> None:
+        with self._lock:  # a concurrent pass must not overwrite a newly published id
+            self._refresh_locked()
+
+    def _refresh_locked(self) -> None:
         due = [entry for entry, (_, expiry) in self._cache.items() if expiry <= self._clock()]
         if not due:
             return
+        # Least recently attempted first (never attempted first); skipped entries keep their rank.
+        due.sort(key=lambda entry: self._attempts.get(entry, -1))
         token = None
         try:
             token = acquire_token(
@@ -1698,9 +1724,14 @@ class UpnObjectIdResolver:
         except Exception as exc:
             self._log_error(exc)
         updates = {}
+        backoff: float | None = None  # one absolute deadline for a throttled pass
         for entry in due:
-            oid = None
+            if backoff is not None:
+                updates[entry] = (None, backoff)
+                continue
+            oid, ttl = None, UPN_OBJECT_ID_RETRY_SECONDS
             if token:
+                self._attempts[entry] = max(self._attempts.values(), default=-1) + 1
                 try:
                     encoded = urllib.parse.quote(entry, safe="")
                     url = f"{GRAPH_RESOURCE}/v1.0/users/{encoded}?$select=id"
@@ -1713,10 +1744,13 @@ class UpnObjectIdResolver:
                         r"[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}", raw.lower()
                     ):
                         raise ValueError("invalid object ID")
-                    oid = raw.lower()
+                    oid, ttl = raw.lower(), UPN_OBJECT_ID_TTL_SECONDS
                 except Exception as exc:
                     self._log_error(exc)
-            updates[entry] = (oid, self._clock() + UPN_OBJECT_ID_TTL_SECONDS)
+                    ttl = self._failure_ttl(exc)
+                    if getattr(exc, "code", None) in (429, 503):
+                        backoff = self._clock() + ttl
+            updates[entry] = (oid, backoff if backoff is not None else self._clock() + ttl)
         self._cache = {**self._cache, **updates}
         resolved = sum(
             oid is not None and expiry > self._clock() for oid, expiry in self._cache.values()

@@ -6126,6 +6126,408 @@ class TestUpnObjectIdResolver:
         assert resolver.effective_allowed_users() == (self.UPN,)
         assert cfg.allow_all_users is False
 
+    @staticmethod
+    def _http_error(code, retry_after=None):
+        headers = {} if retry_after is None else {"Retry-After": retry_after}
+        return urllib.error.HTTPError("https://graph.invalid/x", code, "x", headers, None)
+
+    def _failing_resolver(self, monkeypatch, entries, outcomes, clock):
+        from hermes_a365 import activity_bridge as bridge
+
+        cfg = _cfg()
+        cfg.allowed_users = entries
+        calls = []
+
+        def fetch(req, *, timeout):
+            calls.append(req.full_url)
+            outcome = outcomes(len(calls), req.full_url)
+            if isinstance(outcome, Exception):
+                raise outcome
+            return BytesIO(json.dumps({"id": outcome}).encode())
+
+        monkeypatch.setattr(bridge, "acquire_token", lambda **_kw: {"access_token": "token"})
+        return bridge.UpnObjectIdResolver(cfg, fetch=fetch, clock=lambda: clock[0]), calls
+
+    @pytest.mark.parametrize(
+        ("failure", "wait"),
+        [
+            (lambda self: self._http_error(404), 300),
+            (lambda self: self._http_error(403), 300),
+            (lambda self: self._http_error(400), 300),
+            (lambda self: self._http_error(401), 300),
+            (lambda self: self._http_error(503), 60),
+            (lambda self: self._http_error(500), 60),
+            (lambda self: urllib.error.URLError("down"), 60),
+            (lambda self: TimeoutError("slow"), 60),
+        ],
+        ids=["404", "403", "400", "401", "503", "500", "network", "timeout"],
+    )
+    def test_failed_lookup_is_retried_sooner_than_success_and_fails_closed(
+        self, monkeypatch, failure, wait
+    ):
+        clock = [10.0]
+        state = {"fail": True}
+        resolver, calls = self._failing_resolver(
+            monkeypatch,
+            (self.UPN,),
+            lambda _n, _u: failure(self) if state["fail"] else self.OID,
+            clock,
+        )
+        resolver.refresh()
+        assert len(calls) == 1
+        assert resolver.effective_allowed_users() == (self.UPN,)
+        state["fail"] = False
+        clock[0] += wait - 1
+        resolver.refresh()
+        assert len(calls) == 1
+        assert resolver.effective_allowed_users() == (self.UPN,)
+        clock[0] += 1
+        resolver.refresh()
+        assert len(calls) == 2
+        assert resolver.effective_allowed_users() == (self.UPN, self.OID)
+        # A success is still cached for the full TTL.
+        clock[0] += 3599
+        resolver.refresh()
+        assert len(calls) == 2
+
+    def test_token_failure_retries_after_short_interval_and_fails_closed(self, monkeypatch):
+        from hermes_a365 import activity_bridge as bridge
+
+        cfg = _cfg()
+        cfg.allowed_users = (self.UPN,)
+        clock = [10.0]
+        token = MagicMock(side_effect=[RuntimeError("down"), {"access_token": "t"}])
+        monkeypatch.setattr(bridge, "acquire_token", token)
+        resolver = bridge.UpnObjectIdResolver(
+            cfg,
+            fetch=lambda *_a, **_kw: BytesIO(json.dumps({"id": self.OID}).encode()),
+            clock=lambda: clock[0],
+        )
+        resolver.refresh()
+        assert resolver.effective_allowed_users() == (self.UPN,)
+        clock[0] += 59
+        resolver.refresh()
+        assert token.call_count == 1
+        clock[0] += 1
+        resolver.refresh()
+        assert token.call_count == 2
+        assert resolver.effective_allowed_users() == (self.UPN, self.OID)
+
+    def test_retry_only_replaces_expired_entries_and_restart_starts_fresh(self, monkeypatch):
+        from hermes_a365 import activity_bridge as bridge
+
+        other = "other@example.test"
+        clock = [10.0]
+        state = {"other": self._http_error(503)}
+
+        def outcome(_n, url):
+            return self.OID if "private" in url else state["other"]
+
+        resolver, calls = self._failing_resolver(monkeypatch, (self.UPN, other), outcome, clock)
+        resolver.refresh()
+        assert len(calls) == 2
+        state["other"] = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        clock[0] += 60
+        resolver.refresh()
+        # Only the failed entry is looked up again; the live id is untouched.
+        assert len(calls) == 3 and "private" not in calls[-1]
+        assert resolver.effective_allowed_users() == (
+            self.UPN,
+            other,
+            self.OID,
+            "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        )
+        # Nothing is persisted: a new resolver looks every entry up again at once.
+        fresh = bridge.UpnObjectIdResolver(resolver._cfg, fetch=resolver._fetch, clock=lambda: 0)
+        fresh.refresh()
+        assert len(calls) == 5
+
+    def test_transient_failure_does_not_extend_an_expired_object_id(self, monkeypatch):
+        from hermes_a365 import activity_bridge as bridge
+
+        clock = [10.0]
+        state = {"fail": False}
+        resolver, _calls = self._failing_resolver(
+            monkeypatch,
+            (self.UPN,),
+            lambda _n, _u: self._http_error(503) if state["fail"] else self.OID,
+            clock,
+        )
+        resolver.refresh()
+        clock[0] += bridge.UPN_OBJECT_ID_TTL_SECONDS
+        state["fail"] = True
+        resolver._refresh_task = MagicMock(done=MagicMock(return_value=False))
+        resolver._stale_until = clock[0] + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+        resolver.refresh()
+        assert resolver.effective_allowed_users(allow_stale=True) == (self.UPN,)
+        assert resolver.resolved_aliases(allow_stale=True) == {}
+        clock[0] += 60
+        state["fail"] = False
+        resolver.refresh()
+        assert resolver.effective_allowed_users() == (self.UPN, self.OID)
+
+    @pytest.mark.parametrize(
+        ("code", "header", "wait"),
+        [
+            (429, "120", 120),
+            (503, "300", 300),
+            (429, "5", 60),
+            (429, "999999", 3600),
+            (429, "1000000", 60),
+            (429, "Wed, 21 Oct 2026 07:28:00 GMT", 60),
+            (429, "-1", 60),
+            (429, None, 60),
+            (500, "300", 60),
+        ],
+    )
+    def test_throttle_retry_after_is_honoured_and_stops_the_pass(
+        self, monkeypatch, caplog, code, header, wait
+    ):
+        clock = [10.0]
+        other = "other@example.test"
+        other_oid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        state = {"fail": True}
+
+        def outcome(_n, url):
+            if state["fail"]:
+                return self._http_error(code, header)
+            return self.OID if "private" in url else other_oid
+
+        resolver, calls = self._failing_resolver(monkeypatch, (self.UPN, other), outcome, clock)
+        with caplog.at_level(logging.INFO):
+            resolver.refresh()
+        throttled = code in (429, 503)
+        assert len(calls) == (1 if throttled else 2)
+        clock[0] += wait - 1
+        resolver.refresh()
+        assert len(calls) == (1 if throttled else 2)
+        state["fail"] = False
+        clock[0] += 1
+        resolver.refresh()
+        # At the one shared deadline both due entries are looked up and resolved.
+        assert len(calls) == (3 if throttled else 4)
+        assert resolver.effective_allowed_users() == (self.UPN, other, other_oid, self.OID) or (
+            resolver.effective_allowed_users() == (self.UPN, other, self.OID, other_oid)
+        )
+        for record in caplog.records:
+            assert self.UPN not in repr(record.__dict__) and other not in repr(record.__dict__)
+            assert "Retry-After" not in record.getMessage() and "GMT" not in record.getMessage()
+
+    def test_repeated_throttle_on_first_entry_does_not_starve_later_entries(self, monkeypatch):
+        clock = [10.0]
+        second, third = "second@example.test", "third@example.test"
+        oids = {
+            "second": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            "third": "cccccccc-cccc-cccc-cccc-cccccccccccc",
+        }
+
+        def outcome(_n, url):
+            clock[0] += 2  # each Graph call takes time
+            if "private" in url:
+                return self._http_error(503)
+            return oids["second"] if "second" in url else oids["third"]
+
+        resolver, calls = self._failing_resolver(
+            monkeypatch, (self.UPN, second, third), outcome, clock
+        )
+        resolver.refresh()
+        assert len(calls) == 1
+        deadlines = {expiry for _, expiry in resolver._cache.values()}
+        assert len(deadlines) == 1  # one absolute backoff deadline for the whole pass
+        for _ in range(3):
+            clock[0] = max(clock[0], max(deadlines) + 1)
+            resolver.refresh()
+            deadlines = {expiry for _, expiry in resolver._cache.values()}
+        effective = resolver.effective_allowed_users()
+        assert oids["second"] in effective and oids["third"] in effective
+        assert self.OID not in effective
+
+    def test_throttled_pass_uses_one_deadline_for_throttled_and_skipped_entries(self, monkeypatch):
+        clock = [10.0]
+        names = ("second", "third", "fourth")
+        entries = (self.UPN, *(f"{name}@example.test" for name in names))
+
+        raised_at = []
+
+        def outcome(n, url):
+            if "second" in url or n == 2:  # the second lookup of the first pass throttles
+                clock[0] += 13  # a slow throttled response
+                raised_at.append(clock[0])
+                return self._http_error(429, "120")
+            return self.OID
+
+        resolver, calls = self._failing_resolver(monkeypatch, entries, outcome, clock)
+
+        def tick():  # every clock read advances time
+            clock[0] += 1
+            return clock[0]
+
+        resolver._clock = tick
+        resolver.refresh()
+        assert len(calls) == 2
+        cached = list(resolver._cache.values())
+        assert cached[0][0] == self.OID and cached[0][1] > clock[0] + 3000
+        assert cached[1][0] is None and cached[2][0] is None and cached[3][0] is None
+        # The throttled entry and both skipped entries share one absolute deadline,
+        # sampled when the throttled response arrives.
+        assert cached[1][1] == cached[2][1] == cached[3][1]
+        assert raised_at[0] + 120 < cached[1][1] <= raised_at[0] + 123
+        clock[0] = cached[1][1]
+        resolver.refresh()
+        # Skipped entries (never attempted) go first; the resolved first entry is not due.
+        assert [c.split("/users/")[1].split("%40")[0] for c in calls[2:]] == [
+            "third",
+            "fourth",
+            "second",
+        ]
+
+    def test_skipped_due_entry_loses_its_expired_object_id_and_grace_admission(self, monkeypatch):
+        from hermes_a365 import activity_bridge as bridge
+
+        clock = [10.0]
+        first, second = "first@example.test", "second@example.test"
+        first_oid, second_oid = self.OID, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        state = {"throttle": False}
+
+        def outcome(_n, url):
+            if state["throttle"]:
+                return self._http_error(429, "120")
+            return first_oid if "first" in url else second_oid
+
+        resolver, calls = self._failing_resolver(monkeypatch, (first, second), outcome, clock)
+        resolver.refresh()
+        assert resolver.effective_allowed_users() == (first, second, first_oid, second_oid)
+        clock[0] += bridge.UPN_OBJECT_ID_TTL_SECONDS
+        state["throttle"] = True
+        resolver.refresh()
+        # The earlier entry is throttled; the later one is skipped, not looked up.
+        assert len(calls) == 3
+        assert resolver._cache[first][0] is None and resolver._cache[second][0] is None
+        assert resolver._cache[first][1] == resolver._cache[second][1] > clock[0]
+        # Neither the live nor the Path B grace view admits the old object IDs.
+        resolver._refresh_task = MagicMock(done=MagicMock(return_value=False))
+        resolver._stale_until = clock[0] + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+        for stale in (False, True):
+            assert resolver.effective_allowed_users(allow_stale=stale) == (first, second)
+            assert resolver.resolved_aliases(allow_stale=stale) == {}
+            activity = _inbound_message_activity()
+            activity["from"] = {"id": "29:opaque", "aadObjectId": second_oid}
+            assert not bridge._activity_user_authorized(
+                activity,
+                allowed_users=resolver.effective_allowed_users(allow_stale=stale),
+                allow_all=False,
+            )
+
+    def test_staggered_throttles_do_not_starve_a_healthy_entry(self, monkeypatch):
+        clock = [0.0]
+        target_oid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+        entries = ("b@example.test", "a@example.test", "target@example.test")
+        seen = {"b": 0}
+
+        def outcome(_n, url):
+            if "target" in url:
+                return target_oid
+            if "/b%40" in url:
+                seen["b"] += 1
+                return self._http_error(500) if seen["b"] == 1 else self._http_error(503, "120")
+            return self._http_error(503, "120")
+
+        resolver, calls = self._failing_resolver(monkeypatch, entries, outcome, clock)
+        due_passes = 0
+        while clock[0] <= 1200 and not any("target" in c for c in calls):
+            if resolver._cache[entries[2]][1] <= clock[0]:
+                due_passes += 1
+            resolver.refresh()
+            clock[0] += 1
+        # Bound: a due entry is attempted within N passes in which it is due (N = 3 entries).
+        assert any("target" in c for c in calls)
+        assert 1 <= due_passes <= len(entries)
+        effective = resolver.effective_allowed_users()
+        assert target_oid in effective and len(effective) == len(entries) + 1
+
+    def test_tied_entries_keep_cache_order_not_domain_or_name_order(self, monkeypatch):
+        clock = [10.0]
+        entries = ("mid@zulu.test", "zed@alpha.test", "amy@beta.test")
+        state = {"throttle": True}
+
+        def outcome(_n, url):
+            if "/mid%40" in url and state["throttle"]:
+                return self._http_error(429, "120")
+            return self.OID
+
+        resolver, calls = self._failing_resolver(monkeypatch, entries, outcome, clock)
+
+        def names():
+            return [c.split("/users/")[1].split("%40")[0] for c in calls]
+
+        resolver.refresh()
+        assert names() == ["mid"]  # never-attempted ties keep cache order
+        clock[0] += 120
+        state["throttle"] = False
+        resolver.refresh()
+        assert names() == ["mid", "zed", "amy", "mid"]
+
+    def test_concurrent_refresh_waits_then_serves_newly_due_entries(self, monkeypatch):
+        import threading
+
+        from hermes_a365 import activity_bridge as bridge
+
+        first, second = "first@example.test", "second@example.test"
+        second_oid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        cfg = _cfg()
+        cfg.allowed_users = (first, second)
+        monkeypatch.setattr(bridge, "acquire_token", lambda **_kw: {"access_token": "token"})
+        clock = [10.0]
+        in_graph, release = threading.Event(), threading.Event()
+        calls = []
+
+        def fetch(req, *, timeout):
+            calls.append(req.full_url)
+            if "second%40" in req.full_url:
+                return BytesIO(json.dumps({"id": second_oid}).encode())
+            if len(calls) == 1:
+                in_graph.set()
+                assert release.wait(5)
+                return BytesIO(json.dumps({"id": self.OID}).encode())
+            raise urllib.error.HTTPError(req.full_url, 503, "x", {}, None)
+
+        class SpyLock:  # signals when a second caller reaches the lock
+            def __init__(self):
+                self.inner, self.calls, self.waiting = threading.Lock(), 0, threading.Event()
+
+            def acquire(self, blocking=True, timeout=-1):
+                self.calls += 1
+                if self.calls == 2:
+                    self.waiting.set()
+                return self.inner.acquire(blocking, timeout)
+
+            def release(self):
+                self.inner.release()
+
+            def __enter__(self):
+                return self.acquire()
+
+            def __exit__(self, *_exc):
+                self.release()
+
+        resolver = bridge.UpnObjectIdResolver(cfg, fetch=fetch, clock=lambda: clock[0])
+        resolver._lock = spy = SpyLock()
+        resolver._cache[second] = (None, 20.0)  # not due when the first pass starts
+        worker = threading.Thread(target=resolver.refresh)
+        worker.start()
+        assert in_graph.wait(5)
+        clock[0] = 30.0  # the second entry becomes due while the first pass holds the lock
+        waiter = threading.Thread(target=resolver.refresh)
+        waiter.start()
+        assert spy.waiting.wait(5)
+        release.set()
+        worker.join(5)
+        waiter.join(5)
+        assert not worker.is_alive() and not waiter.is_alive()
+        # The waiter ran after the first pass, skipped the newly live id and served the new entry.
+        assert [c.split("/users/")[1].split("%40")[0] for c in calls] == ["first", "second"]
+        assert resolver.effective_allowed_users() == (first, second, self.OID, second_oid)
+
     @pytest.mark.parametrize("allow_all", [False, True], ids=["resolve", "allow-all"])
     def test_serve_lifespan_uses_resolution_without_changing_policy(self, monkeypatch, allow_all):
         from hermes_a365 import activity_bridge as bridge
