@@ -561,7 +561,7 @@ pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
 `0.19.0`, which pins `PyJWT[crypto]==2.13.0` and
 `cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
 installer / `hermes update`, not `pip install hermes-agent==0.22.5`.
-Re-checked 3 December 2026: Hermes Agent **v0.23.6** (current latest
+Re-checked 8 December 2026: Hermes Agent **v1.0.0** (current latest
 GitHub release) still pins `fastapi==0.133.1` in `hermes-agent[web]`
 (and `[all]`), below our `fastapi>=0.141.1` floor — refs
 [#220](https://github.com/Satscryption/Hermes-A365/issues/220) and
@@ -1027,8 +1027,8 @@ explicit triggers that would re-prioritise it.
   `ConversationRegistry.prune_old_entries` mirrors Hermes'
   `SessionStore.prune_old_entries`; `pin` / `unpin` /
   `mark_used` explicit mutators. Path B proactive (agent-initiated
-  sends on a Path B target) is implemented and unit-covered via #33
-  but not yet separately live-walked.
+  sends on a Path B target) was validated on the v0.7.5 live walk
+  ([#67](../../issues/67)).
 - ~~#25~~ — Setup wizard XDG symlink gap. **Closed 2026-05-12**
   in v0.4.0 (slice 19r-bis). Wizard now creates / repairs a
   symlink at `~/.config/a365/a365.generated.config.json` pointing
