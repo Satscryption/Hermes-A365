@@ -13,7 +13,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 - Session-key references in uninstall and retirement warnings are now digests,
   and several handoff and card-action error logs record only the exception
   type. A Path B resolver id no longer stays eligible beyond 15 seconds after
-  it expires. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+  it expires. A failed Path B resolver lookup now becomes eligible for a retry
+  after 60 s, or after 300 s when Graph answers 400, 401, 403 or 404, instead
+  of after 3600 s; retries run on qualifying inbound traffic. A 429 or 503
+  halts the lookup pass and sets one backoff (a numeric-seconds Retry-After,
+  at least 60 s and at most 3600 s, or 60 s without one) for the throttled
+  entry and the due entries skipped in that pass. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
 
 ### Docs
 
