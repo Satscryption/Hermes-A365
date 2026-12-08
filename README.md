@@ -788,9 +788,15 @@ as `ok`.
 > for this lookup; without it they match no Path B sender by object ID.
 > If the app was granted only User.ReadBasic.All (application), grant
 > User.Read.All or use the offline `allowlist resolve` instead.
-> Runtime resolution is a cache: each entry is looked up once per 3600 s (a
-> failed lookup is also cached for 3600 s and resolves no object ID
-> meanwhile). Path B keeps an expired id for at most 15 s after it expires
+> Runtime resolution is a cache: each entry is looked up once per 3600 s after
+> a success. A failed lookup resolves no object ID and becomes eligible for a
+> retry 300 s later when Graph answers 400, 401, 403 or 404, or 60 s later for
+> other failures. Eligible entries are retried only during qualifying inbound
+> traffic, and an eligible entry may wait for a later pass. A 429 or 503 halts
+> the pass: the throttled entry and the due entries it skipped share one backoff,
+> set by a numeric-seconds Retry-After (at least 60 s, at most 3600 s) or 60 s
+> without one, while entries already looked up in that pass keep their own retry
+> times. Due entries are looked up least recently tried first. Path B keeps an expired id for at most 15 s after it expires
 > while a refresh runs; Path A never does. The resolved object ID of a renamed
 > or deleted user stops matching at the next refresh, and a UPN reassigned to
 > someone else admits the new person. Object IDs do not follow reassignment. Resolved ids are
