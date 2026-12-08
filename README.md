@@ -147,7 +147,8 @@ are documented limits and known issues for this release, not regressions.
   [`references/live-tenant-test.md`](references/live-tenant-test.md).
 - **Invoke activities (Path B).** The invoke names this release handles
   are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
-  names**. Microsoft Search invocation, Outlook compose-action submit
+  names**, together with file consent (`fileConsent/invoke`).
+  Microsoft Search invocation, Outlook compose-action submit
   (`task/submit`) and OAuth sign-in invokes for tools inside Copilot
   Chat have no handler. Teams compose-extension invokes
   (`composeExtension/*`) are sibling-plugin lane, not Hermes-A365's.
@@ -210,10 +211,12 @@ are documented limits and known issues for this release, not regressions.
     adapter default) the session key can contain the sender's identifier.
     Hermes-A365 logs a digest of the key in its warnings; how Hermes core
     composes the key is not covered by this package's tests.
-  - *Warning wording.* The Path B startup warning and the resolver summary
-    line say unresolved UPN/email entries match no Path B sender by object
-    ID. That wording refers to matching by object ID and is unchanged in
-    this release; the literal-match behaviour above still applies.
+  - *Warning wording.* The resolver summary line says unresolved entries
+    `match no Path B sender`, the Path B startup warning says they `match
+    nobody on Path B`, and the setup wizard says they `match no Path B sender
+    by object ID`. That wording refers to matching by object ID and is
+    unchanged in this release; the literal-match behaviour above still
+    applies.
   - <!-- Placeholder (#325): retry window for transient Graph lookup failures. To be completed before release. -->
 - **Deferred beyond 1.0.** Making the pluggable secrets provider the primary
   store (the two-tier read and the keychain provider ship; see [Secrets at
