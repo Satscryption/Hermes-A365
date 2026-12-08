@@ -1,6 +1,6 @@
 # Hermes runtime compatibility
 
-Snapshot date: 2026-10-25. Re-checked 2026-12-08 (Hermes v1.0.0 [web] FastAPI pin).
+Snapshot date: 2026-10-25. Re-checked 2026-12-08 (Hermes v1.0.0 [web] FastAPI pin; previously v0.23.6, 2026-12-03).
 
 This note is the installation contract for running Hermes Agent and
 `hermes-a365[bridge]` in one environment. v0.9.0+ ships against Hermes'

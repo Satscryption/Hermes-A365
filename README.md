@@ -562,7 +562,7 @@ pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
 `cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
 installer / `hermes update`, not `pip install hermes-agent==0.22.5`.
 Re-checked 8 December 2026: Hermes Agent **v1.0.0** (current latest
-GitHub release) still pins `fastapi==0.133.1` in `hermes-agent[web]`
+GitHub release; previously **v0.23.6**, 3 December) still pins `fastapi==0.133.1` in `hermes-agent[web]`
 (and `[all]`), below our `fastapi>=0.141.1` floor — refs
 [#220](https://github.com/Satscryption/Hermes-A365/issues/220) and
 [#148](https://github.com/Satscryption/Hermes-A365/issues/148).
