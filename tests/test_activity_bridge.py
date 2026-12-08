@@ -6381,6 +6381,43 @@ class TestUpnObjectIdResolver:
             "second",
         ]
 
+    def test_skipped_due_entry_loses_its_expired_object_id_and_grace_admission(self, monkeypatch):
+        from hermes_a365 import activity_bridge as bridge
+
+        clock = [10.0]
+        first, second = "first@example.test", "second@example.test"
+        first_oid, second_oid = self.OID, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        state = {"throttle": False}
+
+        def outcome(_n, url):
+            if state["throttle"]:
+                return self._http_error(429, "120")
+            return first_oid if "first" in url else second_oid
+
+        resolver, calls = self._failing_resolver(monkeypatch, (first, second), outcome, clock)
+        resolver.refresh()
+        assert resolver.effective_allowed_users() == (first, second, first_oid, second_oid)
+        clock[0] += bridge.UPN_OBJECT_ID_TTL_SECONDS
+        state["throttle"] = True
+        resolver.refresh()
+        # The earlier entry is throttled; the later one is skipped, not looked up.
+        assert len(calls) == 3
+        assert resolver._cache[first][0] is None and resolver._cache[second][0] is None
+        assert resolver._cache[first][1] == resolver._cache[second][1] > clock[0]
+        # Neither the live nor the Path B grace view admits the old object IDs.
+        resolver._refresh_task = MagicMock(done=MagicMock(return_value=False))
+        resolver._stale_until = clock[0] + bridge.UPN_OBJECT_ID_GRACE_SECONDS
+        for stale in (False, True):
+            assert resolver.effective_allowed_users(allow_stale=stale) == (first, second)
+            assert resolver.resolved_aliases(allow_stale=stale) == {}
+            activity = _inbound_message_activity()
+            activity["from"] = {"id": "29:opaque", "aadObjectId": second_oid}
+            assert not bridge._activity_user_authorized(
+                activity,
+                allowed_users=resolver.effective_allowed_users(allow_stale=stale),
+                allow_all=False,
+            )
+
     def test_staggered_throttles_do_not_starve_a_healthy_entry(self, monkeypatch):
         clock = [0.0]
         target_oid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
