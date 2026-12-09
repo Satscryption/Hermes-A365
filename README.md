@@ -585,6 +585,8 @@ Once Hermes is on your machine ([`NousResearch/hermes-agent`](https://github.com
 and the plugin install above is done, the [Operator setup](#operator-setup)
 section below covers the two remaining manual config edits.
 
+To move an existing install to a newer release, see [Upgrade and semver policy](#upgrade-and-semver-policy).
+
 ## Quick start
 
 The canonical end-to-end walkthrough is
@@ -838,6 +840,54 @@ as `ok`.
 > also need `A365_AGENT_IDENTITY_IDS` (comma-separated Entra agentIdentity
 > app ids) or `extra.agent_identity_ids`; without it, outbound replies
 > under those instance ids are refused.
+
+## Upgrade and semver policy
+
+This section is the operator procedure for moving an existing install to a newer release. The compatibility promise is the SemVer statement under [Install](#install) together with the sidecar and security-support text in [`docs/SURFACE.md`](docs/SURFACE.md). This section adds no deprecation period and no further promise.
+
+Three version numbers are easy to confuse:
+
+- **Package version** is `project.version` in `pyproject.toml`, also available as `hermes_a365.__version__`. SemVer applies to this number.
+- **Manifest schema version** is the `manifestVersion` inside a publish zip. Path A (`publish --aiteammate`) forwards what the installed `a365` CLI emits; Path B (`publish --copilot-chat`) writes `1.27`. See [`references/manifest-schema-currency.md`](references/manifest-schema-currency.md).
+- **Catalog app version** is the Teams app `version` inside that manifest. Microsoft Admin Center accepts an update of a Custom Engine Agent only when this value is strictly greater than the installed one, and Hermes records the last published value in `copilot-chat-publish.json`.
+
+A sidecar `schemaVersion` is a separate number; see [Sidecars and migration gates](#sidecars-and-migration-gates).
+
+### Before upgrading
+
+1. Read the [CHANGELOG](CHANGELOG.md) sections between your installed version and the target version.
+2. Record the installed package version, for example `python -c 'import hermes_a365; print(hermes_a365.__version__)'` in the environment that holds the package, and the slug and Hermes profile of each agent you run.
+3. Stop the affected runtime: the Hermes gateway, or `activity-bridge serve` on the standalone path.
+4. Copy the sidecars that exist for your setup, listed under [Sidecars and migration gates](#sidecars-and-migration-gates), to a location outside the directories they live in.
+
+### Upgrade procedure
+
+1. Upgrade in the same environment as the original install. Standalone CLI: `pipx upgrade hermes-a365`. Gateway plugin: repeat the install command from [Install](#install) with `--upgrade`, keeping `--override overrides.txt` and the Hermes interpreter path if you used them. A pipx copy and a Hermes-venv copy are separate installs, so upgrade the one you run; see the PATH note in [`references/live-tenant-test.md`](references/live-tenant-test.md).
+2. Restart the runtime.
+3. Run `hermes-a365 doctor --human` and `hermes a365 status [<slug>] --human`.
+4. Send a message on the path you used before the upgrade (Teams 1:1 or Copilot Chat) and confirm that the reply arrives.
+
+### Sidecars and migration gates
+
+Within 1.x, Hermes-A365 reads every Hermes-owned sidecar written by any 1.x release and every 0.9.x shape listed in [`docs/SURFACE.md`](docs/SURFACE.md).
+
+| Hermes-owned sidecar | Location | Schema written / read | Migration gate |
+|---|---|---|---|
+| `conversations.json` | `$HERMES_HOME/agents/<slug>/` (or the path in `conversations_path`) | 1 / 1; a missing `schemaVersion` means 1 | None; the stamp is additive only |
+| `copilot-chat-publish.json` | `$HERMES_HOME/agents/<slug>/` | 2 / 1, 2 | v1 to v2 requires `--app-version` strictly above the Admin Center version |
+| `a365.bot-service.config.json` | working directory (`--sidecar`) | 2 / 1, 2 | v1 to v2 requires `--confirm-legacy-binding` equal to `--agent-name` and `--confirm-bot-target` equal to the ARM id |
+
+- **Backups.** The additive `schemaVersion` stamp on `conversations.json` and the Copilot Chat publish state runs once under an exclusive lock. The original bytes are copied to a sibling `*.backup-<UTC-timestamp>.json` with mode `0600` before the first rewrite, and a second run against an already-current file does not write another backup.
+- **Newer schema.** Load and save on those two paths refuse a `schemaVersion` newer than the installed build and leave the file untouched. 1.x does not claim to read 2.x sidecars.
+- **Not Hermes-owned.** `a365.config.json` and `a365.generated.config.json` are upstream sidecars. Logs, the media cache, the keychain and `.env` files are not schema artifacts.
+
+### Downgrade
+
+Downgrade restores the matching backup. It is not an automatic rewrite to 0.9.x. Stop the runtime, install the earlier package version in the same environment, and put back the sidecar copies you took before upgrading, or the `*.backup-<UTC-timestamp>.json` that Hermes wrote when it first stamped a file. Then restart and repeat steps 3 and 4 of the upgrade procedure.
+
+### Security support
+
+After v1.0, security fixes are provided for the latest 1.x minor release only. Earlier 1.x minors and all 0.x releases are unsupported. Report suspected vulnerabilities as described in [`SECURITY.md`](SECURITY.md).
 
 ## Subcommand reference
 

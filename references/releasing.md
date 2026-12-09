@@ -5,6 +5,10 @@ version, `hermes_a365.__version__`, and `CHANGELOG.md` stay in lockstep
 with the tag. Nothing in this flow weakens the `Protect release tags`
 ruleset or the `pypi` environment reviewer.
 
+Operators upgrading an installed copy follow
+[Upgrade and semver policy](../README.md#upgrade-and-semver-policy) in the
+README. This runbook covers cutting a release only.
+
 ## Why the release is created first
 
 `Protect release tags` (ruleset `21134661`) targets `refs/tags/v*` and
