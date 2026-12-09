@@ -8,12 +8,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-10
+## [1.0.0] — 2026-12-17
 
 First stable release: the package is marked Production/Stable and
 ``register --aiteammate`` is removed.
 From 1.0.0 the public surface frozen in docs/SURFACE.md follows SemVer.
-Ships from ``main`` via PRs #395, #397, #398, and the release bump.
+Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
 
 ### Changed
 
@@ -46,6 +46,9 @@ Ships from ``main`` via PRs #395, #397, #398, and the release bump.
 
 - Path B allowlist docs describe the resolver cache, refresh and admission
   behaviour. Refs [#325](https://github.com/Satscryption/Hermes-A365/issues/325).
+- The README has an upgrade and semver policy section: the upgrade procedure,
+  sidecar migration and backup behaviour, downgrade and the security-support
+  window. Refs [#87](https://github.com/Satscryption/Hermes-A365/issues/87).
 
 ### Known issues
 
