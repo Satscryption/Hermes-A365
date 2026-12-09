@@ -1,6 +1,6 @@
 # Hermes-A365 public surface (frozen inventory)
 
-Package version **0.9.9**. Machine-readable snapshot: [`docs/surface/public-surface.json`](surface/public-surface.json). Regenerate with `scripts/render_surface.py --write`; CI runs `--check`.
+Package version **1.0.0**. Machine-readable snapshot: [`docs/surface/public-surface.json`](surface/public-surface.json). Regenerate with `scripts/render_surface.py --write`; CI runs `--check`.
 
 ## Owner decisions (accepted)
 
@@ -25,7 +25,7 @@ Status: **accepted** (recorded in `src/hermes_a365/surface.py`).
 
 ## CLI
 
-Verbs: `doctor`, `license`, `register`, `consent`, `instance create`, `publish`, `status`, `cleanup`, `activity-bridge` (`verify` / `serve` / `update-endpoint`), `bot-service` (`create` / `enable-channel` / `update-endpoint` / `cleanup` / `verify`). Both `hermes-a365` and `hermes a365` share identical argparse trees (see JSON). Help strings are not frozen except `register --aiteammate` refusal (exit 2).
+Verbs: `doctor`, `license`, `register`, `consent`, `instance create`, `publish`, `status`, `cleanup`, `activity-bridge` (`verify` / `serve` / `update-endpoint`), `bot-service` (`create` / `enable-channel` / `update-endpoint` / `cleanup` / `verify`). Both `hermes-a365` and `hermes a365` share identical argparse trees (see JSON). Help strings are not frozen.
 
 ### Exit codes
 
@@ -120,7 +120,7 @@ Within 1.x, Hermes-A365 reads every Hermes-owned sidecar written by any 1.x rele
 ## Python API
 
 - Console script `hermes-a365`; entry point `hermes_agent.plugins` / `agent365` → `hermes_a365.plugin:register`.
-- `hermes_a365.__version__` → `0.9.9`.
+- `hermes_a365.__version__` → `1.0.0`.
 - `Agent365Adapter` public members: admit_turn_authority, build_app, cancel_session_processing, connect, disconnect, edit_message, get_chat_info, handle_message, message_len_fn, name, on_processing_complete, on_processing_start, prune_conversations, send, send_clarify, send_document, send_exec_approval, send_image, send_image_file, send_or_update_status, send_private_notice, send_slash_confirm, send_typing, streaming_overflow_limit.
 - Public `python -m`: `hermes_a365.keychain` subcommands store, get, delete.
 

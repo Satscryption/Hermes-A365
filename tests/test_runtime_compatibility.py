@@ -271,6 +271,30 @@ def test_semver_commitment_sentences() -> None:
     _assert_sentences_in_order(changelog, _SEMVER_SENTENCES, end=unreleased)
 
 
+def test_development_status_production_stable() -> None:
+    classifiers = _project()["classifiers"]
+    assert classifiers[0] == "Development Status :: 5 - Production/Stable"
+    assert classifiers[1] == "Programming Language :: Python :: 3"
+    dev_status = [c for c in classifiers if c.startswith("Development Status ::")]
+    assert len(dev_status) == 1
+
+
+def _skill_frontmatter_version() -> str:
+    text = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+    lines = text.splitlines()
+    assert lines[0] == "---"
+    end = lines.index("---", 1)
+    found = [line for line in lines[1:end] if line.startswith("version:")]
+    assert len(found) == 1, found
+    return found[0].split(":", 1)[1].strip()
+
+
+def test_skill_frontmatter_version_matches_package_version() -> None:
+    from hermes_a365 import __version__
+
+    assert _skill_frontmatter_version() == __version__ == _project()["version"] == "1.0.0"
+
+
 def test_part2_preserved_surfaces() -> None:
     import hashlib
     from dataclasses import fields
@@ -278,14 +302,13 @@ def test_part2_preserved_surfaces() -> None:
     from hermes_a365 import __version__
     from hermes_a365.register import RegisterInputs
 
-    assert _project()["version"] == "0.9.9"
-    assert __version__ == "0.9.9"
+    assert _project()["version"] == "1.0.0"
+    assert __version__ == "1.0.0"
     names = tuple(f.name for f in fields(RegisterInputs))
     assert names == (
         "agent_name",
         "tenant_id",
         "m365",
-        "aiteammate",
         "authmode",
         "no_endpoint",
         "skip_requirements",

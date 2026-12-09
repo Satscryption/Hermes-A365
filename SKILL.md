@@ -1,7 +1,7 @@
 ---
 name: hermes-a365
 description: Use when integrating a Hermes agent into the Microsoft 365 ecosystem — agent-as-tenant-directory-identity (AI Teammate / agentic user) or Copilot Chat surfacing (Custom Engine Agent + Azure Bot Service). Distinct from Hermes' sibling Teams adapter (`plugins/platforms/teams/`) which covers classic Bot-Framework Teams chat. Wraps the GA `Microsoft.Agents.A365.DevTools.Cli` verbs, ships the BF activity bridge that backs the `agent365` gateway platform, and emits both AI Teammate and Custom Engine Agent manifests.
-version: 0.5.2
+version: 1.0.0
 author: Hermes Agent
 license: MIT
 metadata:
@@ -218,10 +218,9 @@ and is not used as the pin.
 `--m365` is forwarded to `a365 setup blueprint`. Current a365 CLI builds do
 not register the messaging endpoint from that flag alone; after the tunnel
 exists, run `activity-bridge update-endpoint`.
-`--aiteammate` is intentionally unsupported on `register`: the wrapper
-only runs blueprint + permission setup. Use
-`hermes a365 publish --aiteammate --apply`, then upload and activate the
-zip in M365 Admin Centre, to create/bind the AI Teammate agentic user.
+`register` runs blueprint + permission setup only. The agentic user is
+still created by `hermes a365 publish --aiteammate --apply`, then M365
+Admin Centre upload and per-user activation.
 `--no-endpoint` and `--skip-requirements` are passthroughs to
 `a365 setup blueprint`.
 

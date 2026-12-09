@@ -453,10 +453,10 @@ def test_staged_v1_combination_is_not_a_zero_release(tmp_path: Path) -> None:
     assert mod.staged_zero_release_problem("1.0.0", [_STABLE_CLASSIFIER], True) is None
     assert mod.staged_zero_release_problem("0.9.6", [], False) is None
 
-    assert mod.evaluate(_ROOT, "refs/tags/v0.9.9").version == "0.9.9"
+    assert mod.evaluate(_ROOT, "refs/tags/v1.0.0").version == "1.0.0"
 
-    live_notes = mod.check(_ROOT, "refs/tags/v0.9.9")
-    assert live_notes.version == "0.9.9"
+    live_notes = mod.check(_ROOT, "refs/tags/v1.0.0")
+    assert live_notes.version == "1.0.0"
 
     v1_root = _staged_release_repo(tmp_path, "1.0.0")
     notes = mod.check(v1_root, "refs/tags/v1.0.0")
@@ -524,20 +524,34 @@ def test_live_0_9_8_section_still_parses() -> None:
 
 
 def test_live_0_9_9_section_still_parses() -> None:
-    notes = mod.evaluate(_ROOT, "refs/tags/v0.9.9")
+    text = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading, body = mod.changelog_section(text, "0.9.9")
 
-    assert notes.version == "0.9.9"
-    assert notes.title == (
+    assert heading.startswith("## [0.9.9] \u2014 2026-12-03")
+    title = mod.release_title("v0.9.9", body)
+    assert title == (
         "v0.9.9 \u2014 Copilot app reply fixes, allowlist guidance, and documentation "
         "updates."
     )
-    assert len(notes.title) <= mod.TITLE_LIMIT
-    assert not notes.title.endswith("...")
-    assert "2026-12-03" in notes.body
+    assert len(title) <= mod.TITLE_LIMIT
+    assert not title.endswith("...")
     assert (
         "Ships from ``main`` via PRs #384, #388, #389, #390, #391, #392, #393,\n"
         "and #394."
-    ) in notes.body
+    ) in body
+
+
+def test_live_1_0_0_section_still_parses() -> None:
+    notes = mod.evaluate(_ROOT, "refs/tags/v1.0.0")
+
+    assert notes.version == "1.0.0"
+    assert notes.title == (
+        "v1.0.0 \u2014 First stable release: the package is marked Production/Stable and "
+        "``register --aiteammate`` is removed."
+    )
+    assert len(notes.title) <= mod.TITLE_LIMIT
+    assert not notes.title.endswith("...")
+    assert "### Removed" in notes.body
 
 
 def test_unreleased_heading_is_not_a_release_section(tmp_path: Path) -> None:
