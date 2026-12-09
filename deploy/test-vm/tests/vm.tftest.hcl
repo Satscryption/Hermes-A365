@@ -68,6 +68,27 @@ run "plan_vm_defaults" {
   }
 }
 
+run "plan_auto_shutdown_disabled" {
+  command = plan
+
+  variables {
+    auto_shutdown_enabled = false
+  }
+
+  override_resource {
+    target          = azurerm_public_ip.main
+    override_during = plan
+    values = {
+      fqdn = "example-walk.centralindia.cloudapp.azure.com"
+    }
+  }
+
+  assert {
+    condition     = !azurerm_dev_test_global_vm_shutdown_schedule.main.enabled && azurerm_dev_test_global_vm_shutdown_schedule.main.timezone == "UTC" && azurerm_dev_test_global_vm_shutdown_schedule.main.daily_recurrence_time == "1900"
+    error_message = "Shutdown schedule must stay configured but disabled when auto_shutdown_enabled is false."
+  }
+}
+
 run "reject_invalid_hermes_a365_ref" {
   command = plan
 

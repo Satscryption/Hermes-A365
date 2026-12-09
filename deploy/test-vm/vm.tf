@@ -35,7 +35,7 @@ resource "azurerm_linux_virtual_machine" "main" {
 resource "azurerm_dev_test_global_vm_shutdown_schedule" "main" {
   virtual_machine_id    = azurerm_linux_virtual_machine.main.id
   location              = var.location
-  enabled               = true
+  enabled               = var.auto_shutdown_enabled
   daily_recurrence_time = var.shutdown_time_utc
   timezone              = "UTC"
   tags                  = var.tags

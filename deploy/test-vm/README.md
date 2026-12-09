@@ -8,6 +8,8 @@ terraform apply -var-file=local.auto.tfvars
 ```
 Untracked tfvars: `name_prefix`, `dns_label`, `admin_ssh_public_key`, `hermes_a365_ref`, `hermes_agent_ref`, plus optional sizing pins. Inbound 80/443 only; no public health route (502 on `/api/messages` while gateway is stopped).
 
+The daily auto-shutdown schedule is enabled by default. Set `auto_shutdown_enabled = false` to keep the schedule resource but disable daily deallocation; use that only when a separate spend cap and a planned destroy are in place.
+
 Smoke (port 22 is closed, so use `az vm run-command invoke --command-id RunShellScript`): `cloud-init status --long` must show `status: done` and `errors: []`; any failed bootstrap step, including the venv import check, makes it `status: error`. Then confirm the venv:
 
 ```bash

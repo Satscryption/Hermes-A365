@@ -70,6 +70,12 @@ variable "shutdown_time_utc" {
     error_message = "shutdown_time_utc must be a valid UTC time in HHMM form."
   }
 }
+variable "auto_shutdown_enabled" {
+  type        = bool
+  description = "Enable the daily VM auto-shutdown schedule. Set to false only for long-running tests that have their own spend cap."
+  default     = true
+  nullable    = false
+}
 variable "hermes_a365_ref" {
   type        = string
   description = "Git commit (40-char lowercase hex) for Hermes-A365."
