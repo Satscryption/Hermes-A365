@@ -8,6 +8,28 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+## [1.0.0] — 2026-12-17
+
+First stable release: the package is marked Production/Stable and
+``register --aiteammate`` is removed.
+From 1.0.0 the public surface frozen in docs/SURFACE.md follows SemVer.
+Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
+
+### Changed
+
+- **#341 — The package classifier is now ``Development Status :: 5 - Production/Stable``.**
+  The package version is 1.0.0. Refs
+  [#341](https://github.com/Satscryption/Hermes-A365/issues/341).
+
+### Removed
+
+- **#342 — `register --aiteammate`.** Passing it exits 2 with a message that
+  points to ``publish --aiteammate``, and does not build or apply a plan. The
+  option is no longer in ``register --help``.
+  `publish --aiteammate` is unchanged. Refs
+  [#342](https://github.com/Satscryption/Hermes-A365/issues/342),
+  [#85](https://github.com/Satscryption/Hermes-A365/issues/85).
+
 ### Fixed
 
 - Session-key references in uninstall and retirement warnings are now digests,
@@ -3384,7 +3406,8 @@ Microsoft.Agents.A365.DevTools.Cli **1.1.171** (round-5 walkthrough,
   operators (only "blocked" via the M365 Admin Centre). Microsoft
   platform limitation; not a wrapper bug.
 
-[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v0.9.9...HEAD
+[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/satscryption/Hermes-A365/compare/v0.9.9...v1.0.0
 [0.9.9]: https://github.com/satscryption/Hermes-A365/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/satscryption/Hermes-A365/compare/v0.9.7...v0.9.8
 [0.9.7]: https://github.com/satscryption/Hermes-A365/compare/v0.9.6...v0.9.7
