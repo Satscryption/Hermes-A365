@@ -35,7 +35,7 @@ For single-agent Path A, stay on the default: **do not** set multiplex to `true`
 1. **Install the package** into the active Hermes Python environment (see [`README.md`](../README.md) → **Install** — `pipx` for standalone CLI, or `uv pip install 'hermes-a365[bridge]'` for the gateway plugin).
 2. **Confirm discovery:** `hermes plugins list` should show `agent365` (entry-point discovery — [`SKILL.md`](../SKILL.md) → **Prerequisites**).
 3. **Seed operator config:** copy `a365.config.json.example` to `a365.config.json` in your working directory (`a365.config.json` fields are summarized in [`docs/SURFACE.md`](SURFACE.md) → **`A365Config` fields**).
-4. **Optional operator env shell:** create or edit `~/.hermes/.env` with `A365_TENANT_ID=<tenant-id>` before first apply (bootstrap pattern in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **0. Local bootstrap**).
+4. **Operator env shell:** you will need nonempty `A365_TENANT_ID` and `A365_APP_ID` in `~/.hermes/.env` before `consent` and `instance create` (see step below after register); seeding `A365_TENANT_ID` early is fine (bootstrap pattern in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **0. Local bootstrap**).
 5. Run **`hermes a365 doctor --human`** — exit `0` means OK, `1` means warnings, and `2` means errors. The installed `a365` CLI probe currently always warns, so expect exit `1` when no errors are present; review each warning before continuing and resolve errors before proceeding (probes described in [`SKILL.md`](../SKILL.md) → **`hermes a365 doctor`**).
 6. Run **`hermes a365 license --users <n> --agents <n> --plan <SKU>`** if you want a read-only license recommendation; replace `<SKU>` with your current M365 plan: `E3`, `E5`, or `E7` ([`SKILL.md`](../SKILL.md) → **`hermes a365 license`**).
 7. Run the upstream prereq check (installs PS modules / fixes client-app wiring as needed): `yes y | a365 setup requirements` — pass criteria in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **1. doctor**.
@@ -67,6 +67,15 @@ hermes a365 register \
 ```
 
 After `setup blueprint`, the CLI writes `a365.generated.config.json` (gitignored) with the blueprint **app id** and **client credential** material, and updates `a365.config.json` with derived display names. **Before** the MCP / Bot permission steps run, copy the fresh blueprint client credential into `A365_BLUEPRINT_CLIENT_SECRET` in `~/.hermes/.env` if your gateway workflow needs it — ordering and handoff in [`SKILL.md`](../SKILL.md) → **`hermes a365 register`** and checklist bullets in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register**.
+
+Before `hermes a365 consent` or `instance create`, the parent `~/.hermes/.env` must include nonempty `A365_TENANT_ID` (the same tenant pin used for registration) and `A365_APP_ID` copied from **`agentBlueprintId`** in `a365.generated.config.json` — **not** a separate Bot Framework app id. Set file mode `0600`. `register --apply` records ownership under `~/.hermes/agents/<slug>/.env`; it does **not** write those parent keys.
+
+```bash
+# append or update ~/.hermes/.env (chmod 600)
+echo "A365_TENANT_ID=<tenant-id>" >> ~/.hermes/.env
+echo "A365_APP_ID=<agentBlueprintId-from-generated-config>" >> ~/.hermes/.env
+chmod 600 ~/.hermes/.env
+```
 
 If `register` reports **deferred admin consent** (`AADSTS90094` path), run:
 

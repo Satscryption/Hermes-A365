@@ -205,11 +205,13 @@ hermes a365 publish \
   --tenant-id "<tenant-id>" \
   --copilot-chat \
   --bot-id "<bf-app-id>" \
+  --app-version <X.Y.Z> \
   --apply
+# --app-version required when no matching copilot-chat-publish.json record exists
 ```
 
-**Expected:** Path-B-only output at `<cwd>/manifest/manifest.zip`. For MAC **Update in store** later, keep a stable catalog `manifest.id`; reserve `--manifest-id auto` for combined Path A+B publishes. Version bump rules: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.0**, **§11.6**.
-If no `copilot-chat-publish.json` record matches, pass `--app-version` above the version already in the admin centre.
+**Expected:** use the zip path printed by `publish --apply` (`Copilot Chat package:` or `packaged extracted manifest template`). With the extract-and-stop CLI, that file is the sibling `<extracted-directory>.zip` (for a directory named `manifest`, `<cwd>/manifest.zip`). For MAC **Update in store** later, keep a stable catalog `manifest.id`; reserve `--manifest-id auto` for combined Path A+B publishes. Version bump rules: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.0**, **§11.6**.
+On a Path-B-only publish with no matching `copilot-chat-publish.json` record, pass `--app-version` as an `X.Y.Z` value; when a record exists it must be strictly greater than that record's last published version.
 
 ## Upload in MAC and verify Copilot Chat (C2.2)
 

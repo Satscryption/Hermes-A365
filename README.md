@@ -621,6 +621,13 @@ hermes a365 register --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" \
     --m365 --apply --auto-recover-secret
 
+# 3b. Before consent or instance create, put nonempty A365_TENANT_ID and
+#     A365_APP_ID (agentBlueprintId from a365.generated.config.json) in
+#     ~/.hermes/.env (chmod 600). register does not write the parent file.
+#     echo "A365_TENANT_ID=<tenant-guid>" >> ~/.hermes/.env
+#     echo "A365_APP_ID=<agentBlueprintId>" >> ~/.hermes/.env
+#     chmod 600 ~/.hermes/.env
+
 # 4. (Verify admin consent — usually granted automatically by setup blueprint;
 #     poll explicitly if `register` reported a deferred consent step)
 hermes a365 consent "Inbox Helper" --no-open
@@ -634,7 +641,7 @@ hermes a365 instance create inbox-helper \
 #                         upload at M365 Admin Centre, then activate per user
 #                         to create/bind the agentic Entra user.
 #    --copilot-chat alone: Custom Engine Agent manifest (M365 Copilot Chat
-#                         agents picker); upload at Teams Admin Center.
+#                         agents picker); upload at Microsoft Admin Centre → Agents → Upload custom agent.
 #    --aiteammate --copilot-chat: both zips side-by-side (Copilot Chat zip
 #                         lands at <original>.copilot-chat.zip).
 hermes a365 publish --agent-name "Inbox Helper" --aiteammate --apply
@@ -642,8 +649,8 @@ hermes a365 publish --agent-name "Inbox Helper" --aiteammate --apply
 # 7. Operator: in M365 Admin Centre → Agents → All agents → Upload
 #    custom agent, upload the zip emitted by step 6, then activate
 #    the agent for each target user under Agent 365 admin centre.
-#    (For --copilot-chat zips, upload at Teams Admin Center →
-#     Manage apps → Upload + assign per-user policy.)
+#    (For --copilot-chat zips, upload at Microsoft Admin Centre →
+#     Agents → Upload custom agent.)
 
 # 8. Re-point the messaging endpoint at whatever public HTTPS URL
 #    fronts your local port 3978. The skill is tunnel-agnostic —

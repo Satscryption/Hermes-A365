@@ -226,10 +226,11 @@ Admin Centre upload and per-user activation.
 
 ### `hermes a365 consent`
 
-Renders the admin-consent URL from `templates/consent-url.txt.j2`, opens
-it in the default browser (unless `--no-open`), then polls
-`a365 query-entra blueprint-scopes` every 5 s up to a 5 min timeout.
-Idempotent; re-running after grant is a no-op.
+The agent display name is required as the positional argument unless
+`--print-url-only` is used. Renders the admin-consent URL from
+`templates/consent-url.txt.j2`, opens it in the default browser (unless
+`--no-open`), then polls `a365 query-entra blueprint-scopes` every 5 s up
+to a 5 min timeout. Idempotent; re-running after grant is a no-op.
 
 ### `hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> [...]`
 
@@ -239,7 +240,9 @@ produces the per-agent `~/.hermes/agents/<slug>/.env` that runtime
 consumers read for slug, owner, and business-hours metadata.
 
 Inherits `A365_APP_ID` and `A365_TENANT_ID` from
-`~/.hermes/.env`. An existing `AA_INSTANCE_ID` is preserved across
+`~/.hermes/.env`; both must be set there before `--apply` (copy
+`agentBlueprintId` from `a365.generated.config.json` for `A365_APP_ID`).
+An existing `AA_INSTANCE_ID` is preserved across
 re-runs; business-hours fields from a prior run are also preserved
 unless explicitly overridden. The per-agent .env never contains the
 blueprint client secret — see pitfall #7 below for where the secret
@@ -259,8 +262,8 @@ follows the M365-ecosystem path:
 - **`--copilot-chat`** (Path B, slice 19u-a in v0.4.0) — emits a
   **Custom Engine Agent** manifest (`manifestVersion: "1.27"`,
   `bots` + `copilotAgents.customEngineAgents` blocks). Upload at
-  **Teams Admin Center → Manage apps → Upload + assign per-user
-  policy**. Surfaces in M365 Copilot Chat's agents picker + Copilot
+  **Microsoft Admin Centre → Agents → Upload custom agent**.
+  Surfaces in M365 Copilot Chat's agents picker + Copilot
   side-panels. Implementation post-processes the GA CLI's AI
   Teammate zip in-place (or to a sibling `.copilot-chat.zip` when
   combined with `--aiteammate`).
@@ -306,13 +309,16 @@ Exit codes: `0` ok, `1` partial, `2` broken, `3` skill not yet bootstrapped.
 
 ### `hermes a365 cleanup --agent-name <name> [--kinds=...] --confirm=<name> --apply`
 
-Destructive teardown. Drives `a365 cleanup azure` → `instance` →
-`blueprint` (safe → unsafe — App Service first so the runtime stops
-before the Entra identity is revoked). Local artefacts under
-`~/.hermes/agents/<slug>/` are removed after all cloud steps succeed.
-`--kinds=<subset>` runs only the requested kinds. `--confirm` must
-equal `--agent-name`. The plan is always printed for operator
-audit before any mutation.
+Destructive teardown. Default kinds (in order):
+`bot-service` → `azure` → `instance` → `blueprint` (safe → unsafe).
+Local artefacts under `~/.hermes/agents/<slug>/` are removed after all
+cloud steps succeed. `--kinds=<subset>` runs only the requested kinds.
+`--confirm` must equal `--agent-name`. On `--apply`, pass the extra
+arguments printed by the dry-run (plan run), including
+`--confirm-bot-target` when `a365.bot-service.config.json` exists
+(must match its ARM resource id) and `--confirm-legacy-binding` for a
+schema-v1 sidecar (equal to the agent name). The plan is always printed
+for operator audit before any mutation.
 
 ### `hermes a365 activity-bridge`
 
@@ -451,8 +457,9 @@ the split.
 hermes a365 doctor                                                     # health check
 hermes a365 license --users <n> --agents <n> --plan E5                 # decide license
 hermes a365 register --agent-name "<Display Name>"                     # plan
-hermes a365 register --agent-name "<Display Name>" --apply --auto-recover-secret
-hermes a365 consent                                                    # in-browser grant
+hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --apply --auto-recover-secret
+# Put nonempty A365_TENANT_ID and A365_APP_ID (agentBlueprintId from a365.generated.config.json) in ~/.hermes/.env (chmod 600) before consent / instance create.
+hermes a365 consent "<Display Name>"                                   # in-browser grant
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
 hermes a365 publish --agent-name "<Display Name>" --aiteammate --apply # produce zip
 # Operator: upload the zip in the M365 Admin Centre and activate for users.
@@ -479,6 +486,7 @@ hermes a365 publish --agent-name "<Existing Display Name>" --apply
 
 ```
 hermes a365 cleanup --agent-name "<Display Name>"                              # plan
+# On --apply, add the flags printed by the plan run (--confirm-bot-target, --confirm-legacy-binding, …).
 hermes a365 cleanup --agent-name "<Display Name>" --apply --confirm="<Display Name>"
 ```
 
