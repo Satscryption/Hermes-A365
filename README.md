@@ -641,7 +641,7 @@ hermes a365 instance create inbox-helper \
 #                         upload at M365 Admin Centre, then activate per user
 #                         to create/bind the agentic Entra user.
 #    --copilot-chat alone: Custom Engine Agent manifest (M365 Copilot Chat
-#                         agents picker); upload at Teams Admin Center.
+#                         agents picker); upload at Microsoft Admin Centre → Agents → Upload custom agent.
 #    --aiteammate --copilot-chat: both zips side-by-side (Copilot Chat zip
 #                         lands at <original>.copilot-chat.zip).
 hermes a365 publish --agent-name "Inbox Helper" --aiteammate --apply
