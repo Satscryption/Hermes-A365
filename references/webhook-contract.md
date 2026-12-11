@@ -34,7 +34,7 @@ inbound BF activity as a single POST and waits up to 10 s
   "agent": {
     "slug": "inbox-helper",
     "tenant_id": "2699fca3-dac6-40a2-bcea-62ce05e2ee9b",
-    "bot_app_id": "8b563a20-2fac-4210-8210-df139c61e8b7"
+    "blueprint_client_id": "8b563a20-2fac-4210-8210-df139c61e8b7"
   },
   "activity": { ... }
 }
@@ -43,7 +43,9 @@ inbound BF activity as a single POST and waits up to 10 s
 - `version` — schema version. Bumped on breaking changes; current is
   `"1"`.
 - `agent` — minimal identity context for routing/multi-agent
-  responders.
+  responders. `agent.blueprint_client_id` is the blueprint app id
+  (`A365_APP_ID`); the Path B Bot Framework app id is not included in
+  this envelope.
 - `activity` — the inbound Bot Framework Activity, **passed through
   unchanged**. See the [BF Activity protocol](
   https://learn.microsoft.com/en-us/microsoft-365/agents-sdk/activity-protocol)
