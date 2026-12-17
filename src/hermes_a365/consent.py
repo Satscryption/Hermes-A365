@@ -39,14 +39,26 @@ import sys
 import time
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote, urlencode
 
-from ._common import jinja_env, parse_env
+from ._common import TenantResolutionError, jinja_env, parse_env, tenant_ids_match
 from .status import QuerySource, _classify_scopes_output, get_query_source
 
 DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 DEFAULT_TIMEOUT_SECONDS = 300.0
 _HERMES_HOME_ENV = "HERMES_HOME"
 _HERMES_HOME_DEFAULT = "~/.hermes"
+
+BLUEPRINT_GRAPH_DELEGATED_SCOPES: tuple[str, ...] = (
+    "Mail.ReadWrite",
+    "Mail.Send",
+    "Chat.ReadWrite",
+    "User.Read.All",
+    "Sites.Read.All",
+    "Files.ReadWrite.All",
+    "ChannelMessage.Read.All",
+    "ChannelMessage.Send",
+)
 
 
 # ---------------------------------------------------------------------------
@@ -55,12 +67,28 @@ _HERMES_HOME_DEFAULT = "~/.hermes"
 
 
 def render_consent_url(tenant: str, app_id: str) -> str:
-    """Render the admin-consent URL from ``templates/consent-url.txt.j2``."""
-    if not tenant or not app_id:
+    """Render the v2 admin-consent URL from ``templates/consent-url.txt.j2``."""
+    tenant_value = tenant.strip()
+    app_id_value = app_id.strip()
+    if not tenant_value or not app_id_value:
         raise ValueError("tenant and app_id must both be non-empty")
+    scope_param = " ".join(
+        f"https://graph.microsoft.com/{name}" for name in BLUEPRINT_GRAPH_DELEGATED_SCOPES
+    )
+    query = urlencode(
+        {
+            "client_id": app_id_value,
+            "scope": scope_param,
+            "redirect_uri": "https://entra.microsoft.com/TokenAuthorize",
+        },
+        quote_via=quote,
+    )
     env = jinja_env()
     template = env.get_template("consent-url.txt.j2")
-    return template.render(tenant=tenant, app_id=app_id).strip()
+    return template.render(
+        tenant=quote(tenant_value, safe=""),
+        query=query,
+    ).strip()
 
 
 # ---------------------------------------------------------------------------
@@ -153,7 +181,11 @@ def poll_for_consent(
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
     if parser is None:
         parser = argparse.ArgumentParser(
-            description="hermes a365 consent — render admin-consent URL and poll for grant.",
+            description=(
+                "hermes a365 consent — render blueprint admin-consent URL and poll for grant. "
+                "Tenant and blueprint app id come from the selected Hermes profile "
+                "(~/.hermes/.env)."
+            ),
         )
     parser.add_argument(
         "agent_name",
@@ -162,7 +194,10 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     )
     parser.add_argument(
         "--tenant-id",
-        help="override tenant id for query-entra calls (default: from ~/.hermes/.env)",
+        help=(
+            "tenant id for polling; must match the profile A365_TENANT_ID when set "
+            "(default: profile tenant)"
+        ),
     )
     parser.add_argument(
         "--no-open",
@@ -189,12 +224,40 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     return parser
 
 
+def _resolve_profile_tenant(
+    profile_tenant: str, explicit_tenant: str | None
+) -> tuple[str | None, int | None]:
+    """Validate optional ``--tenant-id`` against the profile tenant before side effects."""
+    if explicit_tenant is None:
+        return profile_tenant, None
+    explicit = explicit_tenant.strip()
+    if not explicit:
+        print("ERROR: --tenant-id must not be empty", file=sys.stderr)
+        return None, 2
+    try:
+        if not tenant_ids_match(explicit, profile_tenant, source="profile A365_TENANT_ID"):
+            print(
+                f"ERROR: --tenant-id {explicit!r} does not match profile "
+                f"A365_TENANT_ID {profile_tenant!r}",
+                file=sys.stderr,
+            )
+            return None, 2
+    except TenantResolutionError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return None, 2
+    return profile_tenant, None
+
+
 def run(args: argparse.Namespace) -> int:
     try:
         tenant, app_id = load_tenant_and_app()
     except (FileNotFoundError, KeyError) as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 2
+
+    tenant, tenant_err = _resolve_profile_tenant(tenant, args.tenant_id)
+    if tenant_err is not None:
+        return tenant_err
 
     try:
         url = render_consent_url(tenant, app_id)
@@ -238,7 +301,7 @@ def run(args: argparse.Namespace) -> int:
         granted = poll_for_consent(
             qs,
             agent_name=args.agent_name,
-            tenant_id=args.tenant_id,
+            tenant_id=tenant,
             interval=args.interval,
             timeout=args.timeout,
         )

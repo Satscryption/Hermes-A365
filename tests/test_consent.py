@@ -12,6 +12,8 @@ classified by the same heuristic ``status.py`` uses.
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlparse
 
 import pytest
 
@@ -75,16 +77,48 @@ class _StubQuerySource:
 
 class TestRenderConsentUrl:
     def test_basic(self) -> None:
-        url = render_consent_url("contoso.onmicrosoft.com", "9e2d1f73-3c5b-49a1-bf2d-77a812f5c4e0")
-        assert url.startswith("https://login.microsoftonline.com/")
-        assert "contoso.onmicrosoft.com" in url
-        assert "client_id=9e2d1f73-3c5b-49a1-bf2d-77a812f5c4e0" in url
+        tenant = "contoso.onmicrosoft.com"
+        app_id = "9e2d1f73-3c5b-49a1-bf2d-77a812f5c4e0"
+        url = render_consent_url(tenant, app_id)
+        parsed = urlparse(url)
+        assert parsed.scheme == "https"
+        assert parsed.hostname == "login.microsoftonline.com"
+        assert parsed.path == f"/{tenant}/v2.0/adminconsent"
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        assert params["client_id"] == [app_id]
+        assert params["redirect_uri"] == ["https://entra.microsoft.com/TokenAuthorize"]
+        assert "scope" in params
 
-    def test_uses_v1_adminconsent_endpoint(self) -> None:
-        # v0.1 uses the v1 endpoint per template comments.
-        url = render_consent_url("t", "a")
-        assert "/adminconsent" in url
-        assert "/v2.0/" not in url
+    def test_render_consent_url_requests_exact_blueprint_graph_scopes(self) -> None:
+        tenant = "fabrikam.onmicrosoft.com"
+        app_id = "11111111-1111-1111-1111-111111111111"
+        url = render_consent_url(tenant, app_id)
+        parsed = urlparse(url)
+        assert parsed.scheme == "https"
+        assert parsed.hostname == "login.microsoftonline.com"
+        assert parsed.path == f"/{tenant}/v2.0/adminconsent"
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        assert set(params.keys()) == {"client_id", "scope", "redirect_uri"}
+        assert params["client_id"] == [app_id]
+        assert params["redirect_uri"] == ["https://entra.microsoft.com/TokenAuthorize"]
+
+        expected_scope_names = (
+            "Mail.ReadWrite",
+            "Mail.Send",
+            "Chat.ReadWrite",
+            "User.Read.All",
+            "Sites.Read.All",
+            "Files.ReadWrite.All",
+            "ChannelMessage.Read.All",
+            "ChannelMessage.Send",
+        )
+        scope_tokens = params["scope"][0].split()
+        assert len(scope_tokens) == 8
+        for name in expected_scope_names:
+            assert f"https://graph.microsoft.com/{name}" in scope_tokens
+        joined = params["scope"][0]
+        assert "/.default" not in joined
+        assert "offline_access" not in joined
 
     def test_no_trailing_newline(self) -> None:
         url = render_consent_url("t", "a")
@@ -238,12 +272,67 @@ class TestCli:
     ) -> None:
         self._bootstrap_env(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock()
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        qs = _StubQuerySource([], available=False)
+        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
         rc = main(["--print-url-only"])
         assert rc == 0
         out = capsys.readouterr().out.strip()
-        assert out.startswith("https://login.microsoftonline.com/")
-        assert "contoso" in out
-        assert "client_id=APPID" in out
+        assert out.count("\n") == 0
+        parsed = urlparse(out)
+        assert parsed.path.endswith("/v2.0/adminconsent")
+        assert "contoso" in parsed.path
+        params = parse_qs(parsed.query, keep_blank_values=True)
+        assert params["client_id"] == ["APPID"]
+        browser.open.assert_not_called()
+        assert qs.calls == 0
+
+    def test_explicit_tenant_id_mismatch_exits_2_before_url(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        profile_tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        (tmp_path / ".env").write_text(
+            f"A365_TENANT_ID={profile_tenant}\nA365_APP_ID=APPID\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock()
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        qs = _StubQuerySource([], available=False)
+        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        rc = main(
+            [
+                "--print-url-only",
+                "--tenant-id",
+                "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+            ]
+        )
+        assert rc == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "does not match" in captured.err
+        browser.open.assert_not_called()
+        assert qs.calls == 0
+
+    def test_explicit_tenant_id_uuid_variant_succeeds_print_url_only(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        profile_tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        (tmp_path / ".env").write_text(
+            f"A365_TENANT_ID={profile_tenant}\nA365_APP_ID=APPID\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        variant = "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"
+        rc = main(["--print-url-only", "--tenant-id", variant])
+        assert rc == 0
+        out = capsys.readouterr().out.strip()
+        assert urlparse(out).path.endswith("/v2.0/adminconsent")
 
     def test_no_env_exits_2(
         self,
