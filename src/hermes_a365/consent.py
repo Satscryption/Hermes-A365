@@ -6,9 +6,15 @@ Three steps:
    ``A365_TENANT_ID`` and ``A365_APP_ID`` (the blueprint Entra app id)
    from ``~/.hermes/.env``.
 2. Open the URL in the default browser unless ``--no-open``.
-3. Poll ``a365 query-entra blueprint-scopes --agent-name <name>`` every
-   ``interval`` seconds until the scopes are reported as consented or
-   the timeout (default 5 min) elapses.
+3. Poll until Microsoft Graph ``oauth2PermissionGrants`` on the blueprint service
+   principal report the delegated scopes as granted (see
+   ``entra_state.has_blueprint_graph_consent``), or the timeout elapses.
+
+Full mode validates GUID pins, checks the ambient ``az`` tenant, and resolves
+blueprint + Microsoft Graph service principals via allowlisted Graph reads before
+launching a browser (failures are value-free; see
+``references/live-tenant-test.md``, section 4). Polling still delegates to
+``QuerySource.query_blueprint_scopes`` until Round 5b replaces the loop.
 
 Polling is delegated to the ``QuerySource`` from ``status.py`` — slice
 18k aligned this with the v0.2 protocol after the live walkthrough
@@ -34,20 +40,47 @@ CLI use::
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 import time
 import webbrowser
 from pathlib import Path
+from typing import Any
 from urllib.parse import quote, urlencode
+from uuid import UUID
 
-from ._common import TenantResolutionError, jinja_env, parse_env, tenant_ids_match
+from ._common import TenantResolutionError, active_az_tenant, jinja_env, parse_env, tenant_ids_match
+from .bot_service import BotServiceError, CommandResult, CommandRunner, SubprocessRunner
+from .entra_state import (
+    EntraStateError,
+    _parse_strict_graph_json_object,
+    assert_consent_read_url,
+    resolve_blueprint_consent_principals,
+    service_principals_by_app_id_url,
+)
 from .status import QuerySource, _classify_scopes_output, get_query_source
 
 DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 DEFAULT_TIMEOUT_SECONDS = 300.0
 _HERMES_HOME_ENV = "HERMES_HOME"
 _HERMES_HOME_DEFAULT = "~/.hermes"
+_PREFLIGHT_CALL_TIMEOUT_SECONDS = 15.0
+_MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
+_RUNBOOK_CONSENT_READBACK = "references/live-tenant-test.md (section 4)"
+
+_REASON_INVALID_INPUT = (
+    "tenant id and blueprint app id must be canonical GUIDs; "
+    "timeout and interval must be finite and greater than zero."
+)
+_REASON_AZ_UNAVAILABLE = (
+    "Azure CLI is not available, not signed in, or the active session could not be verified."
+)
+_REASON_TENANT_MISMATCH = "the active Azure CLI tenant does not match the pinned tenant id."
+_REASON_GRAPH_TIMEOUT = "a Microsoft Graph read timed out."
+_REASON_SP_RESOLUTION = (
+    "the blueprint or Microsoft Graph service principal could not be resolved."
+)
 
 BLUEPRINT_GRAPH_DELEGATED_SCOPES: tuple[str, ...] = (
     "Mail.ReadWrite",
@@ -59,11 +92,6 @@ BLUEPRINT_GRAPH_DELEGATED_SCOPES: tuple[str, ...] = (
     "ChannelMessage.Read.All",
     "ChannelMessage.Send",
 )
-
-
-# ---------------------------------------------------------------------------
-# URL rendering
-# ---------------------------------------------------------------------------
 
 
 def render_consent_url(tenant: str, app_id: str) -> str:
@@ -119,6 +147,84 @@ def load_tenant_and_app(hermes_home: Path | None = None) -> tuple[str, str]:
         missing = [k for k, v in (("A365_TENANT_ID", tenant), ("A365_APP_ID", app_id)) if not v]
         raise KeyError(f"missing keys in {env_file}: {missing}")
     return tenant, app_id
+
+
+def _consent_preflight_allowed_urls(blueprint_app_id: str) -> frozenset[str]:
+    canon = str(UUID(blueprint_app_id))
+    return frozenset(
+        {
+            service_principals_by_app_id_url(canon),
+            service_principals_by_app_id_url(_MS_GRAPH_APP_ID),
+        }
+    )
+
+
+def _consent_az_graph_get(
+    url: str,
+    *,
+    allowed: frozenset[str],
+    runner: CommandRunner,
+    transport_reason: list[str],
+) -> dict[str, Any] | None:
+    assert_consent_read_url(url, allowed=allowed)
+    argv = ["az", "rest", "--method", "GET", "--url", url, "--output", "json", "--only-show-errors"]
+    try:
+        result = runner.run(argv, timeout=_PREFLIGHT_CALL_TIMEOUT_SECONDS)
+    except BotServiceError as exc:
+        if "timed out" in str(exc).lower():
+            transport_reason.append(_REASON_GRAPH_TIMEOUT)
+        return None
+    if result.returncode != 0:
+        return None
+    return _parse_strict_graph_json_object(result.stdout or "")
+
+
+def _consent_preflight(
+    pinned_tenant_id: str,
+    blueprint_app_id: str,
+    *,
+    runner: CommandRunner | None = None,
+) -> str | None:
+    az_runner = runner or SubprocessRunner()
+
+    def run_fn(argv: list[str]) -> object:
+        try:
+            result = az_runner.run(argv, timeout=_PREFLIGHT_CALL_TIMEOUT_SECONDS)
+        except BotServiceError:
+            return CommandResult(argv=argv, returncode=1)
+        if result.returncode != 0:
+            return CommandResult(argv=argv, returncode=result.returncode, stdout="")
+        return result
+
+    active = active_az_tenant(run_fn)
+    if active is None:
+        return _REASON_AZ_UNAVAILABLE
+    try:
+        if not tenant_ids_match(active, pinned_tenant_id, source="profile A365_TENANT_ID"):
+            return _REASON_TENANT_MISMATCH
+    except TenantResolutionError:
+        return _REASON_TENANT_MISMATCH
+
+    allowed = _consent_preflight_allowed_urls(blueprint_app_id)
+    transport_reason: list[str] = []
+
+    def graph_get(url: str) -> dict[str, Any] | None:
+        return _consent_az_graph_get(
+            url, allowed=allowed, runner=az_runner, transport_reason=transport_reason
+        )
+
+    try:
+        resolve_blueprint_consent_principals(graph_get, blueprint_app_id)
+    except EntraStateError:
+        return transport_reason[0] if transport_reason else _REASON_SP_RESOLUTION
+    return None
+
+
+def _fail_consent_verification(reason: str) -> int:
+    print("Consent could not be verified.", file=sys.stderr)
+    print(f"Reason: {reason}", file=sys.stderr)
+    print(f"For belt-and-braces Graph readback, see {_RUNBOOK_CONSENT_READBACK}.", file=sys.stderr)
+    return 2
 
 
 # ---------------------------------------------------------------------------
@@ -281,6 +387,20 @@ def run(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+
+    if not (
+        math.isfinite(args.timeout)
+        and math.isfinite(args.interval)
+        and args.timeout > 0
+        and args.interval > 0
+    ):
+        return _fail_consent_verification(_REASON_INVALID_INPUT)
+    try:
+        canon_tenant, canon_app = str(UUID(tenant.strip())), str(UUID(app_id.strip()))
+    except ValueError:
+        return _fail_consent_verification(_REASON_INVALID_INPUT)
+    if (preflight_reason := _consent_preflight(canon_tenant, canon_app)) is not None:
+        return _fail_consent_verification(preflight_reason)
 
     sys.stdout.write(f"Admin consent URL:\n  {url}\n\n")
 
