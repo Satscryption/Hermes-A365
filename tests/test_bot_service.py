@@ -13,6 +13,7 @@ import pytest
 
 from hermes_a365.bot_service import (
     _PATH_A_MISSING_MESSAGING_ENDPOINT_HINT,
+    _teams_channel_url,
     SIDECAR_SCHEMA_VERSION,
     BotServiceConfig,
     BotServiceCreateInputs,
@@ -54,6 +55,19 @@ ARM_RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/hermes-a365-bots/providers/"
     "Microsoft.BotService/botServices/hermes-inbox-helper-bot"
 )
+TEAMS_CHANNEL_URL = _teams_channel_url(SUBSCRIPTION_ID, "hermes-a365-bots", "hermes-inbox-helper-bot")
+TEAMS_COMMERCIAL_PUT_BODY = {
+    "location": "global",
+    "properties": {
+        "channelName": "MsTeamsChannel",
+        "properties": {
+            "isEnabled": True,
+            "acceptedTerms": True,
+            "enableCalling": False,
+            "deploymentEnvironment": "CommercialDeployment",
+        },
+    },
+}
 
 
 def BotServiceCleanupInputs(
@@ -130,6 +144,10 @@ class FakeRunner:
         group_resources: list[dict[str, Any]] | None = None,
         resource_list_fails: bool = False,
         account_tenant_id: str = TENANT_ID,
+        forbid_msteams_create: bool = False,
+        put_teams_fails: bool = False,
+        patch_teams_fails: bool = False,
+        teams_missing_after_mutate: bool = False,
     ) -> None:
         self.bot = bot
         self.teams = teams
@@ -141,6 +159,10 @@ class FakeRunner:
         self.group_resources = list(group_resources or [])
         self.resource_list_fails = resource_list_fails
         self.account_tenant_id = account_tenant_id
+        self.forbid_msteams_create = forbid_msteams_create
+        self.put_teams_fails = put_teams_fails
+        self.patch_teams_fails = patch_teams_fails
+        self.teams_missing_after_mutate = teams_missing_after_mutate
         self.calls: list[list[str]] = []
 
     def run(self, argv: list[str], *, timeout: float = 120.0) -> CommandResult:
@@ -199,6 +221,8 @@ class FakeRunner:
                 return CommandResult(argv, 3, stderr="Channel not found")
             return self._ok(self.teams, argv)
         if argv[:4] == ["az", "bot", "msteams", "create"]:
+            if self.forbid_msteams_create:
+                return CommandResult(argv, 1, stderr="InvalidChannelData: deployment environment")
             self.teams = self._teams(accepted=False)
             return self._ok(self.teams, argv)
         if argv[:4] == ["az", "bot", "msteams", "delete"]:
@@ -207,9 +231,29 @@ class FakeRunner:
             self.teams = None
             return self._ok({}, argv)
         if argv[:3] == ["az", "rest", "--method"]:
-            self.teams = self._teams(accepted=True)
-            return self._ok(self.teams, argv)
+            method = argv[3]
+            if method == "PUT":
+                if self.put_teams_fails:
+                    return CommandResult(argv, 1, stderr="Teams channel PUT failed")
+                body = json.loads(self._arg(argv, "--body"))
+                self._set_teams_from_arm_body(body)
+                if self.teams_missing_after_mutate:
+                    self.teams = None
+                return CommandResult(argv, 0, stdout="")
+            if method == "PATCH":
+                if self.patch_teams_fails:
+                    return CommandResult(argv, 1, stderr="acceptedTerms PATCH failed")
+                body = json.loads(self._arg(argv, "--body"))
+                self._set_teams_from_arm_body(body)
+                if self.teams_missing_after_mutate:
+                    self.teams = None
+                return self._ok(self.teams or {}, argv)
+            raise AssertionError(f"unexpected az rest method: {method}")
         raise AssertionError(f"unexpected command: {argv}")
+
+    def _set_teams_from_arm_body(self, body: dict[str, Any]) -> None:
+        inner = body["properties"]["properties"]
+        self.teams = {"properties": {"properties": dict(inner)}}
 
     def _ok(self, data: dict[str, Any], argv: list[str]) -> CommandResult:
         return CommandResult(argv, 0, stdout=json.dumps(data))
@@ -298,7 +342,7 @@ def test_create_apply_writes_0600_sidecar_and_enables_teams(tmp_path: Path) -> N
 
     assert result.created_bot is True
     assert result.created_teams_channel is True
-    assert result.patched_teams_terms is True
+    assert result.patched_teams_terms is False
     mode = stat.S_IMODE(result.sidecar_path.stat().st_mode)
     assert mode == 0o600
     data = json.loads(result.sidecar_path.read_text())
@@ -309,8 +353,11 @@ def test_create_apply_writes_0600_sidecar_and_enables_teams(tmp_path: Path) -> N
     assert data["channelsEnabled"] == ["directline", "msteams", "webchat"]
     assert data["resourceGroupManaged"] is True
     assert any(call[:3] == ["az", "provider", "register"] for call in runner.calls)
-    assert any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
-    assert any(call[:3] == ["az", "rest", "--method"] for call in runner.calls)
+    assert not any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert FakeRunner._arg(put_calls[0], "--url") == TEAMS_CHANNEL_URL
+    assert json.loads(FakeRunner._arg(put_calls[0], "--body")) == TEAMS_COMMERCIAL_PUT_BODY
 
 
 def test_rerun_create_apply_is_noop_when_bot_and_teams_match(tmp_path: Path) -> None:
@@ -328,7 +375,271 @@ def test_rerun_create_apply_is_noop_when_bot_and_teams_match(tmp_path: Path) -> 
     assert result.created_teams_channel is False
     assert result.patched_teams_terms is False
     assert not any(call[:3] == ["az", "bot", "create"] for call in runner.calls)
-    assert not any(call[:3] == ["az", "rest", "--method"] for call in runner.calls)
+    rest_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"]]
+    assert not rest_calls
+
+
+def _create_apply_argv(sidecar: Path) -> list[str]:
+    return [
+        "create",
+        "--apply",
+        "--agent-name",
+        "Hermes Inbox Helper",
+        "--resource-group",
+        "hermes-a365-bots",
+        "--endpoint",
+        "https://example.test",
+        "--region",
+        "westeurope",
+        "--sidecar",
+        str(sidecar),
+    ]
+
+
+def test_missing_teams_channel_uses_commercial_arm_put_when_az_create_rejects_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_a365 import bot_service as bot_service_module
+
+    sidecar = tmp_path / "a365.bot-service.config.json"
+    runner = FakeRunner(
+        bot=None,
+        teams=None,
+        group_exists=False,
+        forbid_msteams_create=True,
+    )
+    monkeypatch.setattr(bot_service_module, "SubprocessRunner", lambda: runner)
+    monkeypatch.setattr(
+        bot_service_module,
+        "_load_operator_env",
+        lambda: {"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+    )
+
+    assert run_bot_service(build_parser().parse_args(_create_apply_argv(sidecar))) == 0
+
+    assert not any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert FakeRunner._arg(put_calls[0], "--url") == TEAMS_CHANNEL_URL
+    assert json.loads(FakeRunner._arg(put_calls[0], "--body")) == TEAMS_COMMERCIAL_PUT_BODY
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert "msteams" in json.loads(sidecar.read_text())["channelsEnabled"]
+
+
+@pytest.mark.parametrize(
+    ("runner_kwargs", "match"),
+    [
+        (
+            {"bot": None, "teams": None, "group_exists": False, "put_teams_fails": True},
+            "PUT",
+        ),
+        (
+            {
+                "bot": FakeRunner._bot(),
+                "teams": {
+                    "properties": {
+                        "properties": {
+                            "acceptedTerms": False,
+                            "isEnabled": True,
+                            "deploymentEnvironment": "CommercialDeployment",
+                        }
+                    }
+                },
+                "patch_teams_fails": True,
+            },
+            "PATCH",
+        ),
+    ],
+)
+def test_create_apply_fails_closed_on_teams_arm_errors(
+    tmp_path: Path,
+    runner_kwargs: dict[str, Any],
+    match: str,
+) -> None:
+    sidecar = tmp_path / "a365.bot-service.config.json"
+    runner = FakeRunner(**runner_kwargs)
+    plan = build_create_plan(_inputs(tmp_path, sidecar_path=sidecar), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    with pytest.raises(BotServiceError, match=match):
+        apply_create_plan(
+            plan,
+            runner=runner,
+            operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+            now=_now,
+        )
+
+    assert not sidecar.exists()
+
+
+def test_create_apply_fails_when_teams_missing_after_arm_put(tmp_path: Path) -> None:
+    runner = FakeRunner(
+        bot=None,
+        teams=None,
+        group_exists=False,
+        teams_missing_after_mutate=True,
+    )
+    plan = build_create_plan(_inputs(tmp_path), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    with pytest.raises(BotServiceError, match="missing after ARM PUT"):
+        apply_create_plan(
+            plan,
+            runner=runner,
+            operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+            now=_now,
+        )
+
+
+@pytest.mark.parametrize(
+    "teams",
+    [
+        {
+            "properties": {
+                "properties": {
+                    "acceptedTerms": True,
+                    "isEnabled": True,
+                }
+            }
+        },
+        {
+            "properties": {
+                "properties": {
+                    "acceptedTerms": True,
+                    "isEnabled": True,
+                    "deploymentEnvironment": "InvalidEnvironment",
+                }
+            }
+        },
+    ],
+)
+def test_create_apply_rerun_fails_without_commercial_deployment(
+    tmp_path: Path, teams: dict[str, Any]
+) -> None:
+    runner = FakeRunner(bot=FakeRunner._bot(), teams=teams)
+    plan = build_create_plan(_inputs(tmp_path), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    with pytest.raises(BotServiceError, match="not ready for sidecar publication"):
+        apply_create_plan(
+            plan,
+            runner=runner,
+            operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+            now=_now,
+        )
+
+    assert not (tmp_path / "a365.bot-service.config.json").exists()
+
+
+def test_create_apply_patches_existing_teams_without_arm_put(tmp_path: Path) -> None:
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams={
+            "properties": {
+                "properties": {
+                    "acceptedTerms": False,
+                    "isEnabled": False,
+                }
+            }
+        },
+    )
+    plan = build_create_plan(_inputs(tmp_path), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    result = apply_create_plan(
+        plan,
+        runner=runner,
+        operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+        now=_now,
+    )
+
+    assert result.created_teams_channel is False
+    assert result.patched_teams_terms is True
+    assert not any(
+        c[:3] == ["az", "rest", "--method"] and c[3] == "PUT" for c in runner.calls
+    )
+
+
+class _StaleTeamsReadbackRunner(FakeRunner):
+    """ARM PATCH succeeds but the subsequent show still returns stale flags."""
+
+    def _set_teams_from_arm_body(self, body: dict[str, Any]) -> None:
+        return
+
+
+def test_create_apply_rejects_truthy_non_boolean_teams_flags(tmp_path: Path) -> None:
+    runner = _StaleTeamsReadbackRunner(
+        bot=FakeRunner._bot(),
+        teams={
+            "properties": {
+                "properties": {
+                    "acceptedTerms": "true",
+                    "isEnabled": 1,
+                    "deploymentEnvironment": "CommercialDeployment",
+                }
+            }
+        },
+    )
+    plan = build_create_plan(_inputs(tmp_path), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    with pytest.raises(BotServiceError, match="not ready for sidecar publication"):
+        apply_create_plan(
+            plan,
+            runner=runner,
+            operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+            now=_now,
+        )
+
+
+def test_create_apply_accepts_flat_teams_readback_shape(tmp_path: Path) -> None:
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams={
+            "properties": {
+                "acceptedTerms": True,
+                "isEnabled": True,
+                "deploymentEnvironment": "CommercialDeployment",
+            }
+        },
+    )
+    plan = build_create_plan(_inputs(tmp_path), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+
+    result = apply_create_plan(
+        plan,
+        runner=runner,
+        operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+        now=_now,
+    )
+
+    assert result.patched_teams_terms is False
+    assert result.sidecar_path.exists()
+
+
+def test_create_apply_failure_leaves_sidecar_absent(tmp_path: Path) -> None:
+    sidecar = tmp_path / "a365.bot-service.config.json"
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams={
+            "properties": {
+                "properties": {
+                    "acceptedTerms": True,
+                    "isEnabled": True,
+                    "deploymentEnvironment": "Wrong",
+                }
+            }
+        },
+    )
+    plan = build_create_plan(
+        _inputs(tmp_path, sidecar_path=sidecar),
+        operator_env={"A365_BF_APP_ID": BF_APP_ID},
+    )
+
+    with pytest.raises(BotServiceError):
+        apply_create_plan(
+            plan,
+            runner=runner,
+            operator_env={"A365_BF_APP_ID": BF_APP_ID, "A365_TENANT_ID": TENANT_ID},
+            now=_now,
+        )
+
+    assert not sidecar.exists()
 
 
 def test_create_detects_msa_app_id_mismatch_without_autofix(tmp_path: Path) -> None:

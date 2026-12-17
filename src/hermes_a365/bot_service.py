@@ -391,7 +391,7 @@ class BotServiceCreatePlan:
                 f"    - az provider register --namespace {_BOT_SERVICE_NAMESPACE} --wait",
                 "    - az group create --name <resource-group> --location <region>",
                 "    - az bot create (or no-op if existing bot matches app id)",
-                "    - az bot msteams create + acceptedTerms ARM PATCH",
+                "    - ARM PUT Microsoft Teams channel (if missing) + acceptedTerms PATCH if needed",
             ]
         )
 
@@ -1176,6 +1176,29 @@ def _teams_terms_accepted(channel: dict[str, Any] | None) -> bool:
     return bool(props.get("acceptedTerms") and props.get("isEnabled", True))
 
 
+def _teams_channel_inner_props(channel: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not channel:
+        return None
+    props = channel.get("properties")
+    if not isinstance(props, dict):
+        return None
+    nested = props.get("properties")
+    return nested if isinstance(nested, dict) else props
+
+
+def _teams_apply_checks(channel: dict[str, Any] | None) -> tuple[bool, bool]:
+    inner = _teams_channel_inner_props(channel)
+    if inner is None:
+        return False, True
+    needs_patch = inner.get("acceptedTerms") is not True or inner.get("isEnabled") is not True
+    ready = (
+        inner.get("acceptedTerms") is True
+        and inner.get("isEnabled") is True
+        and inner.get("deploymentEnvironment") == "CommercialDeployment"
+    )
+    return ready, needs_patch
+
+
 def _account_show(runner: CommandRunner, *, subscription_id: str | None = None) -> dict[str, Any]:
     return _json_from_result(
         runner.run(["az", "account", "show", "-o", "json", *_sub_args(subscription_id)]),
@@ -1291,6 +1314,46 @@ def _app_id_drift_recovery_commands(
     return "\n".join(shlex.join(argv) for argv in commands)
 
 
+def _put_teams_channel(
+    runner: CommandRunner,
+    *,
+    subscription_id: str,
+    resource_group: str,
+    bot_name: str,
+) -> None:
+    body = {
+        "location": "global",
+        "properties": {
+            "channelName": "MsTeamsChannel",
+            "properties": {
+                "isEnabled": True,
+                "acceptedTerms": True,
+                "enableCalling": False,
+                "deploymentEnvironment": "CommercialDeployment",
+            },
+        },
+    }
+    _require_success(
+        runner.run(
+            [
+                "az",
+                "rest",
+                "--method",
+                "PUT",
+                "--url",
+                _teams_channel_url(subscription_id, resource_group, bot_name),
+                "--headers",
+                "Content-Type=application/json",
+                "--body",
+                json.dumps(body, separators=(",", ":")),
+                "--output",
+                "none",
+            ]
+        ),
+        "az rest Teams channel PUT",
+    )
+
+
 def _patch_teams_terms(
     runner: CommandRunner,
     *,
@@ -1326,6 +1389,48 @@ def _patch_teams_terms(
         ),
         "az rest acceptedTerms PATCH",
     )
+
+
+def _ensure_teams_channel(
+    runner: CommandRunner,
+    *,
+    subscription_id: str,
+    resource_group: str,
+    bot_name: str,
+    messages: list[str],
+) -> tuple[bool, bool]:
+    created_teams_channel = False
+    patched_teams_terms = False
+    teams = _msteams_show(runner, resource_group, bot_name, subscription_id=subscription_id)
+    if teams is None:
+        _put_teams_channel(
+            runner,
+            subscription_id=subscription_id,
+            resource_group=resource_group,
+            bot_name=bot_name,
+        )
+        created_teams_channel = True
+        messages.append("[apply] created Microsoft Teams channel")
+        teams = _msteams_show(runner, resource_group, bot_name, subscription_id=subscription_id)
+        if teams is None:
+            raise BotServiceError("Microsoft Teams channel missing after ARM PUT")
+    ready, needs_patch = _teams_apply_checks(teams)
+    if needs_patch:
+        _patch_teams_terms(
+            runner,
+            subscription_id=subscription_id,
+            resource_group=resource_group,
+            bot_name=bot_name,
+        )
+        patched_teams_terms = True
+        messages.append("[apply] accepted Microsoft Teams channel terms")
+        teams = _msteams_show(runner, resource_group, bot_name, subscription_id=subscription_id)
+        if teams is None:
+            raise BotServiceError("Microsoft Teams channel missing after acceptedTerms PATCH")
+        ready, _ = _teams_apply_checks(teams)
+    if not ready:
+        raise BotServiceError("Microsoft Teams channel is not ready for sidecar publication")
+    return created_teams_channel, patched_teams_terms
 
 
 def _write_bot_service_config(
@@ -1675,41 +1780,13 @@ def _apply_create_plan_locked(
         else:
             messages.append(f"[apply] bot resource {bot_name} already matches")
 
-    created_teams_channel = False
-    teams = _msteams_show(runner, inputs.resource_group, bot_name, subscription_id=subscription_id)
-    if teams is None:
-        _require_success(
-            runner.run(
-                [
-                    "az",
-                    "bot",
-                    "msteams",
-                    "create",
-                    "--resource-group",
-                    inputs.resource_group,
-                    "--name",
-                    bot_name,
-                    *_sub_args(subscription_id),
-                ]
-            ),
-            "az bot msteams create",
-        )
-        created_teams_channel = True
-        messages.append("[apply] created Microsoft Teams channel")
-        teams = _msteams_show(
-            runner, inputs.resource_group, bot_name, subscription_id=subscription_id
-        )
-
-    patched_teams_terms = False
-    if not _teams_terms_accepted(teams):
-        _patch_teams_terms(
-            runner,
-            subscription_id=subscription_id,
-            resource_group=inputs.resource_group,
-            bot_name=bot_name,
-        )
-        patched_teams_terms = True
-        messages.append("[apply] accepted Microsoft Teams channel terms")
+    created_teams_channel, patched_teams_terms = _ensure_teams_channel(
+        runner,
+        subscription_id=subscription_id,
+        resource_group=inputs.resource_group,
+        bot_name=bot_name,
+        messages=messages,
+    )
 
     refreshed = (
         _bot_show(runner, inputs.resource_group, bot_name, subscription_id=subscription_id) or bot
