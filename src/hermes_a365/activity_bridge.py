@@ -3526,11 +3526,12 @@ async def acquire_bf_s2s_token(
     any BF-family resource — `AADSTS82001: Agentic application is
     not permitted to request app-only tokens`. The token mint fails
     with HTTP 400. **Workaround**: register a SEPARATE non-agentic
-    Entra app, grant it admin consent for ``Bot.Connector``, and pass
-    that app's client id + secret here instead. The wrapper's
-    follow-up issue tracks the operator-side identity registration
-    walk; until that lands, Path B outbound is wrapper-code-complete
-    but runtime-blocked on the identity shape.
+    Entra app and pass that app's client id + secret here
+    (``A365_BF_APP_ID`` / ``A365_BF_CLIENT_SECRET``). Outbound mint
+    uses ``client_credentials`` against the tenant v2 token endpoint
+    with scope ``https://api.botframework.com/.default``; no
+    ``Bot.Connector`` application-permission admin consent is required
+    for that mint. See ``references/live-tenant-test.md`` §11.2.5.
 
     Phase 2 walk 2026-05-15 (#33) confirmed the BF S2S mint argv is
     correct end-to-end against Microsoft's token endpoint — it just

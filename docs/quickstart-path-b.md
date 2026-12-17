@@ -125,7 +125,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
    chmod 600 ~/.hermes/.env
    ```
 
-3. **API permissions** — grant **application** permission **`Bot.Connector`** (resource `8d2d3342-cf29-4959-9577-0e0eafbd16bc`) and **admin consent** ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.2.5** step 3).
+3. **Outbound token mint** — the separate non-agentic app's client id and client secret authenticate to the per-tenant v2 token endpoint with `grant_type=client_credentials` and `scope=https://api.botframework.com/.default`. No `Bot.Connector` application permission or admin consent is required for this mint ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.2.5** step 3).
 4. **Propagate to the per-agent env** with `instance create` (local files only; does not create the cloud agentic user):
 
    ```bash
@@ -143,7 +143,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
    If the app was granted only User.ReadBasic.All (application), grant User.Read.All or use the offline `allowlist resolve` instead.
    Successful lookups are cached for 3600 s. A failed lookup resolves no object ID for that entry and becomes eligible for a retry 300 s later when Graph answers 400, 401, 403 or 404, or 60 s later for other failures. Eligible entries are retried only during qualifying inbound traffic, and an eligible entry may wait for a later pass. A 429 or 503 halts the pass: the throttled entry and the due entries it skipped share one backoff, set by a numeric-seconds Retry-After (at least 60 s and at most 3600 s) or 60 s without one, while entries already looked up in that pass keep their own retry times. Due entries are looked up least recently tried first. Path B keeps an expired id for at most 15 s while a refresh runs. The resolved object ID of a renamed or deleted user stops matching at the next refresh, and a reassigned UPN admits its new owner; object IDs do not follow reassignment. Edits to the list need a restart. Runtime lookup is by UPN only, so an email that is not the UPN is not resolved to an object ID; `allowlist resolve` also tries `mail`. An unresolved UPN or email entry stays in the list and can still match the activity's `userPrincipalName` or `email` fields.
 
-**C2.1 exit criteria:** blueprint + consent green; BF app registered with `Bot.Connector` consent; `A365_BLUEPRINT_CLIENT_SECRET` and both parent identifiers in profile env; `A365_BF_*` in operator and per-agent env; instance `.env` present; doctor shows no errors (warnings reviewed).
+**C2.1 exit criteria:** blueprint + consent green; separate non-agentic BF app registered with `A365_BF_*` ready for `https://api.botframework.com/.default` client-credentials mint; live check is the first authenticated Path B turn producing a rendered outbound reply; `A365_BLUEPRINT_CLIENT_SECRET` and both parent identifiers in profile env; `A365_BF_*` in operator and per-agent env; instance `.env` present; doctor shows no errors (warnings reviewed).
 
 ## Configure gateway and establish tunnel (C2.2)
 
