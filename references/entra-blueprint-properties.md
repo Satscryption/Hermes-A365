@@ -14,7 +14,9 @@ and by `references/error-codes.md` drift checks.
 > blueprint app is an agentic-application class and cannot mint Bot
 > Framework S2S tokens (`AADSTS82001`). Path B (Copilot Chat via Azure
 > Bot Service) therefore requires a **separate non-agentic Entra app**
-> with the `Bot.Connector` scope, surfaced as `A365_BF_APP_ID` /
+> whose client id and secret mint outbound tokens via `client_credentials`
+> against the tenant v2 token endpoint with scope
+> `https://api.botframework.com/.default`, surfaced as `A365_BF_APP_ID` /
 > `A365_BF_CLIENT_SECRET`. See `references/live-tenant-test.md` §11.2.5
 > for the registration walk (#36, shipped v0.6.0).
 

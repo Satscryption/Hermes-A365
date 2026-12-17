@@ -545,6 +545,88 @@ def test_path_b_allowlist_documents_cache_contract(relative_path: str) -> None:
     assert "added to the configured list" not in text
 
 
+def _acquire_bf_s2s_token_docstring() -> str:
+    source = (REPO_ROOT / "src/hermes_a365/activity_bridge.py").read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.AsyncFunctionDef) and node.name == "acquire_bf_s2s_token":
+            return ast.get_docstring(node) or ""
+    pytest.fail("acquire_bf_s2s_token docstring not found")
+
+
+def _path_b_operator_doc_passages() -> dict[str, str]:
+    quickstart = (REPO_ROOT / "docs/quickstart-path-b.md").read_text(encoding="utf-8")
+    path_b_section = quickstart.split("## Register Path B Bot Framework identity", 1)[1]
+    step3_match = re.search(r"^3\. \*\*Outbound token mint\*\*[^\n]*", path_b_section, re.MULTILINE)
+    assert step3_match is not None
+    c21_match = re.search(r"\*\*C2\.1 exit criteria:\*\*[^\n]*", path_b_section)
+    assert c21_match is not None
+
+    live = (REPO_ROOT / "references/live-tenant-test.md").read_text(encoding="utf-8")
+    lt_step3 = re.search(
+        r"3\. \*\*Configure outbound client credentials\.\*\*.*?(?=\n4\. )",
+        live,
+        re.DOTALL,
+    )
+    assert lt_step3 is not None
+    lt_verify = re.search(
+        r"5\. \*\*Restart the Hermes gateway\*\*.*?(?=\n⚠️)",
+        live,
+        re.DOTALL,
+    )
+    assert lt_verify is not None
+
+    entra = (REPO_ROOT / "references/entra-blueprint-properties.md").read_text(encoding="utf-8")
+    entra_block = re.search(r"(> \*\*Path B needs.*?\(#36, shipped v0\.6\.0\)\.)", entra, re.DOTALL)
+    assert entra_block is not None
+
+    docstring = _acquire_bf_s2s_token_docstring()
+    caveat_start = docstring.index("⚠️ **AADSTS82001 caveat")
+    caveat_passage = docstring[caveat_start:]
+
+    return {
+        "quickstart_step3": step3_match.group(0),
+        "quickstart_c21": c21_match.group(0),
+        "live_step3": lt_step3.group(0),
+        "live_verify": lt_verify.group(0),
+        "entra_excerpt": entra_block.group(1),
+        "bf_s2s_docstring_caveat": caveat_passage,
+    }
+
+
+_PATH_B_OUTBOUND_SCOPE = "https://api.botframework.com/.default"
+_PATH_B_NEGATIVE_NEEDLES = (
+    "AADSTS65001",
+    "runtime-blocked",
+    "grant it admin consent for ``Bot.Connector``",
+    "Grant `Bot.Connector` admin consent",
+    "grant **application** permission **`Bot.Connector`**",
+    "BF app registered with `Bot.Connector` consent",
+)
+
+
+def test_path_b_operator_guides_document_connector_scope_without_permission_prerequisite() -> None:
+    passages = _path_b_operator_doc_passages()
+    scope_required = {
+        key
+        for key in passages
+        if key not in {"live_verify", "quickstart_c21"}
+    }
+    for name in scope_required:
+        assert _PATH_B_OUTBOUND_SCOPE in passages[name], name
+    for name, text in passages.items():
+        if name == "live_verify":
+            continue
+        assert "non-agentic" in text or "SEPARATE non-agentic" in text, name
+    assert "rendered outbound reply" in passages["quickstart_c21"]
+    assert "rendered outbound reply" in passages["live_verify"]
+    assert "authenticated Path B turn" in passages["live_verify"]
+
+    for name, text in passages.items():
+        for forbidden in _PATH_B_NEGATIVE_NEEDLES:
+            assert forbidden not in text, f"{name} must not prescribe {forbidden!r}"
+
+
 _PLACEHOLDER_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _PLACEHOLDER_BLUEPRINT_APP = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 _PLACEHOLDER_BLUEPRINT_SP = "cccccccc-cccc-cccc-cccc-cccccccccccc"
