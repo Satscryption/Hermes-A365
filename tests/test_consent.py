@@ -29,6 +29,7 @@ from hermes_a365.consent import (
     render_consent_url,
 )
 from hermes_a365.entra_state import (
+    BlueprintConsentPrincipals,
     EntraStateError,
     blueprint_consent_grants_url,
     service_principals_by_app_id_url,
@@ -37,7 +38,58 @@ from hermes_a365.entra_state import (
 _PROFILE_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _PROFILE_APP = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 _SP_ID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+_GRAPH_SP_ID = "33333333-3333-3333-3333-333333333333"
+_MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
+_OTHER_RESOURCE_SP = "66666666-6666-6666-6666-666666666666"
 _SENSITIVE_MARKER = "walk-fake-bearer-TOKEN-leak-marker"
+CAPTURED_GRAPH_ADMIN_SCOPE = (
+    "Mail.ReadWrite Mail.Send Chat.ReadWrite User.Read.All "
+    "Sites.Read.All Files.ReadWrite.All ChannelMessage.Read.All ChannelMessage.Send"
+)
+_PREFLIGHT_PRINCIPALS = BlueprintConsentPrincipals(
+    blueprint_sp_id=_SP_ID,
+    graph_sp_id=_GRAPH_SP_ID,
+)
+
+
+def _tenant_az(tenant_id: str = _PROFILE_TENANT) -> CommandResult:
+    return CommandResult(
+        argv=[],
+        returncode=0,
+        stdout=json.dumps({"tenantId": tenant_id}),
+    )
+
+
+def _sp_az(*, sp_id: str, app_id: str) -> CommandResult:
+    body = json.dumps({"value": [{"id": sp_id, "appId": app_id}]})
+    return CommandResult(argv=[], returncode=0, stdout=body)
+
+
+def _grants_az(value: list[dict[str, object]]) -> CommandResult:
+    return CommandResult(argv=[], returncode=0, stdout=json.dumps({"value": value}))
+
+
+def _graph_all_principals_row(
+    *,
+    scope: str = CAPTURED_GRAPH_ADMIN_SCOPE,
+    resource_id: str = _GRAPH_SP_ID,
+    client_id: str = _SP_ID,
+) -> dict[str, object]:
+    return {
+        "clientId": client_id,
+        "resourceId": resource_id,
+        "consentType": "AllPrincipals",
+        "principalId": None,
+        "scope": scope,
+    }
+
+
+def _preflight_az_responses() -> list[CommandResult]:
+    return [
+        _tenant_az(),
+        _sp_az(sp_id=_SP_ID, app_id=_PROFILE_APP),
+        _sp_az(sp_id=_GRAPH_SP_ID, app_id=_MS_GRAPH_APP_ID),
+    ]
 
 # ---------------------------------------------------------------------------
 # Test double for QuerySource
@@ -276,9 +328,11 @@ class _StubCommandRunner:
     def __init__(self, responses: list[CommandResult | Exception]) -> None:
         self._responses = list(responses)
         self.calls: list[list[str]] = []
+        self.timeouts: list[float] = []
 
     def run(self, argv: list[str], *, timeout: float = 120.0) -> CommandResult:
         self.calls.append(list(argv))
+        self.timeouts.append(timeout)
         if not self._responses:
             raise AssertionError("no more stub responses")
         item = self._responses.pop(0)
@@ -367,7 +421,7 @@ class TestConsentAzGraphTransport:
                 BotServiceError("az rest timed out after 15s"),
             ]
         )
-        reason = _consent_preflight(_PROFILE_TENANT, _PROFILE_APP, runner=runner)
+        _, reason = _consent_preflight(_PROFILE_TENANT, _PROFILE_APP, runner=runner)
         assert reason is not None
         assert "timed out" in reason.lower()
 
@@ -382,7 +436,40 @@ class TestCli:
         )
 
     def _patch_preflight_ok(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        monkeypatch.setattr(consent_mod, "_consent_preflight", lambda *a, **k: None)
+        monkeypatch.setattr(
+            consent_mod,
+            "_consent_preflight",
+            lambda *a, **k: (_PREFLIGHT_PRINCIPALS, None),
+        )
+
+    def _patch_time(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        ticks: list[float] | None = None,
+    ) -> list[float]:
+        sleep_calls: list[float] = []
+        clock = {"now": 0.0}
+
+        def fake_sleep(seconds: float) -> None:
+            sleep_calls.append(seconds)
+            clock["now"] += seconds
+
+        def fake_monotonic() -> float:
+            if ticks is not None:
+                return ticks.pop(0)
+            return clock["now"]
+
+        monkeypatch.setattr(consent_mod.time, "sleep", fake_sleep)
+        monkeypatch.setattr(consent_mod.time, "monotonic", fake_monotonic)
+        return sleep_calls
+
+    def _install_az_runner(
+        self, monkeypatch: pytest.MonkeyPatch, responses: list[CommandResult | Exception]
+    ) -> _StubCommandRunner:
+        runner = _StubCommandRunner(responses)
+        monkeypatch.setattr(consent_mod, "SubprocessRunner", lambda: runner)
+        return runner
 
     def test_print_url_only(
         self,
@@ -394,8 +481,7 @@ class TestCli:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        qs = _StubQuerySource([], available=False)
-        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        runner = self._install_az_runner(monkeypatch, [])
         rc = main(["--print-url-only"])
         assert rc == 0
         out = capsys.readouterr().out.strip()
@@ -406,7 +492,7 @@ class TestCli:
         params = parse_qs(parsed.query, keep_blank_values=True)
         assert params["client_id"] == ["APPID"]
         browser.open.assert_not_called()
-        assert qs.calls == 0
+        assert runner.calls == []
 
     def test_explicit_tenant_id_mismatch_exits_2_before_url(
         self,
@@ -421,8 +507,7 @@ class TestCli:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        qs = _StubQuerySource([], available=False)
-        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        runner = self._install_az_runner(monkeypatch, [])
         rc = main(
             [
                 "--print-url-only",
@@ -435,7 +520,7 @@ class TestCli:
         assert captured.out == ""
         assert "does not match" in captured.err
         browser.open.assert_not_called()
-        assert qs.calls == 0
+        assert runner.calls == []
 
     def test_explicit_tenant_id_whitespace_exits_2_before_url(
         self,
@@ -450,15 +535,14 @@ class TestCli:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        qs = _StubQuerySource([], available=False)
-        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        runner = self._install_az_runner(monkeypatch, [])
         rc = main(["--print-url-only", "--tenant-id", "   "])
         assert rc == 2
         captured = capsys.readouterr()
         assert captured.out == ""
         assert "must not be empty" in captured.err
         browser.open.assert_not_called()
-        assert qs.calls == 0
+        assert runner.calls == []
 
     def test_explicit_tenant_id_non_uuid_exits_2_stderr_no_az_hint(
         self,
@@ -473,8 +557,7 @@ class TestCli:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        qs = _StubQuerySource([], available=False)
-        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        runner = self._install_az_runner(monkeypatch, [])
         rc = main(["--print-url-only", "--tenant-id", "not-a-uuid"])
         assert rc == 2
         captured = capsys.readouterr()
@@ -482,7 +565,7 @@ class TestCli:
         assert "does not match" in captured.err
         assert "az account show" not in captured.err
         browser.open.assert_not_called()
-        assert qs.calls == 0
+        assert runner.calls == []
 
     def test_explicit_tenant_id_domain_mismatch_exits_2_stderr_no_az_hint(
         self,
@@ -496,8 +579,7 @@ class TestCli:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        qs = _StubQuerySource([], available=False)
-        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        runner = self._install_az_runner(monkeypatch, [])
         rc = main(
             [
                 "--print-url-only",
@@ -511,7 +593,7 @@ class TestCli:
         assert "does not match" in captured.err
         assert "az account show" not in captured.err
         browser.open.assert_not_called()
-        assert qs.calls == 0
+        assert runner.calls == []
 
     def test_explicit_tenant_id_uuid_variant_succeeds_print_url_only(
         self,
@@ -542,7 +624,7 @@ class TestCli:
         assert rc == 2
         assert "register" in capsys.readouterr().err
 
-    def test_no_open_no_a365_warns_and_returns_1(
+    def test_no_open_az_unavailable_exits_2(
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
@@ -550,18 +632,14 @@ class TestCli:
     ) -> None:
         self._bootstrap_env_guids(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        self._patch_preflight_ok(monkeypatch)
-        # Force unavailable QuerySource
-        monkeypatch.setattr(
-            consent_mod,
-            "get_query_source",
-            lambda: _StubQuerySource([], available=False),
+        self._install_az_runner(
+            monkeypatch,
+            [CommandResult(argv=[], returncode=1, stdout="", stderr="not logged in")],
         )
         rc = main(["alpha", "--no-open"])
-        assert rc == 1
+        assert rc == 2
         captured = capsys.readouterr()
-        assert "Admin consent URL" in captured.out
-        assert "unavailable" in captured.err
+        assert "Consent could not be verified" in captured.err
 
     def test_full_flow_grants_immediately(
         self,
@@ -571,17 +649,19 @@ class TestCli:
     ) -> None:
         self._bootstrap_env_guids(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        self._patch_preflight_ok(monkeypatch)
-        monkeypatch.setattr(
-            consent_mod,
-            "get_query_source",
-            lambda: _StubQuerySource([_OK_OUTPUT], available=True),
-        )
-        # Disable browser launch to avoid env-dependent flakiness.
+        grant = _graph_all_principals_row()
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([grant]),
+            _tenant_az(),
+        ]
+        runner = self._install_az_runner(monkeypatch, responses)
         rc = main(["alpha", "--no-open"])
         assert rc == 0
         out = capsys.readouterr().out
-        assert "Consent granted" in out
+        assert "Consent granted." in out
+        assert all(call[0] == "az" for call in runner.calls)
 
     def test_full_mode_invalid_app_guid_exits_2_before_az(
         self,
@@ -597,10 +677,10 @@ class TestCli:
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
         preflight_called = False
 
-        def _boom(*_a: object, **_k: object) -> None:
+        def _boom(*_a: object, **_k: object) -> tuple[BlueprintConsentPrincipals | None, None]:
             nonlocal preflight_called
             preflight_called = True
-            return None
+            return None, None
 
         monkeypatch.setattr(consent_mod, "_consent_preflight", _boom)
         rc = main(["alpha", "--no-open"])
@@ -621,7 +701,11 @@ class TestCli:
     ) -> None:
         self._bootstrap_env_guids(tmp_path)
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setattr(consent_mod, "_consent_preflight", lambda *a, **k: None)
+        monkeypatch.setattr(
+            consent_mod,
+            "_consent_preflight",
+            lambda *a, **k: (_PREFLIGHT_PRINCIPALS, None),
+        )
         rc = main(["alpha", "--no-open", "--timeout", str(timeout), "--interval", str(interval)])
         assert rc == 2
         assert "Consent could not be verified" in capsys.readouterr().err
@@ -683,15 +767,10 @@ class TestCli:
         monkeypatch.setattr(consent_mod, "SubprocessRunner", lambda: runner)
         browser = MagicMock()
         monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
-        monkeypatch.setattr(
-            consent_mod,
-            "get_query_source",
-            lambda: _StubQuerySource([_OK_OUTPUT], available=True),
-        )
         rc = main(["alpha", "--no-open"])
         assert rc == 2
         captured = capsys.readouterr()
-        assert "Consent granted" not in captured.out
+        assert "Consent granted." not in captured.out
         assert "Consent could not be verified" in captured.err
         assert "live-tenant-test.md" in captured.err
         assert _SENSITIVE_MARKER not in captured.err
@@ -713,6 +792,288 @@ class TestCli:
         rc = main(["alpha", "--no-open"])
         assert rc == 2
         assert "Consent could not be verified" in capsys.readouterr().err
+
+    def test_cli_does_not_accept_inheritable_scopes_without_graph_grant(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        sleep_calls = self._patch_time(monkeypatch)
+        monkeypatch.setattr(consent_mod, "poll_for_consent", lambda *a, **k: True, raising=False)
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([]),
+            _tenant_az(),
+            _grants_az([]),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open", "--timeout", "5", "--interval", "5"])
+        assert rc == 1
+        captured = capsys.readouterr()
+        assert "Consent granted." not in captured.out
+        assert sleep_calls == [5]
+
+    def test_cli_accepts_exact_graph_grant_with_non_graph_all_principals(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        rows = [
+            _graph_all_principals_row(scope=CAPTURED_GRAPH_ADMIN_SCOPE),
+            _graph_all_principals_row(
+                resource_id=_OTHER_RESOURCE_SP,
+                scope="Resource.Scope",
+            ),
+        ]
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az(rows),
+            _tenant_az(),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        assert rc == 0
+        assert "Consent granted." in capsys.readouterr().out
+
+    def test_graph_pending_subset_exits_1_on_deadline(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        self._patch_time(monkeypatch)
+        partial = CAPTURED_GRAPH_ADMIN_SCOPE.split()[:3]
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([_graph_all_principals_row(scope=" ".join(partial))]),
+            _tenant_az(),
+            _grants_az([_graph_all_principals_row(scope=" ".join(partial))]),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open", "--timeout", "5", "--interval", "5"])
+        assert rc == 1
+        assert "Consent granted." not in capsys.readouterr().out
+
+    def test_graph_principal_only_pending_exits_1(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        self._patch_time(monkeypatch)
+        row = {
+            "clientId": _SP_ID,
+            "resourceId": _GRAPH_SP_ID,
+            "consentType": "Principal",
+            "principalId": "55555555-5555-5555-5555-555555555555",
+            "scope": "Mail.ReadWrite",
+        }
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([row]),
+            _tenant_az(),
+            _grants_az([row]),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open", "--timeout", "5", "--interval", "5"])
+        assert rc == 1
+
+    def test_graph_denied_exits_2(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        denied = json.dumps(
+            {"error": {"code": "Authorization_RequestDenied", "message": _SENSITIVE_MARKER}}
+        )
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            CommandResult(argv=[], returncode=0, stdout=denied),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        err = capsys.readouterr().err
+        assert rc == 2
+        assert "Consent could not be verified" in err
+        assert _SENSITIVE_MARKER not in err
+
+    def test_graph_incomplete_page_exits_2(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        body = json.dumps(
+            {
+                "value": [_graph_all_principals_row()],
+                "@odata.nextLink": blueprint_consent_grants_url(_SP_ID) + "&$skiptoken=x",
+            }
+        )
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            CommandResult(argv=[], returncode=0, stdout=body),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        assert rc == 2
+
+    def test_tenant_change_during_poll_exits_2(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        other = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(other),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        assert rc == 2
+        assert "does not match" in capsys.readouterr().err.lower()
+
+    def test_final_tenant_recheck_mismatch_never_exits_0(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        other = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([_graph_all_principals_row()]),
+            _tenant_az(other),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        assert rc == 2
+        captured = capsys.readouterr()
+        assert "Consent granted." not in captured.out
+
+    def test_graph_read_timeout_exits_2(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        from hermes_a365.bot_service import BotServiceError
+
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            BotServiceError("az rest timed out after 15s"),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open"])
+        err = capsys.readouterr().err
+        assert rc == 2
+        assert "timed out" in err.lower()
+
+    def test_browser_open_false_still_verifies(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock(return_value=False)
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([_graph_all_principals_row()]),
+            _tenant_az(),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha"])
+        captured = capsys.readouterr()
+        assert rc == 0
+        assert "Admin consent URL" in captured.out
+        assert "Consent granted." in captured.out
+        assert "could not launch browser" in captured.err.lower()
+
+    def test_browser_open_exception_still_verifies(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+
+        def _boom(_url: str) -> None:
+            raise RuntimeError("no desktop")
+
+        monkeypatch.setattr(consent_mod.webbrowser, "open", _boom)
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([_graph_all_principals_row()]),
+            _tenant_az(),
+        ]
+        self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha"])
+        captured = capsys.readouterr()
+        assert rc == 0
+        assert "Consent granted." in captured.out
+        assert "could not launch browser" in captured.err.lower()
+
+    def test_poll_subprocess_timeout_bounded_by_deadline(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        self._bootstrap_env_guids(tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        self._patch_time(monkeypatch)
+        responses = [
+            *_preflight_az_responses(),
+            _tenant_az(),
+            _grants_az([]),
+            _tenant_az(),
+            _grants_az([]),
+        ]
+        runner = self._install_az_runner(monkeypatch, responses)
+        rc = main(["alpha", "--no-open", "--timeout", "10", "--interval", "5"])
+        assert rc == 1
+        grant_timeouts = [
+            t
+            for call, t in zip(runner.calls, runner.timeouts, strict=False)
+            if "oauth2PermissionGrants" in " ".join(call)
+        ]
+        assert grant_timeouts
+        assert max(grant_timeouts) <= 10
 
     def test_missing_agent_name_for_polling_exits_2(
         self,

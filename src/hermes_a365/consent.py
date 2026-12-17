@@ -53,13 +53,16 @@ from uuid import UUID
 from ._common import TenantResolutionError, active_az_tenant, jinja_env, parse_env, tenant_ids_match
 from .bot_service import BotServiceError, CommandResult, CommandRunner, SubprocessRunner
 from .entra_state import (
+    BlueprintConsentPrincipals,
     EntraStateError,
     _parse_strict_graph_json_object,
     assert_consent_read_url,
+    blueprint_consent_grants_url,
+    has_blueprint_graph_consent,
     resolve_blueprint_consent_principals,
     service_principals_by_app_id_url,
 )
-from .status import QuerySource, _classify_scopes_output, get_query_source
+from .status import QuerySource, _classify_scopes_output
 
 DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -81,6 +84,7 @@ _REASON_GRAPH_TIMEOUT = "a Microsoft Graph read timed out."
 _REASON_SP_RESOLUTION = (
     "the blueprint or Microsoft Graph service principal could not be resolved."
 )
+_REASON_GRAPH_CONSENT_READ = "Microsoft Graph could not confirm blueprint admin consent."
 
 BLUEPRINT_GRAPH_DELEGATED_SCOPES: tuple[str, ...] = (
     "Mail.ReadWrite",
@@ -165,11 +169,12 @@ def _consent_az_graph_get(
     allowed: frozenset[str],
     runner: CommandRunner,
     transport_reason: list[str],
+    timeout: float = _PREFLIGHT_CALL_TIMEOUT_SECONDS,
 ) -> dict[str, Any] | None:
     assert_consent_read_url(url, allowed=allowed)
     argv = ["az", "rest", "--method", "GET", "--url", url, "--output", "json", "--only-show-errors"]
     try:
-        result = runner.run(argv, timeout=_PREFLIGHT_CALL_TIMEOUT_SECONDS)
+        result = runner.run(argv, timeout=timeout)
     except BotServiceError as exc:
         if "timed out" in str(exc).lower():
             transport_reason.append(_REASON_GRAPH_TIMEOUT)
@@ -179,17 +184,15 @@ def _consent_az_graph_get(
     return _parse_strict_graph_json_object(result.stdout or "")
 
 
-def _consent_preflight(
+def _consent_tenant_recheck(
     pinned_tenant_id: str,
-    blueprint_app_id: str,
+    runner: CommandRunner,
     *,
-    runner: CommandRunner | None = None,
+    timeout: float,
 ) -> str | None:
-    az_runner = runner or SubprocessRunner()
-
     def run_fn(argv: list[str]) -> object:
         try:
-            result = az_runner.run(argv, timeout=_PREFLIGHT_CALL_TIMEOUT_SECONDS)
+            result = runner.run(argv, timeout=timeout)
         except BotServiceError:
             return CommandResult(argv=argv, returncode=1)
         if result.returncode != 0:
@@ -204,6 +207,20 @@ def _consent_preflight(
             return _REASON_TENANT_MISMATCH
     except TenantResolutionError:
         return _REASON_TENANT_MISMATCH
+    return None
+
+
+def _consent_preflight(
+    pinned_tenant_id: str,
+    blueprint_app_id: str,
+    *,
+    runner: CommandRunner | None = None,
+) -> tuple[BlueprintConsentPrincipals | None, str | None]:
+    az_runner = runner or SubprocessRunner()
+    if (reason := _consent_tenant_recheck(
+        pinned_tenant_id, az_runner, timeout=_PREFLIGHT_CALL_TIMEOUT_SECONDS
+    )) is not None:
+        return None, reason
 
     allowed = _consent_preflight_allowed_urls(blueprint_app_id)
     transport_reason: list[str] = []
@@ -214,10 +231,72 @@ def _consent_preflight(
         )
 
     try:
-        resolve_blueprint_consent_principals(graph_get, blueprint_app_id)
+        principals = resolve_blueprint_consent_principals(graph_get, blueprint_app_id)
     except EntraStateError:
-        return transport_reason[0] if transport_reason else _REASON_SP_RESOLUTION
-    return None
+        return None, transport_reason[0] if transport_reason else _REASON_SP_RESOLUTION
+    return principals, None
+
+
+def _poll_for_graph_consent(
+    pinned_tenant_id: str,
+    principals: BlueprintConsentPrincipals,
+    *,
+    runner: CommandRunner,
+    interval: float,
+    timeout: float,
+) -> int:
+    deadline, per_call = time.monotonic() + timeout, _PREFLIGHT_CALL_TIMEOUT_SECONDS
+    allowed = frozenset({blueprint_consent_grants_url(principals.blueprint_sp_id)})
+    saw_pending = False
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        if (reason := _consent_tenant_recheck(
+            pinned_tenant_id, runner, timeout=min(per_call, remaining)
+        )) is not None:
+            return _fail_consent_verification(reason)
+        transport_reason: list[str] = []
+
+        def graph_get(url: str, *, _tr: list[str] = transport_reason) -> dict[str, Any] | None:
+            budget = min(per_call, deadline - time.monotonic())
+            if budget <= 0:
+                _tr.append(_REASON_GRAPH_TIMEOUT)
+                return None
+            return _consent_az_graph_get(
+                url, allowed=allowed, runner=runner, transport_reason=_tr, timeout=budget
+            )
+
+        try:
+            granted = has_blueprint_graph_consent(
+                graph_get,
+                principals.blueprint_sp_id,
+                principals.graph_sp_id,
+                BLUEPRINT_GRAPH_DELEGATED_SCOPES,
+            )
+        except EntraStateError:
+            return _fail_consent_verification(
+                transport_reason[0] if transport_reason else _REASON_GRAPH_CONSENT_READ
+            )
+        if granted:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return _fail_consent_verification(_REASON_AZ_UNAVAILABLE)
+            if (reason := _consent_tenant_recheck(
+                pinned_tenant_id, runner, timeout=min(per_call, remaining)
+            )) is not None:
+                return _fail_consent_verification(reason)
+            sys.stdout.write("Consent granted.\n")
+            return 0
+        saw_pending = True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(interval, remaining))
+    if saw_pending:
+        sys.stdout.write("Consent NOT granted within timeout. Re-run when ready.\n")
+        return 1
+    return _fail_consent_verification(_REASON_GRAPH_TIMEOUT)
 
 
 def _fail_consent_verification(reason: str) -> int:
@@ -399,45 +478,30 @@ def run(args: argparse.Namespace) -> int:
         canon_tenant, canon_app = str(UUID(tenant.strip())), str(UUID(app_id.strip()))
     except ValueError:
         return _fail_consent_verification(_REASON_INVALID_INPUT)
-    if (preflight_reason := _consent_preflight(canon_tenant, canon_app)) is not None:
-        return _fail_consent_verification(preflight_reason)
+    az_runner = SubprocessRunner()
+    principals, preflight_reason = _consent_preflight(canon_tenant, canon_app, runner=az_runner)
+    if preflight_reason is not None or principals is None:
+        return _fail_consent_verification(preflight_reason or _REASON_SP_RESOLUTION)
 
     sys.stdout.write(f"Admin consent URL:\n  {url}\n\n")
 
     if not args.no_open:
         try:
-            webbrowser.open(url)
-            sys.stdout.write("Opened in default browser.\n")
-        except webbrowser.Error as e:
-            print(f"WARN: could not launch browser: {e}", file=sys.stderr)
-
-    qs = get_query_source()
-    if not qs.available:
-        print(
-            "WARN: a365 CLI unavailable; cannot poll for consent automatically.\n"
-            "      After granting consent, run `hermes a365 status` to confirm.",
-            file=sys.stderr,
-        )
-        return 1
+            if webbrowser.open(url):
+                sys.stdout.write("Opened in default browser.\n")
+            else:
+                print("WARN: could not launch browser (open returned False).", file=sys.stderr)
+        except Exception as exc:
+            print(f"WARN: could not launch browser: {exc}", file=sys.stderr)
 
     sys.stdout.write(f"Polling for consent every {args.interval:g}s (up to {args.timeout:g}s)...\n")
-    try:
-        granted = poll_for_consent(
-            qs,
-            agent_name=args.agent_name,
-            tenant_id=tenant,
-            interval=args.interval,
-            timeout=args.timeout,
-        )
-    except (RuntimeError, ValueError) as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        return 2
-
-    if granted:
-        sys.stdout.write("Consent granted.\n")
-        return 0
-    sys.stdout.write("Consent NOT granted within timeout. Re-run when ready.\n")
-    return 1
+    return _poll_for_graph_consent(
+        canon_tenant,
+        principals,
+        runner=az_runner,
+        interval=args.interval,
+        timeout=args.timeout,
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
