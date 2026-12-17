@@ -1,4 +1,4 @@
-"""hermes a365 consent — admin-consent URL rendering and grant polling.
+"""hermes a365 consent — admin-consent URL rendering and Graph grant polling.
 
 Three steps:
 
@@ -6,28 +6,25 @@ Three steps:
    ``A365_TENANT_ID`` and ``A365_APP_ID`` (the blueprint Entra app id)
    from ``~/.hermes/.env``.
 2. Open the URL in the default browser unless ``--no-open``.
-3. Poll until Microsoft Graph ``oauth2PermissionGrants`` on the blueprint service
-   principal report the delegated scopes as granted (see
-   ``entra_state.has_blueprint_graph_consent``), or the timeout elapses.
+3. Poll Microsoft Graph ``oauth2PermissionGrants`` on the blueprint service
+   principal until delegated scopes match the blueprint set (see
+   ``entra_state.has_blueprint_graph_consent``), or the poll timeout elapses.
 
-Full mode validates GUID pins, checks the ambient ``az`` tenant, and resolves
-blueprint + Microsoft Graph service principals via allowlisted Graph reads before
-launching a browser (failures are value-free; see
-``references/live-tenant-test.md``, section 4). Polling still delegates to
-``QuerySource.query_blueprint_scopes`` until Round 5b replaces the loop.
+Before opening a browser, full mode validates canonical GUID pins, confirms the
+active Azure CLI tenant matches the profile ``A365_TENANT_ID``, and resolves the
+blueprint and Microsoft Graph service principals via allowlisted ``az rest``
+reads. Graph transport failures are reported without echoing response bodies (see
+``references/live-tenant-test.md``, section 4). While polling, tenant binding is
+rechecked so a switched ``az`` session cannot be mistaken for success.
 
-Polling is delegated to the ``QuerySource`` from ``status.py`` — slice
-18k aligned this with the v0.2 protocol after the live walkthrough
-caught the previous implementation calling a non-existent
-``query_consent`` method (bug #8 in ``references/live-tenant-test.md``).
-Tests substitute a stub and ``time.sleep`` is monkeypatched so the
-suite stays hermetic and fast. Re-running this command after consent
-is already granted is a no-op (returns ``True`` immediately).
+Exit codes: ``0`` when admin consent is verified; ``1`` when grants stayed pending
+through the timeout; ``2`` when preflight, tenant binding, or consent readback
+fails. Re-running after consent is already granted exits ``0`` on the first
+successful read.
 
-In normal v0.2 usage admin consent is already granted by the second
-device-code + browser flow that ``a365 setup blueprint`` triggers; this
-command stays useful for re-granting after a revocation or for
-verifying current state without re-running setup.
+In normal usage admin consent is often granted during ``a365 setup blueprint``;
+this command remains useful after revocation or to verify state without a full
+setup rerun.
 
 CLI use::
 
@@ -62,7 +59,6 @@ from .entra_state import (
     resolve_blueprint_consent_principals,
     service_principals_by_app_id_url,
 )
-from .status import QuerySource, _classify_scopes_output
 
 DEFAULT_POLL_INTERVAL_SECONDS = 5.0
 DEFAULT_TIMEOUT_SECONDS = 300.0
@@ -304,58 +300,6 @@ def _fail_consent_verification(reason: str) -> int:
     print(f"Reason: {reason}", file=sys.stderr)
     print(f"For belt-and-braces Graph readback, see {_RUNBOOK_CONSENT_READBACK}.", file=sys.stderr)
     return 2
-
-
-# ---------------------------------------------------------------------------
-# Polling
-# ---------------------------------------------------------------------------
-
-
-def _is_granted(text: str | None) -> bool:
-    """True iff ``text`` is non-empty and classifies as ``ok`` (scopes consented).
-
-    Reuses the same heuristic as ``status.py`` so consent.py and status.py
-    agree on what "granted" means for a given CLI output.
-    """
-    if text is None:
-        return False
-    state, _detail = _classify_scopes_output(text)
-    return state == "ok"
-
-
-def poll_for_consent(
-    qs: QuerySource,
-    *,
-    agent_name: str,
-    tenant_id: str | None = None,
-    interval: float = DEFAULT_POLL_INTERVAL_SECONDS,
-    timeout: float = DEFAULT_TIMEOUT_SECONDS,
-) -> bool:
-    """Poll ``qs.query_blueprint_scopes`` until granted or timeout elapses.
-
-    Returns True if consent is detected within the window, False otherwise.
-    Raises ``RuntimeError`` if the query source isn't available — callers
-    can't usefully wait on it, so we surface the condition immediately.
-    """
-    if not qs.available:
-        raise RuntimeError(
-            "a365 CLI unavailable; cannot poll for consent. Install the A365 CLI and re-run."
-        )
-    if interval <= 0:
-        raise ValueError("interval must be > 0")
-    if timeout <= 0:
-        raise ValueError("timeout must be > 0")
-
-    deadline = time.monotonic() + timeout
-    while True:
-        text = qs.query_blueprint_scopes(agent_name=agent_name, tenant_id=tenant_id)
-        if _is_granted(text):
-            return True
-        if time.monotonic() + interval >= deadline:
-            break
-        time.sleep(interval)
-    # Final check after the loop, in case the last sleep landed near the deadline.
-    return _is_granted(qs.query_blueprint_scopes(agent_name=agent_name, tenant_id=tenant_id))
 
 
 # ---------------------------------------------------------------------------

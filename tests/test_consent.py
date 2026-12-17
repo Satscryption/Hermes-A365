@@ -25,7 +25,6 @@ from hermes_a365.consent import (
     _consent_preflight_allowed_urls,
     load_tenant_and_app,
     main,
-    poll_for_consent,
     render_consent_url,
 )
 from hermes_a365.entra_state import (
@@ -91,47 +90,9 @@ def _preflight_az_responses() -> list[CommandResult]:
         _sp_az(sp_id=_GRAPH_SP_ID, app_id=_MS_GRAPH_APP_ID),
     ]
 
-# ---------------------------------------------------------------------------
-# Test double for QuerySource
-# ---------------------------------------------------------------------------
-
-# Output strings the v0.2 status._classify_scopes_output classifier reads
-# as ``ok`` / ``warn``. Pinned here so changes to the heuristic surface
-# as a test failure rather than silent drift.
-_OK_OUTPUT = "Blueprint scopes: all consented (granted)"
-_PENDING_OUTPUT = "Blueprint scopes: not consented yet"
-
-
-class _StubQuerySource:
-    """Minimal QuerySource — only ``query_blueprint_scopes`` is used.
-
-    ``responses`` is a list whose first len(responses)-1 elements are returned
-    in order; the last element is repeated forever. Each element is the raw
-    text the CLI would print (or ``None`` for "still awaiting auth").
-    """
-
-    def __init__(
-        self,
-        responses: list[str | None],
-        *,
-        available: bool = True,
-    ) -> None:
-        self.responses = list(responses)
-        self.available = available
-        self.calls = 0
-
-    def query_blueprint_scopes(
-        self, *, agent_name: str, tenant_id: str | None = None
-    ) -> str | None:
-        self.calls += 1
-        idx = min(self.calls - 1, len(self.responses) - 1)
-        return self.responses[idx]
-
-    def query_instance_scopes(
-        self, *, agent_name: str, tenant_id: str | None = None
-    ) -> str | None:
-        # Not exercised by consent.py; satisfies the protocol.
-        return None
+def test_default_poll_interval_and_timeout_constants() -> None:
+    assert DEFAULT_POLL_INTERVAL_SECONDS == 5.0
+    assert DEFAULT_TIMEOUT_SECONDS == 300.0
 
 
 # ---------------------------------------------------------------------------
@@ -214,109 +175,6 @@ class TestLoadTenantAndApp:
         tenant, app_id = load_tenant_and_app(tmp_path)
         assert tenant == "contoso"
         assert app_id == "appid-123"
-
-
-# ---------------------------------------------------------------------------
-# poll_for_consent
-# ---------------------------------------------------------------------------
-
-
-class TestPollForConsent:
-    def _patch_time(
-        self, monkeypatch: pytest.MonkeyPatch, *, ticks: list[float] | None = None
-    ) -> list[float]:
-        """Monkeypatch ``time.sleep`` to advance a virtual clock instead of waiting."""
-        sleep_calls: list[float] = []
-        clock = {"now": 0.0}
-
-        def fake_sleep(seconds: float) -> None:
-            sleep_calls.append(seconds)
-            clock["now"] += seconds
-
-        def fake_monotonic() -> float:
-            if ticks:
-                return ticks.pop(0)
-            return clock["now"]
-
-        monkeypatch.setattr(consent_mod.time, "sleep", fake_sleep)
-        monkeypatch.setattr(consent_mod.time, "monotonic", fake_monotonic)
-        return sleep_calls
-
-    def test_unavailable_raises_runtime(self) -> None:
-        qs = _StubQuerySource([], available=False)
-        with pytest.raises(RuntimeError, match="unavailable"):
-            poll_for_consent(qs, agent_name="alpha")
-
-    def test_invalid_interval(self) -> None:
-        qs = _StubQuerySource([_OK_OUTPUT])
-        with pytest.raises(ValueError, match="interval"):
-            poll_for_consent(qs, agent_name="alpha", interval=0)
-
-    def test_invalid_timeout(self) -> None:
-        qs = _StubQuerySource([_OK_OUTPUT])
-        with pytest.raises(ValueError, match="timeout"):
-            poll_for_consent(qs, agent_name="alpha", timeout=0)
-
-    def test_granted_on_first_call_returns_true_no_sleep(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        sleeps = self._patch_time(monkeypatch)
-        qs = _StubQuerySource([_OK_OUTPUT])
-        assert poll_for_consent(qs, agent_name="alpha") is True
-        assert qs.calls == 1
-        assert sleeps == []  # never slept
-
-    def test_granted_on_third_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        sleeps = self._patch_time(monkeypatch)
-        qs = _StubQuerySource([_PENDING_OUTPUT, _PENDING_OUTPUT, _OK_OUTPUT])
-        assert (
-            poll_for_consent(qs, agent_name="alpha", interval=5, timeout=300) is True
-        )
-        assert qs.calls == 3
-        assert sleeps == [5, 5]  # slept twice between three queries
-
-    def test_timeout_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        self._patch_time(monkeypatch)
-        qs = _StubQuerySource([_PENDING_OUTPUT])  # always pending
-        # Tight timeout: 5 seconds, interval 5 → at most one query and a final check.
-        assert poll_for_consent(qs, agent_name="alpha", interval=5, timeout=5) is False
-        # At least one call to query_blueprint_scopes
-        assert qs.calls >= 1
-
-    def test_none_response_treated_as_pending(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        self._patch_time(monkeypatch)
-        qs = _StubQuerySource([None, None, _OK_OUTPUT])
-        assert (
-            poll_for_consent(qs, agent_name="alpha", interval=1, timeout=100) is True
-        )
-
-    def test_tenant_id_threaded_through_to_query(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        """tenant_id from the CLI flag should reach query_blueprint_scopes."""
-        self._patch_time(monkeypatch)
-
-        captured: list[str | None] = []
-
-        class _Capturing(_StubQuerySource):
-            def query_blueprint_scopes(
-                self, *, agent_name: str, tenant_id: str | None = None
-            ) -> str | None:
-                captured.append(tenant_id)
-                return super().query_blueprint_scopes(
-                    agent_name=agent_name, tenant_id=tenant_id
-                )
-
-        qs = _Capturing([_OK_OUTPUT])
-        poll_for_consent(qs, agent_name="alpha", tenant_id="t-123")
-        assert captured == ["t-123"]
-
-    def test_default_interval_and_timeout_constants(self) -> None:
-        # Sanity: spec says 5s / 5min defaults.
-        assert DEFAULT_POLL_INTERVAL_SECONDS == 5.0
-        assert DEFAULT_TIMEOUT_SECONDS == 300.0
 
 
 # ---------------------------------------------------------------------------
