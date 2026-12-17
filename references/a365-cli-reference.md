@@ -149,6 +149,11 @@ M365 Admin Centre. `setup all` also accepts `--authmode <obo|s2s|both>`
 | `query-entra blueprint-scopes` | List configured scopes + consent status for the agent blueprint. |
 | `query-entra instance-scopes` | List configured scopes + consent status for the agent instance. |
 
+`query-entra blueprint-scopes` reflects the retrieval heuristic used by
+`hermes a365 status` blueprint_scopes checks; `hermes a365 consent` verifies
+the actual Microsoft Graph delegated grant as documented in
+`references/live-tenant-test.md` section 4.
+
 Common flags: `-n / --agent-name`, `--tenant-id`, `-v / --verbose`.
 
 ## `cleanup` subcommands

@@ -329,37 +329,96 @@ Failure modes to watch:
 
 ## 4. consent — admin grant
 
-**Admin consent for the blueprint app is already granted by
-`setup blueprint`** (the second device-code flow opens an admin-consent
-URL the operator approves). `consent.py` is a thin verifier
-(slice 18k):
+Delegated **Microsoft Graph** blueprint consent (the eight scopes
+`hermes a365 consent` polls for) is separate from MCP/bot permission
+setup that `register --apply` drives afterward. `setup blueprint` often
+grants admin consent during its device-code flow; this step verifies or
+re-grants that Graph delegated grant only.
 
 ```bash
-hermes-a365 consent "<display-name>" --no-open --interval 5 --timeout 30
+hermes a365 consent "<display-name>" --no-open --interval 5 --timeout 30
+# or emit the URL without polling:
+hermes a365 consent "<display-name>" --print-url-only
 ```
 
-It polls `a365 query-entra blueprint-scopes` and exits 0 once the
-classifier sees a "consented / granted / ok" hint. To re-grant after
-revocation, drop `--no-open` so it opens the admin-consent URL in a
-browser first.
+**Exit codes:** `0` — exact Graph `AllPrincipals` delegated grant
+proven for the pinned blueprint service principal and Microsoft Graph
+resource SP, with the active `az` tenant still matching
+`A365_TENANT_ID`; `1` — trustworthy reads stayed pending through the
+timeout; `2` — verification unavailable or untrustworthy (Azure CLI not
+signed in, insufficient Graph read access, tenant mismatch, timeout,
+denial, malformed grant rows, extra Graph admin rows or scopes, or an
+**incomplete** Graph collection page).
 
-For belt-and-braces verification, query Graph directly:
+**Pre-existing Azure CLI read access:** the session must already hold
+delegated permission to read applications and service principals plus
+delegated permission grants (`Application.Read.All` with
+`AppRoleAssignment.Read.All` and `DelegatedPermissionGrant.Read.All`, or
+`Directory.Read.All`).
+
+Resolve both service principals by **application id** (never
+display-name-first lookup):
 
 ```bash
-SP_ID=$(az ad sp list --display-name "<display-name> Blueprint" --query "[0].id" -o tsv)
 az rest --method GET \
-    --url "https://graph.microsoft.com/v1.0/servicePrincipals/$SP_ID/oauth2PermissionGrants" \
-    --query "value[].{resource:resourceId, scope:scope, consentType:consentType}" -o json
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals?\$filter=appId eq '<BLUEPRINT_APP_ID>'&\$select=id,appId" \
+  --output json --only-show-errors
+
+az rest --method GET \
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals?\$filter=appId eq '00000003-0000-0000-c000-000000000000'&\$select=id,appId" \
+  --output json --only-show-errors
 ```
 
-You should see `consentType: AllPrincipals` grants across Microsoft
-Graph (Mail/Chat/Files/Sites/etc.), Connectivity API, Agent 365
-Tools, Agent 365 Observability, and MCP Servers Metadata API.
+Read the blueprint SP's delegated grants with the five projected fields
+(keep the **full collection envelope** — do not pipe through
+`--query value`):
 
-- [ ] `consent.py "<display-name>"` exits 0 (or skip if you've
-      verified directly via Graph).
-- [ ] Direct Graph query confirms `AllPrincipals` grants for the
-      blueprint SP across the resources above.
+```bash
+az rest --method GET \
+  --url "https://graph.microsoft.com/v1.0/servicePrincipals/<BLUEPRINT_SP_OBJECT_ID>/oauth2PermissionGrants?\$select=clientId,resourceId,consentType,principalId,scope" \
+  --output json --only-show-errors
+```
+
+Expected Graph fields: `clientId`, `resourceId`, `consentType`,
+`principalId`, `scope`. Expected delegated scope **names** (exact set on
+the single Graph `AllPrincipals` row with `principalId: null`):
+`Mail.ReadWrite`, `Mail.Send`, `Chat.ReadWrite`, `User.Read.All`,
+`Sites.Read.All`, `Files.ReadWrite.All`, `ChannelMessage.Read.All`,
+`ChannelMessage.Send`.
+
+Treat the collection as **incomplete** and stop when `@odata.nextLink`
+is present or when `@odata.count` is present but does not equal
+`len(value)`. Verify exactly one `AllPrincipals` grant whose
+`clientId` matches the blueprint SP object id and `resourceId` matches
+the Microsoft Graph SP object id, with `principalId: null` and the exact
+eight-scope set above. Well-formed `Principal` or other-resource rows do
+not prove or fail consent by themselves; duplicate Graph admin rows,
+extra scopes, wrong `clientId`, or malformed rows fail verification.
+
+Example envelope (note `@odata.nextLink` — do **not** treat this page as
+complete):
+
+```json
+{
+  "@odata.context": "https://graph.microsoft.com/v1.0/$metadata#oauth2PermissionGrants(clientId,resourceId,consentType,principalId,scope)",
+  "@odata.nextLink": "https://graph.microsoft.com/v1.0/servicePrincipals/<BLUEPRINT_SP_OBJECT_ID>/oauth2PermissionGrants?$select=clientId,resourceId,consentType,principalId,scope&$skiptoken=opaque",
+  "value": [
+    {
+      "clientId": "<BLUEPRINT_SP_OBJECT_ID>",
+      "resourceId": "<GRAPH_SP_OBJECT_ID>",
+      "consentType": "AllPrincipals",
+      "principalId": null,
+      "scope": "Mail.ReadWrite Mail.Send Chat.ReadWrite User.Read.All Sites.Read.All Files.ReadWrite.All ChannelMessage.Read.All ChannelMessage.Send"
+    }
+  ]
+}
+```
+
+- [ ] `hermes a365 consent "<display-name>"` exits `0` (or you verified
+      the Graph grant manually using the reads above).
+- [ ] Manual Graph read (when used) returned a **complete** collection
+      and the single pinned Graph `AllPrincipals` row matches the eight
+      scopes.
 
 ## 5. instance create — local runtime .env
 
