@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -9,9 +10,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_bot_service import TEAMS_CHANNEL_URL, FakeRunner, _write_sidecar
+
+from hermes_a365.bot_service import build_parser
+from hermes_a365.bot_service import run as run_bot_service
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QUICKSTART_PATH = REPO_ROOT / "docs" / "quickstart-path-b.md"
+LIVE_TENANT_PATH = REPO_ROOT / "references" / "live-tenant-test.md"
+BOT_ARM_PLACEHOLDER = (
+    "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/"
+    "Microsoft.BotService/botServices/<bot-name>"
+)
 
 ALLOWED_CHANGESET_PATHS = frozenset(
     {
@@ -28,6 +38,7 @@ PINNED_ACTIVITY_BRIDGE_COMMAND = (
 )
 
 FENCE_PATTERN = re.compile(r"^```[\w-]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+BASH_FENCE_PATTERN = re.compile(r"^```bash\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 
 def read_quickstart() -> str:
@@ -282,3 +293,155 @@ def test_t005_changeset_touches_only_allowed_paths() -> None:
 
     # Allowed new test module is accepted even when untracked (already tracked here).
     assert "tests/test_quickstart_path_b_confirm_bot_target.py" in ALLOWED_CHANGESET_PATHS
+
+
+def _section_11_4(markdown: str) -> str:
+    start = markdown.find("### 11.4 — Enable the Microsoft Teams channel")
+    assert start != -1
+    end = markdown.find("### 11.5 —", start)
+    assert end != -1
+    return markdown[start:end]
+
+
+def _bash_fences(markdown: str) -> list[str]:
+    return [match.group(1) for match in BASH_FENCE_PATTERN.finditer(markdown)]
+
+
+def _az_rest_methods_in_fence(fence: str) -> set[str]:
+    methods: set[str] = set()
+    for line in fence.splitlines():
+        if "az rest" not in line:
+            continue
+        lower = line.lower()
+        if "--method put" in lower:
+            methods.add("put")
+        if "--method patch" in lower:
+            methods.add("patch")
+    return methods
+
+
+def _assert_section_11_4_arm_fences_separated(section: str) -> None:
+    arm_fences = [fence for fence in _bash_fences(section) if _az_rest_methods_in_fence(fence)]
+    assert arm_fences, "§11.4 must document separate PUT and PATCH az rest examples"
+    for fence in arm_fences:
+        methods = _az_rest_methods_in_fence(fence)
+        assert len(methods) == 1, (
+            "each §11.4 ARM repair fence must run a single HTTP method; "
+            f"found {methods!r} in one block"
+        )
+    methods_seen = {frozenset(_az_rest_methods_in_fence(f)) for f in arm_fences}
+    assert frozenset({"put"}) in methods_seen and frozenset({"patch"}) in methods_seen
+
+
+def _assert_quickstart_manual_arm_parenthetical(quickstart: str) -> None:
+    marker = "Manual ARM repair"
+    start = quickstart.find(marker)
+    assert start != -1
+    end = quickstart.find("\n\n", start)
+    assert end != -1
+    paragraph = quickstart[start:end]
+    lower = paragraph.lower()
+    assert "enablecalling: false" in lower
+    assert "omitting `enablecalling`" in lower or "omitting enablecalling" in lower
+    put_pos = lower.find("**put**")
+    patch_pos = lower.find("**patch**")
+    enable_pos = lower.find("enablecalling: false")
+    omit_pos = lower.find("omitting")
+    assert put_pos != -1 and patch_pos != -1 and enable_pos != -1 and omit_pos != -1
+    assert put_pos < patch_pos
+    assert enable_pos < patch_pos
+    assert omit_pos > patch_pos
+
+
+def _teams_repair_docs_text() -> str:
+    quickstart = read_quickstart()
+    repair_start = quickstart.find("**Teams channel repair:**")
+    assert repair_start != -1
+    return quickstart[repair_start:] + _section_11_4(LIVE_TENANT_PATH.read_text(encoding="utf-8"))
+
+
+def _enable_channel_apply_argv_from_docs() -> list[str]:
+    docs = _teams_repair_docs_text()
+    command = find_apply_command(
+        parse_complete_commands(docs),
+        "bot-service",
+        "enable-channel",
+    )
+    assert command is not None
+    parts = shlex.split(command)
+    while parts and parts[0] in {"hermes", "hermes-a365", "a365", "bot-service"}:
+        parts.pop(0)
+    assert parts[0] == "enable-channel"
+    normalized = " ".join(parts)
+    for placeholder in ("<bot-arm-resource-id>", "<arm-resource-id>"):
+        normalized = normalized.replace(placeholder, BOT_ARM_PLACEHOLDER)
+    return shlex.split(normalized)
+
+
+def test_teams_repair_docs_require_bound_target_and_commercial_arm_readback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_a365 import bot_service as bot_service_module
+
+    repair_docs = _teams_repair_docs_text()
+    lower = repair_docs.lower()
+    assert "create --apply" in lower.replace("`", "")
+    assert "commercialdeployment" in lower
+    assert "deploymentenvironment" in lower
+    assert "acceptedterms" in lower
+    assert "isenabled" in lower
+    assert "--confirm-bot-target" in repair_docs
+    assert "put" in lower and "patch" in lower
+    assert "--subscription-id" in repair_docs
+    assert "--bot-name" in repair_docs
+    assert "<agent-slug>-bot" in repair_docs
+    assert "fails closed" in lower
+    section_11_4 = _section_11_4(LIVE_TENANT_PATH.read_text(encoding="utf-8"))
+    _assert_section_11_4_arm_fences_separated(section_11_4)
+    _assert_quickstart_manual_arm_parenthetical(read_quickstart())
+    section_lower = section_11_4.lower()
+    put_line = patch_line = ""
+    for line in section_11_4.splitlines():
+        if line.startswith("PUT_BODY="):
+            put_line = line
+        if line.startswith("PATCH_BODY="):
+            patch_line = line
+    assert put_line and patch_line
+    assert "enableCalling" in put_line
+    assert "enableCalling" not in patch_line
+    assert "run `az bot msteams create` when appropriate" not in section_11_4
+    assert "az bot msteams show" in section_lower
+
+    argv = _enable_channel_apply_argv_from_docs()
+    assert "--confirm-bot-target" in argv
+    confirm_index = argv.index("--confirm-bot-target")
+    sidecar_path = _write_sidecar(tmp_path)
+    arm_id = json.loads(sidecar_path.read_text())["armResourceId"]
+    argv[confirm_index + 1] = arm_id
+    for index, token in enumerate(argv):
+        if token == "<display-name>":
+            argv[index] = "Hermes Inbox Helper"
+    if "--sidecar" not in argv:
+        argv.extend(["--sidecar", str(sidecar_path)])
+
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams=None,
+        forbid_msteams_create=True,
+    )
+    monkeypatch.setattr(bot_service_module, "SubprocessRunner", lambda: runner)
+
+    assert run_bot_service(build_parser().parse_args(argv)) == 0
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert FakeRunner._arg(put_calls[0], "--url") == TEAMS_CHANNEL_URL
+
+    legacy_argv = [
+        token
+        for i, token in enumerate(argv)
+        if i not in {confirm_index, confirm_index + 1}
+    ]
+    runner.calls.clear()
+    assert run_bot_service(build_parser().parse_args(legacy_argv)) == 1
+    assert runner.calls == []
