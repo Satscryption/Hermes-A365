@@ -317,6 +317,82 @@ class TestCli:
         browser.open.assert_not_called()
         assert qs.calls == 0
 
+    def test_explicit_tenant_id_whitespace_exits_2_before_url(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        profile_tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        (tmp_path / ".env").write_text(
+            f"A365_TENANT_ID={profile_tenant}\nA365_APP_ID=APPID\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock()
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        qs = _StubQuerySource([], available=False)
+        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        rc = main(["--print-url-only", "--tenant-id", "   "])
+        assert rc == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "must not be empty" in captured.err
+        browser.open.assert_not_called()
+        assert qs.calls == 0
+
+    def test_explicit_tenant_id_non_uuid_exits_2_stderr_no_az_hint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        profile_tenant = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        (tmp_path / ".env").write_text(
+            f"A365_TENANT_ID={profile_tenant}\nA365_APP_ID=APPID\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock()
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        qs = _StubQuerySource([], available=False)
+        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        rc = main(["--print-url-only", "--tenant-id", "not-a-uuid"])
+        assert rc == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "does not match" in captured.err
+        assert "az account show" not in captured.err
+        browser.open.assert_not_called()
+        assert qs.calls == 0
+
+    def test_explicit_tenant_id_domain_mismatch_exits_2_stderr_no_az_hint(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        (tmp_path / ".env").write_text(
+            "A365_TENANT_ID=contoso.onmicrosoft.com\nA365_APP_ID=APPID\n"
+        )
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        browser = MagicMock()
+        monkeypatch.setattr(consent_mod.webbrowser, "open", browser)
+        qs = _StubQuerySource([], available=False)
+        monkeypatch.setattr(consent_mod, "get_query_source", lambda: qs)
+        rc = main(
+            [
+                "--print-url-only",
+                "--tenant-id",
+                "fabrikam.onmicrosoft.com",
+            ]
+        )
+        assert rc == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "does not match" in captured.err
+        assert "az account show" not in captured.err
+        browser.open.assert_not_called()
+        assert qs.calls == 0
+
     def test_explicit_tenant_id_uuid_variant_succeeds_print_url_only(
         self,
         tmp_path: Path,

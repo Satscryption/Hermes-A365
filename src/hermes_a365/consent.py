@@ -242,8 +242,12 @@ def _resolve_profile_tenant(
                 file=sys.stderr,
             )
             return None, 2
-    except TenantResolutionError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
+    except TenantResolutionError:
+        print(
+            f"ERROR: --tenant-id {explicit!r} does not match profile "
+            f"A365_TENANT_ID {profile_tenant!r}",
+            file=sys.stderr,
+        )
         return None, 2
     return profile_tenant, None
 
