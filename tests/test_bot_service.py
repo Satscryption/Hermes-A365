@@ -13,7 +13,6 @@ import pytest
 
 from hermes_a365.bot_service import (
     _PATH_A_MISSING_MESSAGING_ENDPOINT_HINT,
-    _teams_channel_url,
     SIDECAR_SCHEMA_VERSION,
     BotServiceConfig,
     BotServiceCreateInputs,
@@ -21,6 +20,7 @@ from hermes_a365.bot_service import (
     CommandResult,
     ProbeResult,
     _extract_directline_secret,
+    _teams_channel_url,
     apply_cleanup_plan,
     apply_create_plan,
     apply_enable_channel_plan,
@@ -55,7 +55,9 @@ ARM_RESOURCE_ID = (
     f"/subscriptions/{SUBSCRIPTION_ID}/resourceGroups/hermes-a365-bots/providers/"
     "Microsoft.BotService/botServices/hermes-inbox-helper-bot"
 )
-TEAMS_CHANNEL_URL = _teams_channel_url(SUBSCRIPTION_ID, "hermes-a365-bots", "hermes-inbox-helper-bot")
+TEAMS_CHANNEL_URL = _teams_channel_url(
+    SUBSCRIPTION_ID, "hermes-a365-bots", "hermes-inbox-helper-bot"
+)
 TEAMS_COMMERCIAL_PUT_BODY = {
     "location": "global",
     "properties": {
@@ -396,6 +398,23 @@ def _create_apply_argv(sidecar: Path) -> list[str]:
     ]
 
 
+def _enable_apply_argv(sidecar: Path, *, confirm_target: str | None = None) -> list[str]:
+    target = confirm_target
+    if target is None and sidecar.exists():
+        target = str(json.loads(sidecar.read_text())["armResourceId"])
+    argv = [
+        "enable-channel",
+        "--apply",
+        "--agent-name",
+        "Hermes Inbox Helper",
+        "--sidecar",
+        str(sidecar),
+    ]
+    if target is not None:
+        argv.extend(["--confirm-bot-target", target])
+    return argv
+
+
 def test_missing_teams_channel_uses_commercial_arm_put_when_az_create_rejects_environment(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -425,6 +444,56 @@ def test_missing_teams_channel_uses_commercial_arm_put_when_az_create_rejects_en
     assert json.loads(FakeRunner._arg(put_calls[0], "--body")) == TEAMS_COMMERCIAL_PUT_BODY
     assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
     assert "msteams" in json.loads(sidecar.read_text())["channelsEnabled"]
+
+
+def test_enable_channel_cli_uses_commercial_arm_put_when_az_create_rejects_environment(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_a365 import bot_service as bot_service_module
+
+    sidecar = _write_sidecar(tmp_path)
+    cfg = BotServiceConfig.from_file(sidecar)
+    cfg.channelsEnabled = ["webchat", "directline"]
+    sidecar.write_text(cfg.to_json())
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams=None,
+        forbid_msteams_create=True,
+    )
+    monkeypatch.setattr(bot_service_module, "SubprocessRunner", lambda: runner)
+    assert run_bot_service(build_parser().parse_args(_enable_apply_argv(sidecar))) == 0
+
+    assert not any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert FakeRunner._arg(put_calls[0], "--url") == TEAMS_CHANNEL_URL
+    assert json.loads(FakeRunner._arg(put_calls[0], "--body")) == TEAMS_COMMERCIAL_PUT_BODY
+    assert not any(c[3] == "PATCH" for c in runner.calls if c[:3] == ["az", "rest", "--method"])
+    assert "msteams" in json.loads(sidecar.read_text())["channelsEnabled"]
+
+
+def test_enable_channel_cli_refuses_wrong_confirm_target_without_azure_calls(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_a365 import bot_service as bot_service_module
+
+    sidecar = _write_sidecar(tmp_path)
+    before = sidecar.read_bytes()
+    runner = FakeRunner(bot=FakeRunner._bot(), teams=None, forbid_msteams_create=True)
+    monkeypatch.setattr(bot_service_module, "SubprocessRunner", lambda: runner)
+
+    assert (
+        run_bot_service(
+            build_parser().parse_args(
+                _enable_apply_argv(sidecar, confirm_target="/subscriptions/wrong/bot")
+            )
+        )
+        == 1
+    )
+    assert runner.calls == []
+    assert sidecar.read_bytes() == before
 
 
 @pytest.mark.parametrize(
@@ -459,7 +528,10 @@ def test_create_apply_fails_closed_on_teams_arm_errors(
 ) -> None:
     sidecar = tmp_path / "a365.bot-service.config.json"
     runner = FakeRunner(**runner_kwargs)
-    plan = build_create_plan(_inputs(tmp_path, sidecar_path=sidecar), operator_env={"A365_BF_APP_ID": BF_APP_ID})
+    plan = build_create_plan(
+        _inputs(tmp_path, sidecar_path=sidecar),
+        operator_env={"A365_BF_APP_ID": BF_APP_ID},
+    )
 
     with pytest.raises(BotServiceError, match=match):
         apply_create_plan(
@@ -765,14 +837,16 @@ def test_enable_channel_apply_creates_teams_and_updates_sidecar(tmp_path: Path) 
     result = apply_enable_channel_plan(plan, runner=runner)
 
     assert result.channel_created is True
-    assert result.patched_teams_terms is True
+    assert result.patched_teams_terms is False
     assert BotServiceConfig.from_file(sidecar).channelsEnabled == [
         "directline",
         "msteams",
         "webchat",
     ]
-    assert any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
-    assert any(call[:3] == ["az", "rest", "--method"] for call in runner.calls)
+    assert not any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert not any(c[3] == "PATCH" for c in runner.calls if c[:3] == ["az", "rest", "--method"])
 
 
 def test_enable_channel_requires_exact_target_before_azure_read(tmp_path: Path) -> None:
@@ -805,7 +879,132 @@ def test_enable_channel_apply_is_noop_when_teams_enabled(tmp_path: Path) -> None
     assert result.patched_teams_terms is False
     assert "already enabled" in "\n".join(result.messages)
     assert not any(call[:4] == ["az", "bot", "msteams", "create"] for call in runner.calls)
-    assert not any(call[:3] == ["az", "rest", "--method"] for call in runner.calls)
+    rest_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"]]
+    assert not rest_calls
+
+
+@pytest.mark.parametrize(
+    ("runner_kwargs", "match"),
+    [
+        (
+            {"bot": FakeRunner._bot(), "teams": None, "put_teams_fails": True},
+            "PUT",
+        ),
+        (
+            {
+                "bot": FakeRunner._bot(),
+                "teams": {
+                    "properties": {
+                        "properties": {
+                            "acceptedTerms": False,
+                            "isEnabled": True,
+                            "deploymentEnvironment": "CommercialDeployment",
+                        }
+                    }
+                },
+                "patch_teams_fails": True,
+            },
+            "PATCH",
+        ),
+    ],
+)
+def test_enable_channel_apply_fails_closed_on_teams_arm_errors(
+    tmp_path: Path,
+    runner_kwargs: dict[str, Any],
+    match: str,
+) -> None:
+    sidecar = _write_sidecar(tmp_path)
+    before = sidecar.read_bytes()
+    runner = FakeRunner(**runner_kwargs)
+    plan = build_enable_channel_plan(
+        BotServiceEnableChannelInputs(agent_name="Hermes Inbox Helper", sidecar_path=sidecar)
+    )
+
+    with pytest.raises(BotServiceError, match=match):
+        apply_enable_channel_plan(plan, runner=runner)
+
+    assert sidecar.read_bytes() == before
+
+
+def test_enable_channel_apply_fails_when_teams_missing_after_arm_put(tmp_path: Path) -> None:
+    sidecar = _write_sidecar(tmp_path)
+    before = sidecar.read_bytes()
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams=None,
+        teams_missing_after_mutate=True,
+    )
+    plan = build_enable_channel_plan(
+        BotServiceEnableChannelInputs(agent_name="Hermes Inbox Helper", sidecar_path=sidecar)
+    )
+
+    with pytest.raises(BotServiceError, match="missing after ARM PUT"):
+        apply_enable_channel_plan(plan, runner=runner)
+
+    assert sidecar.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "teams",
+    [
+        {
+            "properties": {
+                "properties": {
+                    "acceptedTerms": True,
+                    "isEnabled": True,
+                }
+            }
+        },
+        {
+            "properties": {
+                "properties": {
+                    "acceptedTerms": True,
+                    "isEnabled": True,
+                    "deploymentEnvironment": "InvalidEnvironment",
+                }
+            }
+        },
+    ],
+)
+def test_enable_channel_apply_fails_without_commercial_deployment(
+    tmp_path: Path, teams: dict[str, Any]
+) -> None:
+    sidecar = _write_sidecar(tmp_path)
+    before = sidecar.read_bytes()
+    runner = FakeRunner(bot=FakeRunner._bot(), teams=teams)
+    plan = build_enable_channel_plan(
+        BotServiceEnableChannelInputs(agent_name="Hermes Inbox Helper", sidecar_path=sidecar)
+    )
+
+    with pytest.raises(BotServiceError, match="not ready for sidecar publication"):
+        apply_enable_channel_plan(plan, runner=runner)
+
+    assert sidecar.read_bytes() == before
+
+
+def test_enable_channel_apply_rejects_stale_teams_readback(tmp_path: Path) -> None:
+    sidecar = _write_sidecar(tmp_path)
+    before = sidecar.read_bytes()
+    runner = _StaleTeamsReadbackRunner(
+        bot=FakeRunner._bot(),
+        teams={
+            "properties": {
+                "properties": {
+                    "acceptedTerms": "true",
+                    "isEnabled": 1,
+                    "deploymentEnvironment": "CommercialDeployment",
+                }
+            }
+        },
+    )
+    plan = build_enable_channel_plan(
+        BotServiceEnableChannelInputs(agent_name="Hermes Inbox Helper", sidecar_path=sidecar)
+    )
+
+    with pytest.raises(BotServiceError, match="not ready for sidecar publication"):
+        apply_enable_channel_plan(plan, runner=runner)
+
+    assert sidecar.read_bytes() == before
 
 
 def test_update_endpoint_apply_updates_bot_and_sidecar_without_disabling_channels(

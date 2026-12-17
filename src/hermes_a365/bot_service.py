@@ -391,7 +391,7 @@ class BotServiceCreatePlan:
                 f"    - az provider register --namespace {_BOT_SERVICE_NAMESPACE} --wait",
                 "    - az group create --name <resource-group> --location <region>",
                 "    - az bot create (or no-op if existing bot matches app id)",
-                "    - ARM PUT Microsoft Teams channel (if missing) + acceptedTerms PATCH if needed",
+                "    - ARM PUT Teams channel (if missing) + acceptedTerms PATCH if needed",
             ]
         )
 
@@ -449,8 +449,7 @@ class BotServiceEnableChannelPlan:
                 *legacy_note,
                 "  azure steps:",
                 "    - az bot msteams show",
-                "    - az bot msteams create (skip if already enabled)",
-                "    - acceptedTerms ARM PATCH if terms are not accepted",
+                "    - ARM PUT Teams channel (if missing) + acceptedTerms PATCH if needed",
             ]
         )
 
@@ -1846,7 +1845,6 @@ def _apply_enable_channel_plan_locked(
     config = plan.config
     inputs = plan.inputs
     messages: list[str] = []
-    channel_created = False
 
     _validate_sidecar_mutation_plan(
         config=config,
@@ -1858,44 +1856,22 @@ def _apply_enable_channel_plan_locked(
     )
     _verify_sidecar_target(runner, config, agent_name=inputs.agent_name, require_live=True)
 
-    teams = _msteams_show(
+    teams_before = _msteams_show(
         runner, config.resourceGroup, config.botName, subscription_id=config.subscriptionId
     )
-    if teams is None:
-        _require_success(
-            runner.run(
-                [
-                    "az",
-                    "bot",
-                    "msteams",
-                    "create",
-                    "--resource-group",
-                    config.resourceGroup,
-                    "--name",
-                    config.botName,
-                    *_sub_args(config.subscriptionId),
-                ]
-            ),
-            "az bot msteams create",
-        )
-        channel_created = True
-        messages.append("[apply] created Microsoft Teams channel")
-        teams = _msteams_show(
-            runner, config.resourceGroup, config.botName, subscription_id=config.subscriptionId
-        )
-    else:
-        messages.append("[apply] Microsoft Teams channel already enabled")
+    was_already_ready = False
+    if teams_before is not None:
+        was_already_ready, _ = _teams_apply_checks(teams_before)
 
-    patched_teams_terms = False
-    if not _teams_terms_accepted(teams):
-        _patch_teams_terms(
-            runner,
-            subscription_id=config.subscriptionId,
-            resource_group=config.resourceGroup,
-            bot_name=config.botName,
-        )
-        patched_teams_terms = True
-        messages.append("[apply] accepted Microsoft Teams channel terms")
+    channel_created, patched_teams_terms = _ensure_teams_channel(
+        runner,
+        subscription_id=config.subscriptionId,
+        resource_group=config.resourceGroup,
+        bot_name=config.botName,
+        messages=messages,
+    )
+    if was_already_ready and not channel_created and not patched_teams_terms:
+        messages.append("[apply] Microsoft Teams channel already enabled")
 
     if _sidecar_file_binding(inputs.sidecar_path) != plan.sidecar_binding:
         raise BotServiceError(
