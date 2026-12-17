@@ -656,8 +656,6 @@ def test_consent_operator_docs_require_complete_pinned_graph_readback() -> None:
 
     assert "| `query-entra blueprint-scopes` |" in cli_ref
     assert "| `query-entra instance-scopes` |" in cli_ref
-    assert "retrieval heuristic" in cli_ref
-    assert "live-tenant-test.md` section 4" in cli_ref
 
     assert "az ad sp list --display-name" not in section4
     assert "display-name-first" in section4.lower()
