@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shlex
@@ -9,9 +10,18 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from test_bot_service import TEAMS_CHANNEL_URL, FakeRunner, _write_sidecar
+
+from hermes_a365.bot_service import build_parser
+from hermes_a365.bot_service import run as run_bot_service
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QUICKSTART_PATH = REPO_ROOT / "docs" / "quickstart-path-b.md"
+LIVE_TENANT_PATH = REPO_ROOT / "references" / "live-tenant-test.md"
+BOT_ARM_PLACEHOLDER = (
+    "/subscriptions/<subscription-id>/resourceGroups/<resource-group>/providers/"
+    "Microsoft.BotService/botServices/<bot-name>"
+)
 
 ALLOWED_CHANGESET_PATHS = frozenset(
     {
@@ -282,3 +292,86 @@ def test_t005_changeset_touches_only_allowed_paths() -> None:
 
     # Allowed new test module is accepted even when untracked (already tracked here).
     assert "tests/test_quickstart_path_b_confirm_bot_target.py" in ALLOWED_CHANGESET_PATHS
+
+
+def _section_11_4(markdown: str) -> str:
+    start = markdown.find("### 11.4 — Enable the Microsoft Teams channel")
+    assert start != -1
+    end = markdown.find("### 11.5 —", start)
+    assert end != -1
+    return markdown[start:end]
+
+
+def _teams_repair_docs_text() -> str:
+    quickstart = read_quickstart()
+    repair_start = quickstart.find("**Teams channel repair:**")
+    assert repair_start != -1
+    return quickstart[repair_start:] + _section_11_4(LIVE_TENANT_PATH.read_text(encoding="utf-8"))
+
+
+def _enable_channel_apply_argv_from_docs() -> list[str]:
+    docs = _teams_repair_docs_text()
+    command = find_apply_command(
+        parse_complete_commands(docs),
+        "bot-service",
+        "enable-channel",
+    )
+    assert command is not None
+    parts = shlex.split(command)
+    while parts and parts[0] in {"hermes", "hermes-a365", "a365", "bot-service"}:
+        parts.pop(0)
+    assert parts[0] == "enable-channel"
+    normalized = " ".join(parts)
+    for placeholder in ("<bot-arm-resource-id>", "<arm-resource-id>"):
+        normalized = normalized.replace(placeholder, BOT_ARM_PLACEHOLDER)
+    return shlex.split(normalized)
+
+
+def test_teams_repair_docs_require_bound_target_and_commercial_arm_readback(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from hermes_a365 import bot_service as bot_service_module
+
+    repair_docs = _teams_repair_docs_text()
+    lower = repair_docs.lower()
+    assert "create --apply" in lower.replace("`", "")
+    assert "commercialdeployment" in lower
+    assert "deploymentenvironment" in lower
+    assert "acceptedterms" in lower
+    assert "isenabled" in lower
+    assert "--confirm-bot-target" in repair_docs
+    assert "put" in lower and "patch" in lower
+
+    argv = _enable_channel_apply_argv_from_docs()
+    assert "--confirm-bot-target" in argv
+    confirm_index = argv.index("--confirm-bot-target")
+    sidecar_path = _write_sidecar(tmp_path)
+    arm_id = json.loads(sidecar_path.read_text())["armResourceId"]
+    argv[confirm_index + 1] = arm_id
+    for index, token in enumerate(argv):
+        if token == "<display-name>":
+            argv[index] = "Hermes Inbox Helper"
+    if "--sidecar" not in argv:
+        argv.extend(["--sidecar", str(sidecar_path)])
+
+    runner = FakeRunner(
+        bot=FakeRunner._bot(),
+        teams=None,
+        forbid_msteams_create=True,
+    )
+    monkeypatch.setattr(bot_service_module, "SubprocessRunner", lambda: runner)
+
+    assert run_bot_service(build_parser().parse_args(argv)) == 0
+    put_calls = [c for c in runner.calls if c[:3] == ["az", "rest", "--method"] and c[3] == "PUT"]
+    assert len(put_calls) == 1
+    assert FakeRunner._arg(put_calls[0], "--url") == TEAMS_CHANNEL_URL
+
+    legacy_argv = [
+        token
+        for i, token in enumerate(argv)
+        if i not in {confirm_index, confirm_index + 1}
+    ]
+    runner.calls.clear()
+    assert run_bot_service(build_parser().parse_args(legacy_argv)) == 1
+    assert runner.calls == []

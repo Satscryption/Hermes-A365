@@ -1580,20 +1580,32 @@ Chat (and classic Teams) route activities to `/api/messages`. Per
 channel added under **Channels**."
 
 For normal operator walks this is already handled by
-`bot-service create --apply` in §11.3. If you need to repair or re-sync
-the channel later, use the wrapper:
+`bot-service create --apply` in §11.3.
+
+**Missing sidecar recovery:** When the bot resource already exists in Azure
+but `a365.bot-service.config.json` was never written (or was removed),
+re-run **`bot-service create --apply`** with the same `--agent-name`,
+resource group, endpoint, and BF app pins. The wrapper reconciles the
+existing bot, enforces a strict Teams channel readback, then writes the
+sidecar at mode 0600.
+
+**Bound-sidecar repair:** Plan first (no `--apply`), copy
+`--confirm-bot-target` from the dry-run **Re-run with ...** line, then
+apply. Schema v1 sidecars also require `--confirm-legacy-binding` equal
+to `--agent-name`.
 
 ```bash
 hermes-a365 bot-service enable-channel \
     --agent-name "<display-name>" \
     --channel msteams \
+    --confirm-bot-target <bot-arm-resource-id> \
     --apply
 ```
 
 Re-running is safe: it reports the channel as already enabled and keeps
 `a365.bot-service.config.json::channelsEnabled` in sync. The wrapper
-also reapplies the terms PATCH when the channel exists but
-`acceptedTerms` or `isEnabled` is false.
+also reapplies terms or enablement when readback shows
+`acceptedTerms`, `isEnabled`, or `deploymentEnvironment` out of contract.
 
 Under the hood, the wrapper first runs the preview Teams-channel
 command:
@@ -1608,25 +1620,35 @@ az bot msteams create \
 2026-05-14 surfaced a load-bearing finding: the channel provisions
 with `acceptedTerms: false`, and **Microsoft holds all traffic on the
 channel until the publishing terms are accepted**. The Azure CLI does
-NOT expose an `--accepted-terms` (or equivalent) flag, so the wrapper
-then applies the direct ARM PATCH:
+NOT expose an `--accepted-terms` (or equivalent) flag.
+
+**Manual ARM repair** (when not using the wrapper): pin the subscription
+(`az account set --subscription <subscription-id>`), confirm whether the
+`MsTeamsChannel` child exists, then:
+
+- **Child absent** — `az rest --method PUT` with API version `2022-09-15`
+  and body properties
+  `isEnabled: true`, `acceptedTerms: true`, `enableCalling: false`,
+  `deploymentEnvironment: "CommercialDeployment"`.
+- **Child present but terms/enablement/environment wrong** — same property
+  bundle via **PATCH**.
 
 ```bash
 SUB=<subscription-id>
-RG=<azure-rg>
-BOT=<azure-bot-name>
-az rest --method PATCH \
-    --url "https://management.azure.com/subscriptions/${SUB}/resourceGroups/${RG}/providers/Microsoft.BotService/botServices/${BOT}/channels/MsTeamsChannel?api-version=2022-09-15" \
-    --headers "Content-Type=application/json" \
-    --body '{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"acceptedTerms":true,"isEnabled":true,"deploymentEnvironment":"CommercialDeployment"}}}'
+RG=<resource-group>
+BOT=<bot-name>
+CHANNEL_URL="https://management.azure.com/subscriptions/${SUB}/resourceGroups/${RG}/providers/Microsoft.BotService/botServices/${BOT}/channels/MsTeamsChannel?api-version=2022-09-15"
+COMMERCIAL_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"enableCalling":false,"deploymentEnvironment":"CommercialDeployment"}}}'
+# PUT when the child is absent; PATCH when it exists but needs repair:
+az rest --method PATCH --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$COMMERCIAL_BODY"
 ```
 
-Without this PATCH the operator's bot endpoint will never see Path B
-traffic and there is **no error surfaced anywhere** — Direct Line
-probes silently return `BotError / Failed to send activity / 403` and
-Test in Web Chat shows nothing. If you perform raw Azure repair steps
-instead of the wrapper, you must run both `az bot msteams create` and
-the PATCH.
+Without acceptable terms **and** `deploymentEnvironment: CommercialDeployment`
+the bot endpoint will never see Path B traffic and there is **no error
+surfaced anywhere** — Direct Line probes silently return
+`BotError / Failed to send activity / 403` and Test in Web Chat shows
+nothing. If you perform raw Azure repair steps instead of the wrapper,
+run `az bot msteams create` when appropriate, then PUT or PATCH as above.
 
 ⚠️ **Preview status.** `az bot msteams` is in Azure CLI **Preview** per
 the [reference](https://learn.microsoft.com/en-us/cli/azure/bot/msteams).
@@ -1635,10 +1657,12 @@ path (Azure Portal → your Bot resource → Channels → Microsoft Teams)
 is the GA fallback and accepts terms in the same UI gesture as the
 channel-add.
 
-Verify (look for `acceptedTerms: true` AND `isEnabled: true`):
+Verify readback requires `acceptedTerms: true`, `isEnabled: true`, **and**
+`deploymentEnvironment: "CommercialDeployment"` (booleans alone are not
+sufficient):
 
 ```bash
-az bot msteams show --resource-group <azure-rg> --name <azure-bot-name>
+az bot msteams show --resource-group <resource-group> --name <bot-name>
 ```
 
 Optional: enable calling on the channel if your agent needs Teams
@@ -1994,7 +2018,7 @@ Copilot Chat surfacing, sibling to this validation work).
 | 1 | §11.2 | `Microsoft.BotService` resource provider ships `NotRegistered` on fresh Azure subscriptions; `az bot create` fails until it's registered. No upstream error message guides operators toward the fix. | §11.2 patched with `az provider register --namespace Microsoft.BotService --wait` as a prereq. Slice 20a `bot-service verify` should probe; `bot-service create --apply` should auto-register. |
 | 2 | §11.3 | `az group create --location global` (anticipated by #28's draft) is invalid; resource-group `--location` is a regional spec (`westeurope`, `eastus`, `uksouth`, …). The bot resource itself stays `--location global` per Bot Service convention; RG region is metadata-only. | §11.3 patched: `--location <region>` on the group, `--location global` on the bot. `<region>` added as a recorded variable in §11.2. |
 | 3 | §11.3 | `az bot create` auto-enables `webchat` + `directline` channels at creation; only `msteams` needs an explicit `az bot msteams create`. Useful operationally — WebChatChannel / Direct Line API can work the moment the bot exists, but the Azure Portal **Test in Web Chat** blade is not authoritative after finding 18. | §11.3 verify-step note added; §11.8 now prefers a programmatic Direct Line/WebChatChannel probe for the gate. |
-| 4 | §11.4 | **`az bot msteams create` is incomplete.** Channel provisions with `acceptedTerms: false`, and Microsoft holds **all** traffic on terms-unaccepted channels with no surfaced error. The CLI exposes no `--accepted-terms`-shaped flag; only the Azure portal UI or an ARM PATCH on `properties.properties.acceptedTerms` sets it. Confirmed root cause of "no traffic to gateway despite correct endpoint" during the 2026-05-14 walk. | §11.4 patched with the ARM PATCH recipe. Slice 20a `bot-service create --apply` MUST follow `az bot msteams create` with this PATCH or operators hit the same dead end. Filed as the headline operator-ergonomics finding. |
+| 4 | §11.4 | **`az bot msteams create` is incomplete.** Channel provisions with `acceptedTerms: false`, and Microsoft holds **all** traffic on terms-unaccepted channels with no surfaced error. The CLI exposes no `--accepted-terms`-shaped flag; only the Azure portal UI or an ARM PATCH on `properties.properties.acceptedTerms` sets it. Confirmed root cause of "no traffic to gateway despite correct endpoint" during the 2026-05-14 walk. | §11.4 patched with the ARM PATCH recipe (historical observation above). **Active repair:** missing sidecar → `bot-service create --apply` rerun; bound sidecar → `enable-channel --apply --confirm-bot-target <bot-arm-resource-id>`; manual PUT/PATCH + readback for `isEnabled`, `acceptedTerms`, and `CommercialDeployment` (see §11.4). Slice 20a `bot-service create --apply` applies commercial Teams provisioning or operators hit the same dead end. |
 | 5 | §11.6 | `pipx install hermes-a365` lands an older binary at `~/.local/bin/hermes-a365` (no `--copilot-chat` flag) that PATH-shadows the Hermes venv install (v0.5.2+). `which hermes-a365` returns the wrong one. | §11.6 patched with explicit venv-binary invocation note. Small wrapper packaging clarification worth folding into README's install section. |
 | 6 | §11.6 | `--copilot-chat` transformer strips `agenticUserTemplates` from `manifest.json` but leaves the sibling `agenticUserTemplateManifest.json` file inside the zip. Microsoft tolerates the leftover (uploads work), but it's dead weight in a Custom Engine Agent zip. | Small slice-19u-a polish item; note added inline in §11.6. |
 | 7 | §11.6 | Wrapper's post-publish console message says "Teams Admin Center → Manage apps → Upload" but the actual destination (resolved in §11.7 below) is MAC → Agents → Upload custom agent. Three-way doc drift: GA CLI says one thing, our wrapper another, Microsoft's transcribed doc a third. | §11.7 resolved the canonical destination; small slice-19u-a polish item to update the wrapper's post-publish text. |
