@@ -229,8 +229,28 @@ Admin Centre upload and per-user activation.
 The agent display name is required as the positional argument unless
 `--print-url-only` is used. Renders the admin-consent URL from
 `templates/consent-url.txt.j2`, opens it in the default browser (unless
-`--no-open`), then polls `a365 query-entra blueprint-scopes` every 5 s up
-to a 5 min timeout. Idempotent; re-running after grant is a no-op.
+`--no-open`), then polls Microsoft Graph `oauth2PermissionGrants` on the
+blueprint service principal until the exact eight delegated scopes are
+proven on a single `AllPrincipals` row for Microsoft Graph
+(`00000003-0000-0000-c000-000000000000`), with active-tenant binding
+rechecked during polling. Preflight resolves blueprint and Graph service
+principals by **application id** (`appId eq '…'`), not display-name search.
+With `--print-url-only`, prints the URL and exits `0` without Azure or Graph
+calls; that exit `0` does not prove a grant. In the default polling path, exit
+`0` when that delegated grant is proven and the active `az` tenant still
+matches the profile `A365_TENANT_ID`; `1` when trustworthy reads stayed
+pending through the poll timeout (including a missing `AllPrincipals` row or
+a proper subset of the eight scopes); `2` when verification is unavailable or
+untrustworthy, input is invalid, tenants mismatch, access is denied, Graph
+returns a malformed or paged collection page, duplicate Graph `AllPrincipals`
+rows, a wrong `clientId`, malformed grant rows, or scopes outside the
+expected eight-scope set. Requires the Azure CLI session to already hold
+delegated read access for applications and service principals plus delegated
+permission grants (see the Graph read hint in `entra_state.py`). Manual
+belt-and-braces reads: `references/live-tenant-test.md` §4. Idempotent; after
+a proven grant, a re-run exits `0` on the first successful Graph read while
+still printing the admin-consent URL and opening the browser unless `--no-open`
+is passed.
 
 ### `hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> [...]`
 
@@ -296,8 +316,10 @@ components only:
 
 - `local_config`     — parent `~/.hermes/.env` (and per-agent .env if a
   slug is given) parseable + required keys present.
-- `blueprint_scopes` — `a365 query-entra blueprint-scopes` for the
-  agent's blueprint.
+- `blueprint_scopes` — `a365 query-entra blueprint-scopes` retrieval
+  heuristic for the agent's blueprint (an `ok` row reflects that CLI read,
+  not Microsoft Graph delegated-grant proof — use `hermes a365 consent` or
+  runbook §4 for grant verification).
 - `instance_scopes`  — `a365 query-entra instance-scopes` for the
   agent's instance.
 - `activity_bridge`  — local PID-file probe (only when a slug is given

@@ -49,7 +49,7 @@ import json
 import os
 import re
 import subprocess
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -90,6 +90,7 @@ _CAST_SELECT = "id,appId,displayName,signInAudience,uniqueName"
 _SP_SELECT = "id,appId"
 _ROLE_SELECT = "id,resourceId,appRoleId"
 _OAUTH_SELECT = "id,resourceId"
+_CONSENT_GRANT_SELECT = "clientId,resourceId,consentType,principalId,scope"
 _RESOURCE_SELECT = "appId"
 # Resource appIds. Graph admin consent is what ``setup blueprint`` writes.
 # The other three are what ``setup permissions bot`` writes. A delegated
@@ -446,6 +447,42 @@ def oauth2_permission_grants_url(service_principal_id: str) -> str:
         f"https://{_GRAPH_HOST}/v1.0/oauth2PermissionGrants?{filter_query}"
         f"&{_select_query(_OAUTH_SELECT)}"
     )
+
+
+def blueprint_consent_grants_url(blueprint_sp_id: str) -> str:
+    canonical = str(UUID(blueprint_sp_id))
+    return (
+        f"https://{_GRAPH_HOST}/v1.0/servicePrincipals/{canonical}/oauth2PermissionGrants"
+        f"?{_select_query(_CONSENT_GRANT_SELECT)}"
+    )
+
+
+def assert_consent_read_url(url: str, *, allowed: frozenset[str]) -> None:
+    parts = urlsplit(url)
+    if parts.scheme != "https" or parts.netloc != _GRAPH_HOST:
+        raise EntraStateError("refusing a non-Graph URL during consent state read.")
+    if parts.fragment:
+        raise EntraStateError("refusing a Graph consent read with a fragment.")
+    path = parts.path
+    if _FORBIDDEN_URL_RE.search(path):
+        raise EntraStateError(
+            "refusing a Graph consent read that asks for credentials or tokens."
+        )
+    select = _query_select(parts.query) if parts.query else None
+    if select is not None and any(_FORBIDDEN_URL_RE.search(field) for field in select):
+        raise EntraStateError(
+            "refusing a Graph consent read that asks for credentials or tokens."
+        )
+    if url not in allowed:
+        raise EntraStateError(
+            "refusing a Graph consent read outside the exact consent allowlist."
+        )
+
+
+@dataclass(frozen=True)
+class BlueprintConsentPrincipals:
+    blueprint_sp_id: str
+    graph_sp_id: str
 
 
 def service_principal_by_id_url(object_id: str) -> str:
@@ -950,6 +987,112 @@ def _service_principal_id(graph_get: GraphGet, app_id: str) -> tuple[str, SpStat
     if len(parsed) > 1:
         return "", "ambiguous", ""
     return parsed[0], "found", ""
+
+
+def _consent_graph_payload(graph_get: GraphGet, url: str, *, allowed: frozenset[str]) -> Any:
+    assert_consent_read_url(url, allowed=allowed)
+    try:
+        payload = graph_get(url)
+    except EntraStateError:
+        raise
+    except Exception as exc:
+        raise EntraStateError(
+            f"Graph read failed ({redact(str(exc))}). Refusing to verify consent."
+        ) from exc
+    if payload is not None and not isinstance(payload, dict):
+        raise EntraStateError("Graph read returned a non-object; refusing to verify consent.")
+    return payload
+
+
+def _consent_sp_object_id(graph_get: GraphGet, app_id: str, *, allowed: frozenset[str]) -> str:
+    canon = str(UUID(app_id))
+    rows = _collection(
+        _consent_graph_payload(
+            graph_get, service_principals_by_app_id_url(canon), allowed=allowed
+        ),
+        what="service principals",
+    )
+    ids: list[str] = []
+    for row in rows:
+        if _require_guid(row.get("appId"), what="service principal appId") != canon:
+            raise EntraStateError(
+                "Graph returned a service principal for a different appId; "
+                "refusing to verify consent."
+            )
+        ids.append(_require_guid(row.get("id"), what="service principal id"))
+    if not ids:
+        raise EntraStateError(
+            f"no service principal found for application {canon}; refusing to verify consent."
+        )
+    if len(ids) > 1:
+        raise EntraStateError(
+            f"multiple service principals found for application {canon}; "
+            "refusing to verify consent."
+        )
+    return ids[0]
+
+
+def resolve_blueprint_consent_principals(
+    graph_get: GraphGet, blueprint_app_id: str
+) -> BlueprintConsentPrincipals:
+    app_id = str(UUID(blueprint_app_id))
+    allowed = frozenset(
+        (service_principals_by_app_id_url(app_id), service_principals_by_app_id_url(_GRAPH_APP_ID))
+    )
+    return BlueprintConsentPrincipals(
+        blueprint_sp_id=_consent_sp_object_id(graph_get, app_id, allowed=allowed),
+        graph_sp_id=_consent_sp_object_id(graph_get, _GRAPH_APP_ID, allowed=allowed),
+    )
+
+
+def has_blueprint_graph_consent(
+    graph_get: GraphGet,
+    blueprint_sp_id: str,
+    graph_sp_id: str,
+    expected_scopes: Sequence[str],
+) -> bool:
+    scope_items = tuple(expected_scopes)
+    if not scope_items or not all(isinstance(s, str) and s for s in scope_items):
+        raise EntraStateError("expected_scopes must be a non-empty sequence of scope names.")
+    expected_set = frozenset(scope_items)
+    bp_sp, gr_sp = str(UUID(blueprint_sp_id)), str(UUID(graph_sp_id))
+    allowed = frozenset({blueprint_consent_grants_url(bp_sp)})
+    rows = _collection(
+        _consent_graph_payload(graph_get, blueprint_consent_grants_url(bp_sp), allowed=allowed),
+        what="oauth2 permission grants",
+    )
+    graph_admin: list[str] = []
+    for row in rows:
+        if _require_guid(row.get("clientId"), what="oauth2 grant clientId") != bp_sp:
+            raise EntraStateError(
+                "oauth2 permission grant clientId did not match the blueprint service "
+                "principal; refusing to verify consent."
+            )
+        resource = _require_guid(row.get("resourceId"), what="oauth2 grant resourceId")
+        kind = row.get("consentType")
+        if kind not in ("AllPrincipals", "Principal"):
+            raise EntraStateError("unexpected oauth2 permission grant consentType.")
+        if kind == "AllPrincipals":
+            if "principalId" not in row or row.get("principalId") is not None:
+                raise EntraStateError("AllPrincipals oauth2 grant must have principalId null.")
+        elif "principalId" not in row or row.get("principalId") is None:
+            raise EntraStateError("Principal oauth2 grant must include a user principalId.")
+        else:
+            _require_guid(row.get("principalId"), what="oauth2 grant principalId")
+        if not isinstance(row.get("scope"), str):
+            raise EntraStateError("oauth2 permission grant scope was missing or not a string.")
+        if kind == "AllPrincipals" and resource == gr_sp:
+            graph_admin.append(row["scope"])
+    if not graph_admin:
+        return False
+    if len(graph_admin) > 1:
+        raise EntraStateError("multiple Graph AllPrincipals oauth2 grants; refusing to verify.")
+    granted = set(graph_admin[0].split())
+    if granted == set(expected_set):
+        return True
+    if granted < set(expected_set):
+        return False
+    raise EntraStateError("Graph admin consent includes scopes outside the expected set.")
 
 
 def _grant_rows(
