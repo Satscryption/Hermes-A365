@@ -342,6 +342,23 @@ def test_teams_repair_docs_require_bound_target_and_commercial_arm_readback(
     assert "isenabled" in lower
     assert "--confirm-bot-target" in repair_docs
     assert "put" in lower and "patch" in lower
+    assert "--subscription-id" in repair_docs
+    assert "--bot-name" in repair_docs
+    assert "<agent-slug>-bot" in repair_docs
+    assert "fails closed" in lower
+    section_11_4 = _section_11_4(LIVE_TENANT_PATH.read_text(encoding="utf-8"))
+    section_lower = section_11_4.lower()
+    put_line = patch_line = ""
+    for line in section_11_4.splitlines():
+        if line.startswith("PUT_BODY="):
+            put_line = line
+        if line.startswith("PATCH_BODY="):
+            patch_line = line
+    assert put_line and patch_line
+    assert "enableCalling" in put_line
+    assert "enableCalling" not in patch_line
+    assert "run `az bot msteams create` when appropriate" not in section_11_4
+    assert "az bot msteams show" in section_lower
 
     argv = _enable_channel_apply_argv_from_docs()
     assert "--confirm-bot-target" in argv

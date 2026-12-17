@@ -1585,9 +1585,11 @@ For normal operator walks this is already handled by
 **Missing sidecar recovery:** When the bot resource already exists in Azure
 but `a365.bot-service.config.json` was never written (or was removed),
 re-run **`bot-service create --apply`** with the same `--agent-name`,
-resource group, endpoint, and BF app pins. The wrapper reconciles the
-existing bot, enforces a strict Teams channel readback, then writes the
-sidecar at mode 0600.
+`--subscription-id`, and `--bot-name` as the existing bot (or the derived
+`<agent-slug>-bot` name when you did not pass a `--bot-name` override),
+plus the same resource group, endpoint, and BF app pins. The wrapper
+reconciles the existing bot, enforces a strict Teams channel readback,
+then writes the sidecar at mode 0600.
 
 **Bound-sidecar repair:** Plan first (no `--apply`), copy
 `--confirm-bot-target` from the dry-run **Re-run with ...** line, then
@@ -1604,17 +1606,18 @@ hermes-a365 bot-service enable-channel \
 
 Re-running is safe: it reports the channel as already enabled and keeps
 `a365.bot-service.config.json::channelsEnabled` in sync. The wrapper
-also reapplies terms or enablement when readback shows
-`acceptedTerms`, `isEnabled`, or `deploymentEnvironment` out of contract.
+PATCHes only when readback shows `acceptedTerms` or `isEnabled` is not
+boolean `true` (that PATCH also sets
+`deploymentEnvironment: "CommercialDeployment"`). If both booleans are
+already `true` but `deploymentEnvironment` is missing or not
+`"CommercialDeployment"`, apply fails closed without PATCHing or
+rewriting the sidecar — use the manual ARM PATCH below and confirm all
+three fields in readback.
 
-Under the hood, the wrapper first runs the preview Teams-channel
-command:
-
-```bash
-az bot msteams create \
-    --resource-group <azure-rg> \
-    --name <azure-bot-name>
-```
+Under the hood, the wrapper runs `az bot msteams show`. When that show
+is not found, it provisions the channel with an ARM `PUT`. When the
+channel exists but `acceptedTerms` or `isEnabled` is not boolean `true`,
+it repairs with an ARM `PATCH`. It does not run `az bot msteams create`.
 
 ⚠️ **`az bot msteams create` is incomplete on its own.** Phase 2 walk
 2026-05-14 surfaced a load-bearing finding: the channel provisions
@@ -1630,25 +1633,28 @@ NOT expose an `--accepted-terms` (or equivalent) flag.
   and body properties
   `isEnabled: true`, `acceptedTerms: true`, `enableCalling: false`,
   `deploymentEnvironment: "CommercialDeployment"`.
-- **Child present but terms/enablement/environment wrong** — same property
-  bundle via **PATCH**.
+- **Child present but terms, enablement, or deployment environment wrong**
+  — `az rest --method PATCH` with body properties `isEnabled: true`,
+  `acceptedTerms: true`, and
+  `deploymentEnvironment: "CommercialDeployment"` only (omit
+  `enableCalling` so existing calling settings are not overwritten).
 
 ```bash
 SUB=<subscription-id>
 RG=<resource-group>
 BOT=<bot-name>
 CHANNEL_URL="https://management.azure.com/subscriptions/${SUB}/resourceGroups/${RG}/providers/Microsoft.BotService/botServices/${BOT}/channels/MsTeamsChannel?api-version=2022-09-15"
-COMMERCIAL_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"enableCalling":false,"deploymentEnvironment":"CommercialDeployment"}}}'
-# PUT when the child is absent; PATCH when it exists but needs repair:
-az rest --method PATCH --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$COMMERCIAL_BODY"
+PUT_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"enableCalling":false,"deploymentEnvironment":"CommercialDeployment"}}}'
+PATCH_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"deploymentEnvironment":"CommercialDeployment"}}}'
+az rest --method PUT --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$PUT_BODY"
+az rest --method PATCH --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$PATCH_BODY"
 ```
 
 Without acceptable terms **and** `deploymentEnvironment: CommercialDeployment`
 the bot endpoint will never see Path B traffic and there is **no error
 surfaced anywhere** — Direct Line probes silently return
 `BotError / Failed to send activity / 403` and Test in Web Chat shows
-nothing. If you perform raw Azure repair steps instead of the wrapper,
-run `az bot msteams create` when appropriate, then PUT or PATCH as above.
+nothing.
 
 ⚠️ **Preview status.** `az bot msteams` is in Azure CLI **Preview** per
 the [reference](https://learn.microsoft.com/en-us/cli/azure/bot/msteams).

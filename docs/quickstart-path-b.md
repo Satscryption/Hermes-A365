@@ -186,7 +186,7 @@ hermes a365 bot-service create \
 
 Omitted `--appid`, `--tenant-id`, or `--subscription-id` are read from `~/.hermes/.env` and `az` context when set. The wrapper registers `Microsoft.BotService`, creates or reconciles the bot resource, enables the Microsoft Teams channel, and applies publishing terms — detail in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.3–§11.4**.
 
-**Teams channel repair:** If the Azure bot exists but `a365.bot-service.config.json` is missing, rerun **`bot-service create --apply`** with the same parent pins (`--agent-name`, resource group, endpoint, BF app). The wrapper readbacks a healthy Teams channel (`isEnabled`, `acceptedTerms`, `deploymentEnvironment: CommercialDeployment`) and writes the sidecar. With a bound sidecar, plan then apply **`bot-service enable-channel`** using **`--confirm-bot-target <bot-arm-resource-id>`** (schema v1 sidecars also need **`--confirm-legacy-binding "<display-name>"`**):
+**Teams channel repair:** If the Azure bot exists but `a365.bot-service.config.json` is missing, rerun **`bot-service create --apply`** with the same parent pins (`--agent-name`, `--subscription-id`, `--bot-name` or the derived `<agent-slug>-bot` when no override was used, resource group, endpoint, BF app). The wrapper readbacks a healthy Teams channel (`isEnabled`, `acceptedTerms`, `deploymentEnvironment: CommercialDeployment`) and writes the sidecar. With a bound sidecar, plan then apply **`bot-service enable-channel`** using **`--confirm-bot-target <bot-arm-resource-id>`** (schema v1 sidecars also need **`--confirm-legacy-binding "<display-name>"`**):
 
 ```bash
 hermes a365 bot-service enable-channel \
