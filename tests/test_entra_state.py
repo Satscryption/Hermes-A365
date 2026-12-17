@@ -14,6 +14,7 @@ from urllib.parse import parse_qs, unquote
 
 import pytest
 
+from hermes_a365.consent import BLUEPRINT_GRAPH_DELEGATED_SCOPES
 from hermes_a365.entra_state import (
     GRAPH_READ_PERMISSION_HINT,
     EntraStateError,
@@ -22,17 +23,22 @@ from hermes_a365.entra_state import (
     _app_by_id,
     _confirm_blueprint,
     applications_by_display_name_url,
+    assert_consent_read_url,
     assert_registration_read_url,
+    blueprint_consent_grants_url,
     blueprint_display_name,
     confirmed_created_app_id,
     decide_registration,
     graph_get_from_mutator,
+    has_blueprint_graph_consent,
     identity_display_name,
     load_anchor_app_id,
     read_registration_snapshot,
     record_ownership_anchor,
     redact,
     registration_slug,
+    resolve_blueprint_consent_principals,
+    service_principals_by_app_id_url,
 )
 from hermes_a365.register import RegisterError, RegisterInputs, apply_register_plan
 
@@ -50,6 +56,23 @@ OBS_APP = "9b975845-388f-4429-889e-eab1ef63949c"
 MCP_APP = "99999999-9999-9999-9999-999999999999"
 GRAPH_APP = "00000003-0000-0000-c000-000000000000"
 ROLE = "8f71190c-00c8-461d-a63b-f74abde9ba52"
+USER_PRINCIPAL = "55555555-5555-5555-5555-555555555555"
+OTHER_RESOURCE_SP = "66666666-6666-6666-6666-666666666666"
+OTHER_RESOURCE_APP = "77777777-7777-7777-7777-777777777777"
+FULL_GRAPH_SCOPE = " ".join(BLUEPRINT_GRAPH_DELEGATED_SCOPES)
+
+
+def _consent_preflight_allowed(blueprint_app_id: str = APP) -> frozenset[str]:
+    return frozenset(
+        {
+            service_principals_by_app_id_url(blueprint_app_id),
+            service_principals_by_app_id_url(GRAPH_APP),
+        }
+    )
+
+
+def _consent_poll_allowed(blueprint_sp_id: str = SP) -> frozenset[str]:
+    return frozenset({blueprint_consent_grants_url(blueprint_sp_id)})
 
 
 def _app(
@@ -1102,3 +1125,422 @@ def test_graph_app_shape_is_the_fields_we_read() -> None:
         is_agent_blueprint=True,
     )
     assert not hasattr(app, "passwordCredentials")
+
+
+def _all_principals_row(
+    *,
+    client_id: str = SP,
+    resource_id: str = GRAPH_SP,
+    scope: str = FULL_GRAPH_SCOPE,
+) -> dict[str, Any]:
+    return {
+        "clientId": client_id,
+        "resourceId": resource_id,
+        "consentType": "AllPrincipals",
+        "principalId": None,
+        "scope": scope,
+    }
+
+
+def _principal_row(
+    *,
+    client_id: str = SP,
+    resource_id: str = GRAPH_SP,
+    scope: str = "Mail.ReadWrite",
+    principal_id: str = USER_PRINCIPAL,
+) -> dict[str, Any]:
+    return {
+        "clientId": client_id,
+        "resourceId": resource_id,
+        "consentType": "Principal",
+        "principalId": principal_id,
+        "scope": scope,
+    }
+
+
+class ConsentReadRouter:
+    def __init__(
+        self,
+        responses: list[tuple[str, dict[str, Any] | None]],
+        *,
+        preflight: bool,
+        blueprint_app_id: str = APP,
+        blueprint_sp_id: str = SP,
+    ) -> None:
+        self.responses = responses
+        self.preflight = preflight
+        self.blueprint_app_id = blueprint_app_id
+        self.blueprint_sp_id = blueprint_sp_id
+        self.urls: list[str] = []
+
+    def _allowed(self) -> frozenset[str]:
+        if self.preflight:
+            return _consent_preflight_allowed(self.blueprint_app_id)
+        return _consent_poll_allowed(self.blueprint_sp_id)
+
+    def __call__(self, url: str) -> dict[str, Any] | None:
+        assert_consent_read_url(url, allowed=self._allowed())
+        self.urls.append(url)
+        for needle, body in self.responses:
+            if needle in url:
+                return body
+        raise AssertionError(f"unexpected consent Graph URL {url}")
+
+
+class TestConsentReadGuards:
+    def test_grant_url_uses_exact_projection(self) -> None:
+        url = blueprint_consent_grants_url(SP)
+        assert_consent_read_url(url, allowed=_consent_poll_allowed(SP))
+        assert "$select=clientId,resourceId,consentType,principalId,scope" in url
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://graph.microsoft.com/v1.0/servicePrincipals/x/oauth2PermissionGrants?$select=clientId",
+            "https://evil.example/v1.0/servicePrincipals/x/oauth2PermissionGrants",
+            blueprint_consent_grants_url(SP).replace("$select=", "$select=id,"),
+            blueprint_consent_grants_url(SP) + "#frag",
+            "https://graph.microsoft.com/v1.0/servicePrincipals/"
+            f"{SP}/oauth2PermissionGrants?$select=passwordCredentials",
+            service_principals_by_app_id_url(APP).replace(
+                "$select=id,appId", "$select=id,passwordCredentials"
+            ),
+        ],
+    )
+    def test_rejects_off_shape_reads(self, url: str) -> None:
+        allowed = _consent_poll_allowed(SP) | _consent_preflight_allowed(APP)
+        with pytest.raises(EntraStateError):
+            assert_consent_read_url(url, allowed=allowed)
+
+    def test_rejects_next_link_before_transport(self) -> None:
+        next_url = (
+            "https://graph.microsoft.com/v1.0/servicePrincipals/"
+            f"{SP}/oauth2PermissionGrants?$skiptoken=abc"
+            "&$select=clientId,resourceId,consentType,principalId,scope"
+        )
+        with pytest.raises(EntraStateError):
+            assert_consent_read_url(next_url, allowed=_consent_poll_allowed(SP))
+
+    def test_preflight_rejects_grant_url(self) -> None:
+        with pytest.raises(EntraStateError):
+            assert_consent_read_url(
+                blueprint_consent_grants_url(SP),
+                allowed=_consent_preflight_allowed(APP),
+            )
+
+
+class TestResolveBlueprintConsentPrincipals:
+    def test_happy_path(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (APP, {"value": [{"id": SP, "appId": APP}]}),
+                (GRAPH_APP, {"value": [{"id": GRAPH_SP, "appId": GRAPH_APP}]}),
+            ],
+            preflight=True,
+        )
+        result = resolve_blueprint_consent_principals(router, APP)
+        assert result.blueprint_sp_id == SP
+        assert result.graph_sp_id == GRAPH_SP
+        assert len(router.urls) == 2
+
+    def test_missing_service_principal_raises(self) -> None:
+        router = ConsentReadRouter(
+            [("servicePrincipals?", {"value": []})],
+            preflight=True,
+        )
+        with pytest.raises(EntraStateError, match="no service principal"):
+            resolve_blueprint_consent_principals(router, APP)
+
+    def test_ambiguous_service_principal_raises(self) -> None:
+        body = {
+            "value": [
+                {"id": SP, "appId": APP},
+                {"id": OTHER, "appId": APP},
+            ]
+        }
+        router = ConsentReadRouter([("servicePrincipals?", body)], preflight=True)
+        with pytest.raises(EntraStateError, match="multiple service principals"):
+            resolve_blueprint_consent_principals(router, APP)
+
+    def test_mismatched_app_id_raises(self) -> None:
+        router = ConsentReadRouter(
+            [("servicePrincipals?", {"value": [{"id": SP, "appId": OTHER}]})],
+            preflight=True,
+        )
+        with pytest.raises(EntraStateError, match="different appId"):
+            resolve_blueprint_consent_principals(router, APP)
+
+    def test_invalid_sp_guid_raises(self) -> None:
+        router = ConsentReadRouter(
+            [("servicePrincipals?", {"value": [{"id": "not-a-guid", "appId": APP}]})],
+            preflight=True,
+        )
+        with pytest.raises(EntraStateError, match="not a GUID"):
+            resolve_blueprint_consent_principals(router, APP)
+
+    def test_unreadable_payload_raises(self) -> None:
+        router = ConsentReadRouter([("servicePrincipals?", None)], preflight=True)
+        with pytest.raises(EntraStateError, match="not trustworthy"):
+            resolve_blueprint_consent_principals(router, APP)
+
+    def test_paged_collection_raises(self) -> None:
+        body = {
+            "value": [{"id": SP, "appId": APP}],
+            "@odata.nextLink": blueprint_consent_grants_url(SP),
+        }
+        router = ConsentReadRouter([("servicePrincipals?", body)], preflight=True)
+        with pytest.raises(EntraStateError, match="paged"):
+            resolve_blueprint_consent_principals(router, APP)
+
+
+class TestHasBlueprintGraphConsent:
+    def test_empty_value_is_pending(self) -> None:
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": []})],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is False
+        )
+
+    def test_proper_subset_is_pending(self) -> None:
+        partial = " ".join(BLUEPRINT_GRAPH_DELEGATED_SCOPES[:3])
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [_all_principals_row(scope=partial)]})],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is False
+        )
+
+    def test_exact_scopes_with_principal_companion_is_true(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (
+                    "oauth2PermissionGrants",
+                    {
+                        "value": [
+                            _all_principals_row(),
+                            _principal_row(),
+                        ]
+                    },
+                )
+            ],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is True
+        )
+
+    def test_blueprint_graph_consent_ignores_other_resource_grants(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (
+                    "oauth2PermissionGrants",
+                    {
+                        "value": [
+                            _all_principals_row(),
+                            _all_principals_row(
+                                resource_id=OTHER_RESOURCE_SP,
+                                scope="Some.Scope",
+                            ),
+                        ]
+                    },
+                )
+            ],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is True
+        )
+
+    def test_principal_only_is_pending(self) -> None:
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [_principal_row(scope=FULL_GRAPH_SCOPE)]})],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is False
+        )
+
+    def test_other_resource_all_principals_only_is_pending(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (
+                    "oauth2PermissionGrants",
+                    {
+                        "value": [
+                            _all_principals_row(
+                                resource_id=OTHER_RESOURCE_SP,
+                                scope=FULL_GRAPH_SCOPE,
+                            )
+                        ]
+                    },
+                )
+            ],
+            preflight=False,
+        )
+        assert (
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+            is False
+        )
+
+    def test_duplicate_graph_admin_rows_raise(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (
+                    "oauth2PermissionGrants",
+                    {"value": [_all_principals_row(), _all_principals_row()]},
+                )
+            ],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="multiple Graph AllPrincipals"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_extra_scope_on_graph_admin_row_raises(self) -> None:
+        scope = f"{FULL_GRAPH_SCOPE} Extra.Scope"
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [_all_principals_row(scope=scope)]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="outside the expected"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_wrong_client_id_raises(self) -> None:
+        router = ConsentReadRouter(
+            [
+                (
+                    "oauth2PermissionGrants",
+                    {"value": [_all_principals_row(client_id=OTHER)]},
+                )
+            ],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="clientId did not match"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_all_principals_missing_principal_id_key_raises(self) -> None:
+        row = _all_principals_row()
+        del row["principalId"]
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [row]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="principalId null"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_all_principals_non_null_principal_id_raises(self) -> None:
+        row = _all_principals_row()
+        row["principalId"] = USER_PRINCIPAL
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [row]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="principalId null"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_principal_null_principal_id_raises(self) -> None:
+        row = _principal_row()
+        row["principalId"] = None
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [row]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="must include a user principalId"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_principal_invalid_principal_id_raises(self) -> None:
+        row = _principal_row(principal_id="bad")
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [row]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="not a GUID"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_non_string_scope_raises(self) -> None:
+        row = _all_principals_row()
+        row["scope"] = ["Mail.ReadWrite"]
+        router = ConsentReadRouter(
+            [("oauth2PermissionGrants", {"value": [row]})],
+            preflight=False,
+        )
+        with pytest.raises(EntraStateError, match="not a string"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_next_link_raises(self) -> None:
+        body = {
+            "value": [_all_principals_row()],
+            "@odata.nextLink": blueprint_consent_grants_url(SP) + "&$skiptoken=x",
+        }
+        router = ConsentReadRouter([("oauth2PermissionGrants", body)], preflight=False)
+        with pytest.raises(EntraStateError, match="paged"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_count_mismatch_raises(self) -> None:
+        body = {"value": [_all_principals_row()], "@odata.count": 2}
+        router = ConsentReadRouter([("oauth2PermissionGrants", body)], preflight=False)
+        with pytest.raises(EntraStateError, match=r"odata\.count"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_graph_denied_raises_not_pending(self) -> None:
+        denied = {
+            "error": {
+                "code": "Authorization_RequestDenied",
+                "message": "need DelegatedPermissionGrant.Read.All",
+            }
+        }
+        router = ConsentReadRouter([("oauth2PermissionGrants", denied)], preflight=False)
+        with pytest.raises(EntraStateError, match=r"Application\.Read\.All"):
+            has_blueprint_graph_consent(
+                router, SP, GRAPH_SP, BLUEPRINT_GRAPH_DELEGATED_SCOPES
+            )
+
+    def test_empty_expected_scopes_raises_before_transport(self) -> None:
+        calls: list[str] = []
+
+        def transport(url: str) -> dict[str, Any]:
+            calls.append(url)
+            return {"value": []}
+
+        with pytest.raises(EntraStateError, match="non-empty"):
+            has_blueprint_graph_consent(transport, SP, GRAPH_SP, ())
+        assert calls == []
