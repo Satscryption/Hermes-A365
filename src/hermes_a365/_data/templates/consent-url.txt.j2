@@ -1,13 +1,10 @@
-{# Admin consent URL for the A365 T2 confidential client.
-   Variables: tenant (str), app_id (str).
-   Builder: scripts/consent.py::render_consent_url.
+{# Blueprint admin-consent URL for the v2 OAuth endpoint.
+   Variables: tenant (URL-quoted path segment), query (pre-encoded query string).
+   Builder: hermes_a365.consent::render_consent_url.
 
-   Notes:
-   - Microsoft accepts both the v1 (`/adminconsent`) and v2 (`/v2.0/adminconsent`)
-     endpoints for delegated-permission admin consent. v0.1 uses v1 because
-     it doesn't require a `scope` parameter (the app's pre-configured delegated
-     scopes are consented to as a unit).
-   - No `state` or `redirect_uri` is included; the skill polls
-     `a365 query-entra --consent-status` rather than handling a redirect.
+   Requests the eight Microsoft Graph delegated permissions (Mail, Chat, User,
+   Sites, Files, ChannelMessage read/write/send) via scope-based admin consent.
+   The CLI renders this URL for an operator; it does not handle the Entra
+   redirect callback or store credentials.
 #}
-https://login.microsoftonline.com/{{ tenant }}/adminconsent?client_id={{ app_id }}
+https://login.microsoftonline.com/{{ tenant }}/v2.0/adminconsent?{{ query }}

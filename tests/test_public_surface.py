@@ -6,10 +6,12 @@ import ast
 import asyncio
 import json
 import re
+import shlex
 import subprocess
 import textwrap
 from argparse import Namespace
 from pathlib import Path
+from urllib.parse import unquote
 
 import pytest
 from test_register import EXPECTED_REGISTER_AITEAMMATE_REMOVED
@@ -623,3 +625,209 @@ def test_path_b_operator_guides_document_connector_scope_without_permission_prer
     for name, text in passages.items():
         for forbidden in _PATH_B_NEGATIVE_NEEDLES:
             assert forbidden not in text, f"{name} must not prescribe {forbidden!r}"
+
+
+_PLACEHOLDER_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_PLACEHOLDER_BLUEPRINT_APP = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_PLACEHOLDER_BLUEPRINT_SP = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+_PLACEHOLDER_GRAPH_SP = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+_MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
+_WALK_FILENAME_RE = re.compile(r"(?i)walk[-_][\w.-]+\.(md|json|yaml)")
+_PRIVATE_GUID_RE = re.compile(
+    r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b",
+    re.IGNORECASE,
+)
+_ALLOWED_PUBLIC_GUIDS = frozenset(
+    {
+        _MS_GRAPH_APP_ID.lower(),
+        "5a807f24-c9de-44ee-a3a7-329e88a00ffc",
+        "8578e004-a5c6-46e7-913e-12f58912df43",
+    }
+)
+def _section_az_rest_commands(section: str) -> list[str]:
+    blocks = re.findall(r"```bash\n(.*?)```", section, re.DOTALL)
+    commands: list[str] = []
+    for block in blocks:
+        if "az rest" not in block:
+            continue
+        for part in re.split(r"(?=az rest\b)", block):
+            part = part.strip()
+            if part.startswith("az rest"):
+                commands.append(part)
+    return commands
+
+
+def _numbered_section(text: str, heading_prefix: str) -> str:
+    pattern = re.compile(rf"^## {re.escape(heading_prefix)}.*$", re.MULTILINE)
+    match = pattern.search(text)
+    if match is None:
+        return ""
+    start = match.end()
+    next_heading = re.search(r"^## ", text[start:], re.MULTILINE)
+    end = start + next_heading.start() if next_heading else len(text)
+    return text[start:end]
+
+
+def _substitute_runbook_placeholders(command: str) -> str:
+    return (
+        command.replace("<BLUEPRINT_APP_ID>", _PLACEHOLDER_BLUEPRINT_APP)
+        .replace("<BLUEPRINT_SP_OBJECT_ID>", _PLACEHOLDER_BLUEPRINT_SP)
+        .replace("<GRAPH_SP_OBJECT_ID>", _PLACEHOLDER_GRAPH_SP)
+        .replace("\\$", "$")
+    )
+
+
+def _az_rest_argv(block: str) -> list[str]:
+    lines = [line.rstrip("\\").strip() for line in block.strip().splitlines()]
+    merged = " ".join(lines)
+    assert merged.startswith("az rest ")
+    return shlex.split(merged)
+
+
+def test_consent_operator_docs_require_complete_pinned_graph_readback() -> None:
+    from hermes_a365.consent import BLUEPRINT_GRAPH_DELEGATED_SCOPES
+    from hermes_a365.entra_state import (
+        EntraStateError,
+        blueprint_consent_grants_url,
+        has_blueprint_graph_consent,
+        resolve_blueprint_consent_principals,
+        service_principals_by_app_id_url,
+    )
+
+    skill = (REPO_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    cli_ref = (REPO_ROOT / "references" / "a365-cli-reference.md").read_text(
+        encoding="utf-8"
+    )
+    runbook = (REPO_ROOT / "references" / "live-tenant-test.md").read_text(
+        encoding="utf-8"
+    )
+    section4 = _numbered_section(runbook, "4. consent")
+    consent_skill = skill.split("### `hermes a365 consent`")[1].split(
+        "### `hermes a365 instance create"
+    )[0]
+
+    assert "grant set does not match" not in consent_skill
+    assert "proper subset of the eight scopes" in consent_skill
+    assert "missing `AllPrincipals` row" in consent_skill
+    assert "expected eight-scope set" in consent_skill
+    assert "scopes outside the" in consent_skill
+    assert "--print-url-only" in consent_skill
+    assert "without Azure or Graph" in consent_skill
+    assert "does not prove a grant" in consent_skill
+    assert "a no-op" not in consent_skill
+    assert "first successful Graph read" in consent_skill
+    assert "proper subset of the eight scopes" in section4
+    assert "does not prove a grant" in section4
+    wrapper_row8 = runbook.split("| 8 | `consent.py` |")[1].split("|\n")[0]
+    assert "oauth2PermissionGrants" in wrapper_row8
+    assert "polling now uses `query_blueprint_scopes`" not in wrapper_row8
+    assert "not `query_blueprint_scopes`" in wrapper_row8
+
+    assert "oauth2PermissionGrants" in skill
+    assert "00000003-0000-0000-c000-000000000000" in skill
+    assert "query-entra blueprint-scopes" not in skill.split("### `hermes a365 consent`")[1].split(
+        "### `hermes a365 instance create"
+    )[0]
+    status_chunk = skill.split("### `hermes a365 status")[1].split("### ")[0]
+    assert "retrieval" in status_chunk and "heuristic" in status_chunk
+    assert "not Microsoft Graph delegated-grant proof" in status_chunk
+    assert "Blueprint client secret on disk in plaintext" in skill
+    assert "--auto-recover-secret" in skill
+    assert "`hermes a365 doctor` exits 0" in skill
+    assert "blueprint_scopes ok" in skill
+
+    assert "| `query-entra blueprint-scopes` |" in cli_ref
+    assert "| `query-entra instance-scopes` |" in cli_ref
+
+    assert "az ad sp list --display-name" not in section4
+    assert "display-name-first" in section4.lower()
+    assert "MCP/bot permission" in section4
+    assert "@odata.nextLink" in section4
+    assert "--query value" in section4
+    for scope in BLUEPRINT_GRAPH_DELEGATED_SCOPES:
+        assert scope in section4
+    for field in (
+        "clientId",
+        "resourceId",
+        "consentType",
+        "principalId",
+        "scope",
+    ):
+        assert field in section4
+
+    for path, text in (
+        (REPO_ROOT / "SKILL.md", skill),
+        (REPO_ROOT / "references" / "live-tenant-test.md", section4),
+        (REPO_ROOT / "references" / "a365-cli-reference.md", cli_ref),
+    ):
+        assert not _WALK_FILENAME_RE.search(text), path.name
+        for found in _PRIVATE_GUID_RE.findall(text):
+            assert found.lower() in _ALLOWED_PUBLIC_GUIDS, f"unexpected GUID in {path.name}"
+
+    rest_blocks = _section_az_rest_commands(section4)
+    assert len(rest_blocks) == 3
+    argv_calls = [_az_rest_argv(_substitute_runbook_placeholders(b)) for b in rest_blocks]
+
+    bp_lookup = service_principals_by_app_id_url(_PLACEHOLDER_BLUEPRINT_APP)
+    graph_lookup = service_principals_by_app_id_url(_MS_GRAPH_APP_ID)
+    grants_url = blueprint_consent_grants_url(_PLACEHOLDER_BLUEPRINT_SP)
+    for call, expected_url in zip(argv_calls, (bp_lookup, graph_lookup, grants_url), strict=True):
+        assert call[:5] == ["az", "rest", "--method", "GET", "--url"]
+        assert unquote(call[5]) == unquote(expected_url)
+        assert call[6:] == ["--output", "json", "--only-show-errors"]
+
+    full_scope = " ".join(BLUEPRINT_GRAPH_DELEGATED_SCOPES)
+    responses: dict[str, object] = {
+        bp_lookup: {
+            "value": [{"id": _PLACEHOLDER_BLUEPRINT_SP, "appId": _PLACEHOLDER_BLUEPRINT_APP}]
+        },
+        graph_lookup: {"value": [{"id": _PLACEHOLDER_GRAPH_SP, "appId": _MS_GRAPH_APP_ID}]},
+        grants_url: {
+            "@odata.nextLink": "https://graph.microsoft.com/v1.0/next",
+            "value": [
+                {
+                    "clientId": _PLACEHOLDER_BLUEPRINT_SP,
+                    "resourceId": _PLACEHOLDER_GRAPH_SP,
+                    "consentType": "AllPrincipals",
+                    "principalId": None,
+                    "scope": full_scope,
+                }
+            ],
+        },
+    }
+
+    def graph_get(url: str) -> dict[str, object] | None:
+        payload = responses.get(url)
+        return payload if isinstance(payload, dict) else None
+
+    principals = resolve_blueprint_consent_principals(
+        graph_get, _PLACEHOLDER_BLUEPRINT_APP
+    )
+    assert principals.blueprint_sp_id == _PLACEHOLDER_BLUEPRINT_SP
+    assert principals.graph_sp_id == _PLACEHOLDER_GRAPH_SP
+
+    with pytest.raises(EntraStateError, match="paged"):
+        has_blueprint_graph_consent(
+            graph_get,
+            principals.blueprint_sp_id,
+            principals.graph_sp_id,
+            BLUEPRINT_GRAPH_DELEGATED_SCOPES,
+        )
+
+    responses[grants_url] = {
+        "value": [
+            {
+                "clientId": _PLACEHOLDER_BLUEPRINT_SP,
+                "resourceId": _PLACEHOLDER_GRAPH_SP,
+                "consentType": "AllPrincipals",
+                "principalId": None,
+                "scope": full_scope,
+            }
+        ]
+    }
+    assert has_blueprint_graph_consent(
+        graph_get,
+        principals.blueprint_sp_id,
+        principals.graph_sp_id,
+        BLUEPRINT_GRAPH_DELEGATED_SCOPES,
+    )

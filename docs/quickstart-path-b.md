@@ -185,7 +185,18 @@ hermes a365 bot-service create \
 ```
 
 Omitted `--appid`, `--tenant-id`, or `--subscription-id` are read from `~/.hermes/.env` and `az` context when set. The wrapper registers `Microsoft.BotService`, creates or reconciles the bot resource, enables the Microsoft Teams channel, and applies publishing terms — detail in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.3–§11.4**.
-If `az bot msteams create` fails, follow the raw repair in live-tenant-test.md §11.4 (it re-runs `az bot msteams create`, then the publishing-terms request) and check the bot with `az bot show`; `bot-service verify` needs the sidecar that `bot-service create` writes, so it is unavailable after a failed create.
+
+**Teams channel repair:** If the Azure bot exists but `a365.bot-service.config.json` is missing, rerun **`bot-service create --apply`** with the same parent pins (`--agent-name`, `--subscription-id`, `--bot-name` or the derived `<agent-slug>-bot` when no override was used, resource group, endpoint, BF app). The wrapper readbacks a healthy Teams channel (`isEnabled`, `acceptedTerms`, `deploymentEnvironment: CommercialDeployment`) and writes the sidecar. With a bound sidecar, plan then apply **`bot-service enable-channel`** using **`--confirm-bot-target <bot-arm-resource-id>`** (schema v1 sidecars also need **`--confirm-legacy-binding "<display-name>"`**):
+
+```bash
+hermes a365 bot-service enable-channel \
+  --agent-name "<display-name>" \
+  --channel msteams \
+  --confirm-bot-target <bot-arm-resource-id> \
+  --apply
+```
+
+Manual ARM repair (subscription pinned; API `2022-09-15`): child absent → **PUT** with `enableCalling: false`, `acceptedTerms: true`, `isEnabled: true`, and `deploymentEnvironment: CommercialDeployment`; existing child → **PATCH** omitting `enableCalling` while setting `acceptedTerms: true`, `isEnabled: true`, and `deploymentEnvironment: CommercialDeployment` (terms, enablement, or environment-only repair). Strict post-write readback is in **§11.4**. `bot-service verify` requires the sidecar; without it use `az bot show` or rerun **`create --apply`** above.
 
 **Verify:**
 
