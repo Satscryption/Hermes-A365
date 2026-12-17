@@ -341,14 +341,17 @@ hermes a365 consent "<display-name>" --no-open --interval 5 --timeout 30
 hermes a365 consent "<display-name>" --print-url-only
 ```
 
-**Exit codes:** `0` — exact Graph `AllPrincipals` delegated grant
-proven for the pinned blueprint service principal and Microsoft Graph
-resource SP, with the active `az` tenant still matching
-`A365_TENANT_ID`; `1` — trustworthy reads stayed pending through the
-timeout; `2` — verification unavailable or untrustworthy (Azure CLI not
-signed in, insufficient Graph read access, tenant mismatch, timeout,
-denial, malformed grant rows, extra Graph admin rows or scopes, or an
-**incomplete** Graph collection page).
+**Exit codes:** With `--print-url-only`, prints the URL and exits `0` without
+Azure or Graph calls; that exit `0` does not prove a grant. In the default
+polling path, `0` — exact Graph `AllPrincipals` delegated grant proven for
+the pinned blueprint service principal and Microsoft Graph resource SP, with
+the active `az` tenant still matching `A365_TENANT_ID`; `1` — trustworthy
+reads stayed pending through the timeout (including a missing `AllPrincipals`
+row or a proper subset of the eight scopes); `2` — verification unavailable
+or untrustworthy (Azure CLI not signed in, insufficient Graph read access,
+tenant mismatch, denial, malformed grant rows, duplicate Graph `AllPrincipals`
+rows, wrong `clientId`, scopes outside the expected eight-scope set, or a
+paged Graph collection page).
 
 **Pre-existing Azure CLI read access:** the session must already hold
 delegated permission to read applications and service principals plus
@@ -1202,7 +1205,7 @@ record — every row is now closed (the architectural one too).
 | 5 | `license.py` / SKILL.md / runbook | ~~Earlier docs claimed `license` writes `A365_LICENSE_MODEL` to `~/.hermes/.env`.~~ **Doc-fixed in slices 18i + 18o** — runbook step 2 and `references/license-cost-table.md` no longer make the promise; license stays read-only as its docstring says. |
 | 6 | `license.py` SKU naming | ~~Recommends "Agent 365 add-on" / "E7" without naming the actual `subscribedSkus` partNumber.~~ **Fixed in slice 18o** — both labels now include the partNumber (`MICROSOFT_AGENT_365_TIER_3` / `MICROSOFT_365_E7`); operators can grep `subscribedSkus` directly. |
 | 7 | `register.py` / `cleanup.py` / `publish.py` rendered argv | ~~Multi-word agent names render unquoted; misleading on copy-paste.~~ **Fixed in slice 18p** — all three plan renderers use `shlex.join`, so `--agent-name 'Hermes Inbox Helper'` comes out shell-pasteable. |
-| 8 | `consent.py` | ~~Calls `qs.query_consent(app_id=...)`, a method that doesn't exist on the v0.2 `QuerySource` protocol.~~ **Fixed in slice 18k** — polling now uses `query_blueprint_scopes` and shares the `_classify_scopes_output` heuristic with `status.py`. CLI takes a positional `agent_name` (omittable when `--print-url-only`). |
+| 8 | `consent.py` | ~~Calls `qs.query_consent(app_id=...)`, a method that doesn't exist on the v0.2 `QuerySource` protocol.~~ **Fixed in slice 18k** — removed the bogus `query_consent` call and added a positional `agent_name` (omittable when `--print-url-only`). Current verification polls via the §4 Microsoft Graph `oauth2PermissionGrants` read (not `query_blueprint_scopes` / `status.py` heuristics). |
 | 9 | `instance_create.py` | ~~Writes a leftover `A365_CLI_VARIANT` key (v0.1 artefact).~~ **Fixed in slice 18n** — field, template line, validation, CLI flag, and golden files all dropped. |
 | 10 | `instance_create.py` | ~~Dry-run renders a fresh `AA_INSTANCE_ID` that `--apply` discards in favour of its own.~~ **Fixed in slice 18n** — UUID generation moved to apply; dry-run for new agents prints `(generated at apply)` instead of a misleading value. |
 | 11 | `cleanup.py` wrapper | ~~Composes `--yes` on each subcommand.~~ Slice 18l moved `-y` to the parent verb (`a365 cleanup -y <kind>`), but the **2026-05-05 round-2 walkthrough caught the GA CLI ignoring `-y` on subcommands** — each `cleanup azure` / `instance` / `blueprint` still prompted "Continue with X cleanup? (y/N):" and exited rc=1 on empty stdin. **Fully fixed in slice 18w**: extended `Mutator.run` and `_run_streaming` with an optional `stdin_input` kwarg; cleanup pre-feeds `"y\n"` per step. The `-y` flag stays in the argv (documented intent + harmless redundancy). |

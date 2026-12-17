@@ -620,6 +620,26 @@ def test_consent_operator_docs_require_complete_pinned_graph_readback() -> None:
         encoding="utf-8"
     )
     section4 = _numbered_section(runbook, "4. consent")
+    consent_skill = skill.split("### `hermes a365 consent`")[1].split(
+        "### `hermes a365 instance create"
+    )[0]
+
+    assert "grant set does not match" not in consent_skill
+    assert "proper subset of the eight scopes" in consent_skill
+    assert "missing `AllPrincipals` row" in consent_skill
+    assert "expected eight-scope set" in consent_skill
+    assert "scopes outside the" in consent_skill
+    assert "--print-url-only" in consent_skill
+    assert "without Azure or Graph" in consent_skill
+    assert "does not prove a grant" in consent_skill
+    assert "a no-op" not in consent_skill
+    assert "first successful Graph read" in consent_skill
+    assert "proper subset of the eight scopes" in section4
+    assert "does not prove a grant" in section4
+    wrapper_row8 = runbook.split("| 8 | `consent.py` |")[1].split("|\n")[0]
+    assert "oauth2PermissionGrants" in wrapper_row8
+    assert "polling now uses `query_blueprint_scopes`" not in wrapper_row8
+    assert "not `query_blueprint_scopes`" in wrapper_row8
 
     assert "oauth2PermissionGrants" in skill
     assert "00000003-0000-0000-c000-000000000000" in skill

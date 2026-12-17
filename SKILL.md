@@ -235,16 +235,22 @@ proven on a single `AllPrincipals` row for Microsoft Graph
 (`00000003-0000-0000-c000-000000000000`), with active-tenant binding
 rechecked during polling. Preflight resolves blueprint and Graph service
 principals by **application id** (`appId eq '…'`), not display-name search.
-Exit `0` when that delegated grant is proven and the active `az` tenant still
+With `--print-url-only`, prints the URL and exits `0` without Azure or Graph
+calls; that exit `0` does not prove a grant. In the default polling path, exit
+`0` when that delegated grant is proven and the active `az` tenant still
 matches the profile `A365_TENANT_ID`; `1` when trustworthy reads stayed
-pending through the poll timeout; `2` when verification is unavailable or
+pending through the poll timeout (including a missing `AllPrincipals` row or
+a proper subset of the eight scopes); `2` when verification is unavailable or
 untrustworthy, input is invalid, tenants mismatch, access is denied, Graph
-returns a malformed or incomplete collection page, or the grant set does not
-match. Requires the Azure CLI session to already hold delegated read access
-for applications and service principals plus delegated permission grants (see
-the Graph read hint in `entra_state.py`). Manual belt-and-braces reads:
-`references/live-tenant-test.md` §4. Idempotent; re-running after grant is
-a no-op.
+returns a malformed or paged collection page, duplicate Graph `AllPrincipals`
+rows, a wrong `clientId`, malformed grant rows, or scopes outside the
+expected eight-scope set. Requires the Azure CLI session to already hold
+delegated read access for applications and service principals plus delegated
+permission grants (see the Graph read hint in `entra_state.py`). Manual
+belt-and-braces reads: `references/live-tenant-test.md` §4. Idempotent; after
+a proven grant, a re-run exits `0` on the first successful Graph read while
+still printing the admin-consent URL and opening the browser unless `--no-open`
+is passed.
 
 ### `hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> [...]`
 
