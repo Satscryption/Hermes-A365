@@ -1639,14 +1639,26 @@ NOT expose an `--accepted-terms` (or equivalent) flag.
   `deploymentEnvironment: "CommercialDeployment"` only (omit
   `enableCalling` so existing calling settings are not overwritten).
 
+Pin subscription and shared URL variables once:
+
 ```bash
 SUB=<subscription-id>
 RG=<resource-group>
 BOT=<bot-name>
 CHANNEL_URL="https://management.azure.com/subscriptions/${SUB}/resourceGroups/${RG}/providers/Microsoft.BotService/botServices/${BOT}/channels/MsTeamsChannel?api-version=2022-09-15"
+```
+
+**Child absent — `PUT` only** (do not run when the channel already exists):
+
+```bash
 PUT_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"enableCalling":false,"deploymentEnvironment":"CommercialDeployment"}}}'
-PATCH_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"deploymentEnvironment":"CommercialDeployment"}}}'
 az rest --method PUT --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$PUT_BODY"
+```
+
+**Child present — `PATCH` only** (omit `enableCalling`; do not send `enableCalling: false`):
+
+```bash
+PATCH_BODY='{"location":"global","properties":{"channelName":"MsTeamsChannel","properties":{"isEnabled":true,"acceptedTerms":true,"deploymentEnvironment":"CommercialDeployment"}}}'
 az rest --method PATCH --url "$CHANNEL_URL" --headers "Content-Type=application/json" --body "$PATCH_BODY"
 ```
 

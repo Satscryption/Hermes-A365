@@ -38,6 +38,7 @@ PINNED_ACTIVITY_BRIDGE_COMMAND = (
 )
 
 FENCE_PATTERN = re.compile(r"^```[\w-]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+BASH_FENCE_PATTERN = re.compile(r"^```bash\n(.*?)^```", re.MULTILINE | re.DOTALL)
 
 
 def read_quickstart() -> str:
@@ -302,6 +303,56 @@ def _section_11_4(markdown: str) -> str:
     return markdown[start:end]
 
 
+def _bash_fences(markdown: str) -> list[str]:
+    return [match.group(1) for match in BASH_FENCE_PATTERN.finditer(markdown)]
+
+
+def _az_rest_methods_in_fence(fence: str) -> set[str]:
+    methods: set[str] = set()
+    for line in fence.splitlines():
+        if "az rest" not in line:
+            continue
+        lower = line.lower()
+        if "--method put" in lower:
+            methods.add("put")
+        if "--method patch" in lower:
+            methods.add("patch")
+    return methods
+
+
+def _assert_section_11_4_arm_fences_separated(section: str) -> None:
+    arm_fences = [fence for fence in _bash_fences(section) if _az_rest_methods_in_fence(fence)]
+    assert arm_fences, "§11.4 must document separate PUT and PATCH az rest examples"
+    for fence in arm_fences:
+        methods = _az_rest_methods_in_fence(fence)
+        assert len(methods) == 1, (
+            "each §11.4 ARM repair fence must run a single HTTP method; "
+            f"found {methods!r} in one block"
+        )
+    methods_seen = {frozenset(_az_rest_methods_in_fence(f)) for f in arm_fences}
+    assert frozenset({"put"}) in methods_seen and frozenset({"patch"}) in methods_seen
+
+
+def _assert_quickstart_manual_arm_parenthetical(quickstart: str) -> None:
+    marker = "Manual ARM repair"
+    start = quickstart.find(marker)
+    assert start != -1
+    end = quickstart.find("\n\n", start)
+    assert end != -1
+    paragraph = quickstart[start:end]
+    lower = paragraph.lower()
+    assert "enablecalling: false" in lower
+    assert "omitting `enablecalling`" in lower or "omitting enablecalling" in lower
+    put_pos = lower.find("**put**")
+    patch_pos = lower.find("**patch**")
+    enable_pos = lower.find("enablecalling: false")
+    omit_pos = lower.find("omitting")
+    assert put_pos != -1 and patch_pos != -1 and enable_pos != -1 and omit_pos != -1
+    assert put_pos < patch_pos
+    assert enable_pos < patch_pos
+    assert omit_pos > patch_pos
+
+
 def _teams_repair_docs_text() -> str:
     quickstart = read_quickstart()
     repair_start = quickstart.find("**Teams channel repair:**")
@@ -347,6 +398,8 @@ def test_teams_repair_docs_require_bound_target_and_commercial_arm_readback(
     assert "<agent-slug>-bot" in repair_docs
     assert "fails closed" in lower
     section_11_4 = _section_11_4(LIVE_TENANT_PATH.read_text(encoding="utf-8"))
+    _assert_section_11_4_arm_fences_separated(section_11_4)
+    _assert_quickstart_manual_arm_parenthetical(read_quickstart())
     section_lower = section_11_4.lower()
     put_line = patch_line = ""
     for line in section_11_4.splitlines():

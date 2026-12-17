@@ -196,7 +196,7 @@ hermes a365 bot-service enable-channel \
   --apply
 ```
 
-Manual ARM repair (subscription pinned, child absent → **PUT**; existing child needing terms → **PATCH**; API `2022-09-15`, `enableCalling: false`, `CommercialDeployment`) and strict post-write readback are in **§11.4**. `bot-service verify` requires the sidecar; without it use `az bot show` or rerun **`create --apply`** above.
+Manual ARM repair (subscription pinned; API `2022-09-15`): child absent → **PUT** with `enableCalling: false`, `acceptedTerms: true`, `isEnabled: true`, and `deploymentEnvironment: CommercialDeployment`; existing child → **PATCH** omitting `enableCalling` while setting `acceptedTerms: true`, `isEnabled: true`, and `deploymentEnvironment: CommercialDeployment` (terms, enablement, or environment-only repair). Strict post-write readback is in **§11.4**. `bot-service verify` requires the sidecar; without it use `az bot show` or rerun **`create --apply`** above.
 
 **Verify:**
 
