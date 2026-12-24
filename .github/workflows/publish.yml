@@ -84,6 +84,7 @@ jobs:
     uses: ./.github/workflows/test.yml
     permissions:
       contents: read
+      actions: read
 
   build:
     needs: integrity
