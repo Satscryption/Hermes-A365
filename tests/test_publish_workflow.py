@@ -70,7 +70,7 @@ def test_build_and_test_jobs_never_receive_oidc_permission() -> None:
 
     assert workflow["jobs"]["build"]["permissions"] == {"contents": "read"}
     assert workflow["jobs"]["integrity"]["permissions"] == {"contents": "read"}
-    assert workflow["jobs"]["test"]["permissions"] == {"contents": "read"}
+    assert workflow["jobs"]["test"]["permissions"] == {"contents": "read", "actions": "read"}
     assert workflow["jobs"]["test"]["uses"] == "./.github/workflows/test.yml"
     for name, job in workflow["jobs"].items():
         permissions = job.get("permissions", {})

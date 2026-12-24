@@ -37,11 +37,15 @@ jobs:
   plan:
     timeout-minutes: 2
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
       unit: ${{ steps.select.outputs.unit }}
       full: ${{ steps.select.outputs.full }}
       wheel: ${{ steps.select.outputs.wheel }}
       matrix: ${{ steps.select.outputs.matrix }}
+      dedup_skip: ${{ steps.select.outputs.dedup_skip }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: >-
@@ -56,6 +60,10 @@ jobs:
         id: select
         env:
           FORCE_FULL: ${{ inputs.full-suite == true }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_API_URL: ${{ github.api_url }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
         run: |
           python3 - <<'PY'
           import json
@@ -110,19 +118,40 @@ jobs:
               else:
                   print("::warning::Cannot compare changed paths; running event's normal suite")
 
+          dedup_skip = False
+          if main_push and not docs_only:
+              try:
+                  after = event.get("after", "")
+                  github_sha = os.environ.get("GITHUB_SHA", "")
+                  if after == github_sha and len(after) == 40 and all(c in "0123456789abcdef" for c in after):
+                      import sys; sys.path.insert(0, "scripts")
+                      from ci_merge_group_dedup import has_verified_merge_group_success as mg_ok
+                      env = os.environ
+                      dedup_skip = mg_ok(env.get("GITHUB_REPOSITORY", ""), after, env.get("GITHUB_TOKEN", ""), env.get("GITHUB_API_URL", "https://api.github.com"))
+              except Exception:
+                  dedup_skip = False
+
           versions = ["3.14"] if draft else ["3.11", "3.14"] if main_push else ["3.11", "3.12", "3.13", "3.14"]
           matrix = [{"os": "ubuntu-latest", "python-version": v} for v in versions]
           if not draft and not main_push:
               matrix.append({"os": "macos-latest", "python-version": "3.14"})
-          outputs = {
-              "unit": not docs_only,
-              "full": not (docs_only or draft or main_push),
-              "wheel": not (docs_only or draft),
-          }
+          outputs = (
+              {"unit": False, "full": False, "wheel": False}
+              if dedup_skip
+              else {
+                  "unit": not docs_only,
+                  "full": not (docs_only or draft or main_push),
+                  "wheel": not (docs_only or draft),
+              }
+          )
+          if main_push and not docs_only:
+              msg = "skipping redundant main push (verified merge_group jobs)" if dedup_skip else "running normal main push (no verified merge_group jobs)"
+              print(f"merge_group dedup: {msg}")
           print(f"docs_only={docs_only}, draft={draft}, main_push={main_push}, jobs={outputs}")
           with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
               for key, value in outputs.items():
                   print(f"{key}={str(value).lower()}", file=stream)
+              print(f"dedup_skip={str(dedup_skip).lower()}", file=stream)
               print("matrix=" + json.dumps({"include": matrix}), file=stream)
           PY
 
