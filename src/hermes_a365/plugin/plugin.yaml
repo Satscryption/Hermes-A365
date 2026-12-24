@@ -12,7 +12,7 @@ description: >
 author: Satscryption
 requires_hermes: ">=0.12.0"
 python_dependencies:
-  - hermes-a365==1.0.1
+  - hermes-a365[bridge]==1.0.1
 requires_env:
   - A365_TENANT_ID
   - A365_APP_ID

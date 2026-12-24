@@ -11,12 +11,12 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 ## [1.0.1] — 2026-12-24
 
 Hermes plugin catalog manifest metadata and Rule 9 compliance for catalog installs.
-Ships from ``main`` via PR #415 and the release bump.
+Ships from ``main`` via PR #415 and PR #416.
 
 ### Changed
 
 - **#317 — Hermes Plugin Catalog manifest metadata:** ``src/hermes_a365/plugin/plugin.yaml``
-  declares ``python_dependencies: ["hermes-a365==1.0.1"]`` and
+  declares ``python_dependencies: ["hermes-a365[bridge]==1.0.1"]`` and
   ``requires_hermes: ">=0.12.0"`` for isolated-venv catalog validation and
   installation.
 - **#317 / #415 — Hermes Plugin Catalog Rule 9 compliance:** Removed runtime
@@ -3461,7 +3461,8 @@ Microsoft.Agents.A365.DevTools.Cli **1.1.171** (round-5 walkthrough,
   operators (only "blocked" via the M365 Admin Centre). Microsoft
   platform limitation; not a wrapper bug.
 
-[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/satscryption/Hermes-A365/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/satscryption/Hermes-A365/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/satscryption/Hermes-A365/compare/v0.9.9...v1.0.0
 [0.9.9]: https://github.com/satscryption/Hermes-A365/compare/v0.9.8...v0.9.9
 [0.9.8]: https://github.com/satscryption/Hermes-A365/compare/v0.9.7...v0.9.8
