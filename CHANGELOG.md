@@ -11,7 +11,7 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 ## [1.0.1] — 2026-12-24
 
 Hermes plugin catalog manifest metadata and Rule 9 compliance for catalog installs.
-Ships from ``main`` via PR #415 and PR #416.
+Ships from ``main`` via PR #415, PR #416, and PR #417.
 
 ### Changed
 
