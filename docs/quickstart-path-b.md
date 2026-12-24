@@ -41,11 +41,16 @@ Define placeholders before you run commands (align with the runbook tables in [`
 
 Hermes gateway reads `gateway.multiplex_profiles` from Hermes config (see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) → **Hermes Agent (gateway plugin)**):
 
-- **`gateway.multiplex_profiles: false` is the single-agent default.** A single-agent operator does **not** need to enable multiplex.
+- A **single-profile** host runs **standalone by default** — leave
+  `gateway.multiplex_profiles` **unset** (retired `false` is treated like unset
+  on a single-profile host; Hermes does not persist `true` there). A
+  single-agent operator does **not** need to enable multiplex.
 - **`gateway.multiplex_profiles: true`** turns on multiplex mode. Its minimum Hermes versions are calendar tag **`v2026.6.19`** and Hermes Agent **`0.17.0`**. Keep this separate from the **plugin-only** baseline **`v2026.4.30` / `0.12.0`** on the same matrix table.
+- Retired **`gateway.multiplex_profiles: false`**: on a **multi-profile** host
+  where multiplexing enables, Hermes rewrites it to `true` on startup.
 - **Hermes owns** the profile **runtime**, **config**, **skills**, **memory**, and **secrets**. The Hermes-A365 bridge consumes the **selected** Hermes profile; profile ownership is **not** transferred to Hermes-A365.
 
-For single-agent Path B, stay on the default: **do not** set multiplex to `true` unless you are deliberately running multiplex mode and meet the multiplex floor above.
+For single-agent Path B, use standalone operation (unset `gateway.multiplex_profiles`): **do not** set multiplex to `true` unless you are deliberately running multiplex mode and meet the multiplex floor above.
 
 ## Install and preflight
 
@@ -57,7 +62,9 @@ For single-agent Path B, stay on the default: **do not** set multiplex to `true`
 6. **`az account set --subscription <subscription-id>`** and confirm tenant alignment: `az account show --query "{tenantId:tenantId, name:name}" -o table` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.2**).
 7. Run the upstream prereq check: `yes y | a365 setup requirements` — pass criteria in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **1. doctor**.
 
-This preflight is written so the **single-agent** path works with **`gateway.multiplex_profiles` left at the default (`false`)** — you do not need multiplex for the steps above.
+This preflight is written so the **single-agent** path works with **standalone
+operation by default** (leave `gateway.multiplex_profiles` unset) — you do not
+need multiplex for the steps above.
 
 ## Register shared blueprint and grant consent
 
@@ -137,7 +144,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 
    **Expected:** `~/.hermes/agents/<slug>/.env` includes `AA_INSTANCE_ID` and carries `A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET` from operator `~/.hermes/.env` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**, **§11.2.5** step 4).
 
-5. **Configure gateway sender policy** before C2.2 exposes `/api/messages`: run **`hermes gateway setup --platform agent365`**, then set `A365_ALLOW_ALL_USERS=true` or `A365_ALLOWED_USERS=<csv>` in `~/.hermes/.env` ([`README.md`](../README.md) → **Operator setup**). Leave **`gateway.multiplex_profiles` at the default (`false`)** for single-agent Path B.
+5. **Configure gateway sender policy** before C2.2 exposes `/api/messages`: run **`hermes gateway setup --platform agent365`**, then set `A365_ALLOW_ALL_USERS=true` or `A365_ALLOWED_USERS=<csv>` in `~/.hermes/.env` ([`README.md`](../README.md) → **Operator setup**). For single-agent Path B, use **standalone** operation (leave `gateway.multiplex_profiles` unset).
    Path B senders are matched by Entra object ID (`aadObjectId`). Recommended (no Graph application permission): convert UPN/email entries once with your own `az login`: `printf '%s\n' <entries> | hermes-a365 allowlist resolve`, then paste the printed `A365_ALLOWED_USERS=` line.
    Optional runtime resolution: UPN/email entries left in `A365_ALLOWED_USERS` are resolved through Graph only when the app minting the Path B Graph token (`A365_BF_APP_ID` when set, else the blueprint) has User.Read.All (application, admin consent), the documented least-privileged permission for this lookup; without it they match no Path B sender by object ID.
    If the app was granted only User.ReadBasic.All (application), grant User.Read.All or use the offline `allowlist resolve` instead.
@@ -148,6 +155,11 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 ## Configure gateway and establish tunnel (C2.2)
 
 Tunnel-first ordering is frozen: record a working **public HTTPS** URL for `/api/messages` **before** `bot-service create`. Reuse the same mode/floor/ownership rules as [Gateway mode, Hermes floors, and profile ownership](#gateway-mode-hermes-floors-and-profile-ownership). HTTPS and reachability constraints: [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **What Microsoft requires** and **Options** (quick-tunnel examples in the runbook).
+
+**Operator notes (optional inbound files and multi-profile `agent365`):** To download inbound Teams file attachments (not just skip them), add the tenant's SharePoint personal-site host `<tenant>-my.sharepoint.com` to `A365_FILE_HOST_ALLOWLIST` or `gateway.platforms.agent365.extra.file_host_allowlist` — precedence is documented in [`src/hermes_a365/plugin/README.md`](../src/hermes_a365/plugin/README.md). Each profile's `agent365` adapter listens on one local port (default `3978`); it does not use Hermes `/p/<profile>/` ingress. For `1.0.0`, use standalone single-profile operation (a single default profile);
+multi-profile port and reverse-proxy path stripping are in
+[`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md),
+with dispatch caveats in [#409](https://github.com/satscryption/Hermes-A365/issues/409).
 
 **Typical layout (two terminals):**
 

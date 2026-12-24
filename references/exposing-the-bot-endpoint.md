@@ -133,13 +133,30 @@ The only correctness requirement is that the proxy preserves
 the `Authorization` header (which carries the BF/AAD-v2 JWT) and
 delivers the request body to the plugin without rewriting.
 
+**Multi-profile `agent365`:** Hermes multiplex `/p/<profile>/` routing does
+not apply to `agent365` — each profile binds its own local address (default
+`127.0.0.1`, overridable via `extra.host`) and port, and serves
+`/api/messages` without a profile prefix. Port order is profile
+`HERMES_BRIDGE_PORT`, then `extra.port`, then `3978`; `hermes gateway setup
+--platform agent365` writes `HERMES_BRIDGE_PORT`, so operators need a distinct
+`HERMES_BRIDGE_PORT` (or cleared env plus distinct `extra.port`) per profile.
+Configure the reverse proxy to strip the public path (e.g. forward
+`/<profile>/api/messages` to `http://127.0.0.1:<port>/api/messages`).
+In Caddy, `handle_path /<profile>/*` strips the prefix before proxying.
+
+**Caddy reload:** When the Caddyfile sets `admin off`, `caddy reload` cannot
+reach the admin API; restart the service instead (`systemctl restart caddy`).
+
 ## Skill-side guarantees
 
 These are the things the skill DOES guarantee, regardless of
 which option above you pick:
 
-- The endpoint listens on `localhost:<port>` (configurable via
-  `HERMES_BRIDGE_PORT` or the plugin's `extra.port`).
+- The endpoint listens on `127.0.0.1:<port>` by default (`extra.host`
+  overrides the bind address). Port resolution: profile `HERMES_BRIDGE_PORT`,
+  then `extra.port`, then `3978`. After `hermes gateway setup --platform
+  agent365`, only changing `extra.port` does not move the listener while
+  `HERMES_BRIDGE_PORT` remains set.
 - The path is `/api/messages` (BF standard; not configurable —
   Microsoft's connector is hard-coded to it).
 - HTTP requests with a valid AAD-v2 JWT for the configured tenant
