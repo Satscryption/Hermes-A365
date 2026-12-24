@@ -453,14 +453,14 @@ def test_staged_v1_combination_is_not_a_zero_release(tmp_path: Path) -> None:
     assert mod.staged_zero_release_problem("1.0.0", [_STABLE_CLASSIFIER], True) is None
     assert mod.staged_zero_release_problem("0.9.6", [], False) is None
 
-    assert mod.evaluate(_ROOT, "refs/tags/v1.0.0").version == "1.0.0"
+    assert mod.evaluate(_ROOT, "refs/tags/v1.0.1").version == "1.0.1"
 
-    live_notes = mod.check(_ROOT, "refs/tags/v1.0.0")
-    assert live_notes.version == "1.0.0"
+    live_notes = mod.check(_ROOT, "refs/tags/v1.0.1")
+    assert live_notes.version == "1.0.1"
 
-    v1_root = _staged_release_repo(tmp_path, "1.0.0")
-    notes = mod.check(v1_root, "refs/tags/v1.0.0")
-    assert notes.version == "1.0.0"
+    v1_root = _staged_release_repo(tmp_path, "1.0.1")
+    notes = mod.check(v1_root, "refs/tags/v1.0.1")
+    assert notes.version == "1.0.1"
 
     v096_root = _staged_release_repo(tmp_path, "0.9.6")
     with pytest.raises(mod.ReleaseIntegrityError):
@@ -542,16 +542,28 @@ def test_live_0_9_9_section_still_parses() -> None:
 
 
 def test_live_1_0_0_section_still_parses() -> None:
-    notes = mod.evaluate(_ROOT, "refs/tags/v1.0.0")
+    text = (_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+    heading, body = mod.changelog_section(text, "1.0.0")
 
-    assert notes.version == "1.0.0"
-    assert notes.title == (
+    assert heading.startswith("## [1.0.0] \u2014 2026-12-24")
+    assert mod.release_title("v1.0.0", body) == (
         "v1.0.0 \u2014 First stable release: the package is marked Production/Stable and "
         "``register --aiteammate`` is removed."
     )
+    assert "### Removed" in body
+
+
+def test_live_1_0_1_section_still_parses() -> None:
+    notes = mod.evaluate(_ROOT, "refs/tags/v1.0.1")
+
+    assert notes.version == "1.0.1"
+    assert notes.title == (
+        "v1.0.1 \u2014 Hermes plugin catalog manifest metadata and Rule 9 compliance for "
+        "catalog installs."
+    )
     assert len(notes.title) <= mod.TITLE_LIMIT
     assert not notes.title.endswith("...")
-    assert "### Removed" in notes.body
+    assert "### Changed" in notes.body
 
 
 def test_unreleased_heading_is_not_a_release_section(tmp_path: Path) -> None:

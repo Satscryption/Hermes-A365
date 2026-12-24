@@ -2226,7 +2226,7 @@
     },
     "status": "accepted"
   },
-  "package_version": "1.0.0",
+  "package_version": "1.0.1",
   "packaging": {
     "classifiers": [
       "Development Status :: 5 - Production/Stable",
@@ -2263,7 +2263,7 @@
       "Homepage": "https://github.com/satscryption/Hermes-A365",
       "Issues": "https://github.com/satscryption/Hermes-A365/issues"
     },
-    "version": "1.0.0"
+    "version": "1.0.1"
   },
   "plugin_requires_env": [
     "A365_TENANT_ID",

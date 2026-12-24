@@ -8,6 +8,24 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
+## [1.0.1] — 2026-12-24
+
+Hermes plugin catalog manifest metadata and Rule 9 compliance for catalog installs.
+Ships from ``main`` via PR #415 and the release bump.
+
+### Changed
+
+- **#317 — Hermes Plugin Catalog manifest metadata:** ``src/hermes_a365/plugin/plugin.yaml``
+  declares ``python_dependencies: ["hermes-a365==1.0.1"]`` and
+  ``requires_hermes: ">=0.12.0"`` for isolated-venv catalog validation and
+  installation.
+- **#317 / #415 — Hermes Plugin Catalog Rule 9 compliance:** Removed runtime
+  monkey-patches of ``GatewayRunner._run_agent_inner`` and
+  ``gateway.platforms.base.merge_pending_message_event`` from
+  ``src/hermes_a365/plugin/adapter.py``, and documented the busy-session
+  follow-up caveat (``#278``, follow-up tracked in ``#414``) in
+  ``src/hermes_a365/plugin/README.md``.
+
 ## [1.0.0] — 2026-12-24
 
 First stable release: the package is marked Production/Stable and

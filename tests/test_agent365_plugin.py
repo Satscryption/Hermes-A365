@@ -428,6 +428,17 @@ class TestPluginManifest:
             assert key in text, f"plugin.yaml missing {key!r}"
         assert "name: agent365" in text
 
+    def test_plugin_yaml_catalog_manifest_fields(self) -> None:
+        from importlib import resources
+
+        import yaml
+
+        path = Path(str(resources.files("hermes_a365.plugin").joinpath("plugin.yaml")))
+        manifest = yaml.safe_load(path.read_text())
+        assert manifest["version"] == "1.0.1"
+        assert manifest["requires_hermes"] == ">=0.12.0"
+        assert manifest["python_dependencies"] == ["hermes-a365==1.0.1"]
+
     def test_uppercase_manifest_not_present(self) -> None:
         # Regression guard: macOS APFS is case-insensitive by default
         # so Path.exists() can't distinguish — list the directory
