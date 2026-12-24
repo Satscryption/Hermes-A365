@@ -16,9 +16,11 @@ Ships from ``main`` via PR #415 and PR #416.
 ### Changed
 
 - **#317 — Hermes Plugin Catalog manifest metadata:** ``src/hermes_a365/plugin/plugin.yaml``
-  declares ``python_dependencies: ["hermes-a365[bridge]==1.0.1"]`` and
+  declares ``python_dependencies: ["hermes-a365==1.0.1"]`` and
   ``requires_hermes: ">=0.12.0"`` for isolated-venv catalog validation and
-  installation.
+  installation. Catalog installs omit ``[bridge]`` because Hermes's own runtime
+  supplies the web dependencies and ``hermes-agent[all]`` pins ``fastapi==0.133.1``
+  (``#220``).
 - **#317 / #415 — Hermes Plugin Catalog Rule 9 compliance:** Removed runtime
   monkey-patches of ``GatewayRunner._run_agent_inner`` and
   ``gateway.platforms.base.merge_pending_message_event`` from

@@ -11,8 +11,10 @@ description: >
   extensible via the `agents` channel.
 author: Satscryption
 requires_hermes: ">=0.12.0"
+# Omit [bridge]: catalog pm resolves against hermes-agent[all] (fastapi==0.133.1),
+# which conflicts with hermes-a365[bridge]'s fastapi>=0.141.1; Hermes runtime ships web deps.
 python_dependencies:
-  - hermes-a365[bridge]==1.0.1
+  - hermes-a365==1.0.1
 requires_env:
   - A365_TENANT_ID
   - A365_APP_ID
