@@ -475,13 +475,14 @@ def test_no_current_register_aiteammate_reference() -> None:
 def test_changelog_records_register_aiteammate_removal() -> None:
     changelog = (REPO_ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
     unreleased_start = changelog.index("## [Unreleased]")
-    release_start = changelog.index("## [1.0.0]", unreleased_start)
-    next_section = changelog.index("## [0.9.9]", release_start)
-    unreleased_lines = changelog[unreleased_start:release_start].splitlines()
+    release_101_start = changelog.index("## [1.0.1]", unreleased_start)
+    unreleased_lines = changelog[unreleased_start:release_101_start].splitlines()
     assert all(
         _atx_level(line) is None or line.startswith("## [Unreleased]")
         for line in unreleased_lines
     )
+    release_start = changelog.index("## [1.0.0]", release_101_start)
+    next_section = changelog.index("## [0.9.9]", release_start)
     release_lines = changelog[release_start:next_section].splitlines()
     assert release_lines.count("### Removed") == 1
     removed_idx = release_lines.index("### Removed")

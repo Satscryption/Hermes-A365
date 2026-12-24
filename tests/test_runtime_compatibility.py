@@ -292,7 +292,7 @@ def _skill_frontmatter_version() -> str:
 def test_skill_frontmatter_version_matches_package_version() -> None:
     from hermes_a365 import __version__
 
-    assert _skill_frontmatter_version() == __version__ == _project()["version"] == "1.0.0"
+    assert _skill_frontmatter_version() == __version__ == _project()["version"] == "1.0.1"
 
 
 def test_part2_preserved_surfaces() -> None:
@@ -302,8 +302,8 @@ def test_part2_preserved_surfaces() -> None:
     from hermes_a365 import __version__
     from hermes_a365.register import RegisterInputs
 
-    assert _project()["version"] == "1.0.0"
-    assert __version__ == "1.0.0"
+    assert _project()["version"] == "1.0.1"
+    assert __version__ == "1.0.1"
     names = tuple(f.name for f in fields(RegisterInputs))
     assert names == (
         "agent_name",
