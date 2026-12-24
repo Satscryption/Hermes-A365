@@ -437,7 +437,7 @@ class TestPluginManifest:
         manifest = yaml.safe_load(path.read_text())
         assert manifest["version"] == "1.0.1"
         assert manifest["requires_hermes"] == ">=0.12.0"
-        assert manifest["python_dependencies"] == ["hermes-a365[bridge]==1.0.1"]
+        assert manifest["python_dependencies"] == ["hermes-a365==1.0.1"]
 
     def test_uppercase_manifest_not_present(self) -> None:
         # Regression guard: macOS APFS is case-insensitive by default
