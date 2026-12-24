@@ -71,7 +71,6 @@ import asyncio
 import contextlib
 import copy
 import hashlib
-import inspect
 import ipaddress
 import json
 import logging
@@ -150,6 +149,7 @@ from gateway.platforms.base import (  # noqa: E402
     MessageEvent,
     MessageType,
     SendResult,
+    merge_pending_message_event,
 )
 from gateway.session import SessionSource, build_session_key  # noqa: E402
 
@@ -274,7 +274,6 @@ _AGENT_TURN_FRAME: ContextVar[TurnAuthorityRecord | _UnboundTurnFrameType | None
     "agent365_agent_turn_frame",
     default=None,
 )
-_RUN_AGENT_FRAME_PATCHED = False
 # Hermes snapshots ``streaming_overflow_limit()`` per stream-consumer task.
 # Scope the raised cap with a ContextVar so concurrent non-personal turns
 # never inherit a personal chat's budget (#184).
@@ -595,9 +594,6 @@ _CARD_KIND_CLARIFY = "clarify"
 _CARD_ACTION_KINDS = frozenset(
     {_CARD_KIND_EXEC_APPROVAL, _CARD_KIND_SLASH_CONFIRM, _CARD_KIND_CLARIFY}
 )
-_PENDING_MERGE_REGISTRY: dict[int, weakref.ReferenceType[Any]] = {}
-_HERMES_MERGE_PENDING_ORIGINAL: Any = None
-_MERGE_PENDING_PATCHED = False
 _DEFAULT_PENDING_TURN_FIFO_MAX = 32
 
 _DEFAULT_PORT = 3978
@@ -2356,14 +2352,12 @@ class Agent365Adapter(BasePlatformAdapter):
             "message/fetchTask": self._handle_message_fetch_task,
             "handoff/action": self._handle_handoff_action,
         }
-        self._register_pending_merge_guard()
         self._turn_authority_ledger: dict[tuple[str, str], TurnAuthorityRecord] = {}
         self._turn_authority_owners: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._turn_authority_watched_tasks: weakref.WeakSet[asyncio.Task[Any]] = weakref.WeakSet()
         self._turn_frame_stack_tokens: dict[
             str, list[TurnAuthorityRecord | _UnboundTurnFrameType]
         ] = {}
-        self._install_run_agent_turn_frame_wrapper()
 
     @property
     def name(self) -> str:
@@ -3753,7 +3747,6 @@ class Agent365Adapter(BasePlatformAdapter):
         if self._disconnecting:
             logger.warning("agent365 connect deferred while outbound tasks retire")
             return False
-        self._register_pending_merge_guard()
         _configure_plugin_logging()
         if is_reconnect:
             # Provider hits are intentionally cached during one connection,
@@ -4175,7 +4168,6 @@ class Agent365Adapter(BasePlatformAdapter):
         self._awaiting_text_chats.clear()
         for session_key in set(self._pending_messages) | set(self._pending_turn_fifo):
             self._clear_session_pending_turn_state(session_key)
-        self._unregister_pending_merge_guard()
         self._coalesced_turn_authority.clear()
         self._retire_turn_authorities()
         self._agent_turn_guards.clear()
@@ -4902,88 +4894,10 @@ class Agent365Adapter(BasePlatformAdapter):
             return claimants[0]
         return _UNBOUND_TURN_FRAME
 
-    def _install_run_agent_turn_frame_wrapper(self) -> None:
-        global _RUN_AGENT_FRAME_PATCHED
-        if _RUN_AGENT_FRAME_PATCHED:
-            return
-        try:
-            from gateway.run_turn import GatewayRunner
-        except ImportError:
-            return
-        original = GatewayRunner._run_agent_inner
-        if getattr(original, "_agent365_turn_frame_wrapped", False):
-            _RUN_AGENT_FRAME_PATCHED = True
-            return
-        signature = inspect.signature(original)
-
-        async def _wrapped(runner: Any, /, *args: Any, **kwargs: Any) -> Any:
-            bound = signature.bind(runner, *args, **kwargs)
-            bound.apply_defaults()
-            source = bound.arguments["source"]
-            session_key = bound.arguments.get("session_key")
-            inbound_message_id = bound.arguments.get("inbound_message_id")
-            adapter = runner._delivery_adapter_for(source)
-            if type(adapter) is not Agent365Adapter:
-                return await original(runner, *args, **kwargs)
-            sk = str(session_key or runner._session_key_for_source(source) or "")
-            frame = adapter._frame_for_run_agent(
-                str(inbound_message_id or ""), str(getattr(source, "chat_id", "") or "")
-            )
-            with adapter._turn_frame_scope(sk, frame):
-                return await original(runner, *args, **kwargs)
-
-        _wrapped._agent365_turn_frame_wrapped = True  # type: ignore[attr-defined]
-        GatewayRunner._run_agent_inner = _wrapped
-        _RUN_AGENT_FRAME_PATCHED = True
-
     def _pending_turn_origins_compatible(self, existing: Any, incoming: Any) -> bool:
         return self._authority_key(self._event_turn_authority(existing)) == self._authority_key(
             self._event_turn_authority(incoming)
         )
-
-    def _register_pending_merge_guard(self) -> None:
-        global _MERGE_PENDING_PATCHED, _HERMES_MERGE_PENDING_ORIGINAL
-        import gateway.platforms.base as base_mod
-
-        if getattr(base_mod, "_agent365_merge_pending_original", None) is None:
-            original = base_mod.merge_pending_message_event
-            base_mod._agent365_merge_pending_original = original
-
-            def guarded(
-                pending_messages: dict[str, Any],
-                session_key: str,
-                event: Any,
-                *,
-                merge_text: bool = False,
-            ) -> None:
-                adapter_ref = _PENDING_MERGE_REGISTRY.get(id(pending_messages))
-                adapter = adapter_ref() if adapter_ref is not None else None
-                if adapter is not None:
-                    if not adapter._agent365_admit_pending_turn_event(
-                        session_key, event, merge_text=merge_text
-                    ):
-                        adapter._schedule_pending_turn_queue_full_reply(event, session_key)
-                    return
-                base_mod._agent365_merge_pending_original(
-                    pending_messages, session_key, event, merge_text=merge_text
-                )
-
-            base_mod.merge_pending_message_event = guarded
-
-        _HERMES_MERGE_PENDING_ORIGINAL = base_mod._agent365_merge_pending_original
-        _MERGE_PENDING_PATCHED = True
-        pending_messages = getattr(self, "_pending_messages", None)
-        if pending_messages is not None:
-            key = id(pending_messages)
-            _PENDING_MERGE_REGISTRY[key] = weakref.ref(
-                self,
-                lambda _ref, registry_key=key: _PENDING_MERGE_REGISTRY.pop(registry_key, None),
-            )
-
-    def _unregister_pending_merge_guard(self) -> None:
-        pending_messages = getattr(self, "_pending_messages", None)
-        if pending_messages is not None:
-            _PENDING_MERGE_REGISTRY.pop(id(pending_messages), None)
 
     def _pending_turn_fifo_for(self, session_key: str) -> deque[Any]:
         return self._pending_turn_fifo.setdefault(session_key, deque())
@@ -5009,15 +4923,13 @@ class Agent365Adapter(BasePlatformAdapter):
     def _coalesce_adjacent_pending_event(
         self, session_key: str, event: Any, *, merge_text: bool = False
     ) -> bool:
-        if _HERMES_MERGE_PENDING_ORIGINAL is None:
-            return False
         existing_record = None
         fifo = self._pending_turn_fifo.get(session_key)
         if fifo:
             if self._pending_turn_origins_compatible(fifo[-1], event):
                 existing_record = self._event_turn_authority(fifo[-1])
                 scratch: dict[str, Any] = {"_head": fifo[-1]}
-                _HERMES_MERGE_PENDING_ORIGINAL(scratch, "_head", event, merge_text=merge_text)
+                merge_pending_message_event(scratch, "_head", event, merge_text=merge_text)
                 fifo[-1] = scratch["_head"]
                 for record in (existing_record, self._event_turn_authority(event)):
                     if record is not None:
@@ -5027,7 +4939,7 @@ class Agent365Adapter(BasePlatformAdapter):
         slot = self._pending_messages.get(session_key)
         if slot is not None and self._pending_turn_origins_compatible(slot, event):
             existing_record = self._event_turn_authority(slot)
-            _HERMES_MERGE_PENDING_ORIGINAL(
+            merge_pending_message_event(
                 self._pending_messages, session_key, event, merge_text=merge_text
             )
             for record in (existing_record, self._event_turn_authority(event)):
@@ -5049,12 +4961,9 @@ class Agent365Adapter(BasePlatformAdapter):
         if session_key not in self._pending_messages and not self._pending_turn_fifo.get(
             session_key
         ):
-            if _HERMES_MERGE_PENDING_ORIGINAL is None:
-                self._pending_messages[session_key] = event
-            else:
-                _HERMES_MERGE_PENDING_ORIGINAL(
-                    self._pending_messages, session_key, event, merge_text=merge_text
-                )
+            merge_pending_message_event(
+                self._pending_messages, session_key, event, merge_text=merge_text
+            )
             return True
         fifo = self._pending_turn_fifo_for(session_key)
         if len(fifo) >= self._pending_turn_fifo_max:
@@ -5077,10 +4986,7 @@ class Agent365Adapter(BasePlatformAdapter):
         next_event = fifo.popleft()
         if not fifo:
             self._pending_turn_fifo.pop(session_key, None)
-        if _HERMES_MERGE_PENDING_ORIGINAL is None:
-            self._pending_messages[session_key] = next_event
-        else:
-            _HERMES_MERGE_PENDING_ORIGINAL(self._pending_messages, session_key, next_event)
+        merge_pending_message_event(self._pending_messages, session_key, next_event)
         return True
 
     def _schedule_pending_turn_queue_full_reply(
