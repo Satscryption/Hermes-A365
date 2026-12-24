@@ -133,6 +133,16 @@ The only correctness requirement is that the proxy preserves
 the `Authorization` header (which carries the BF/AAD-v2 JWT) and
 delivers the request body to the plugin without rewriting.
 
+**Multi-profile `agent365`:** Hermes multiplex `/p/<profile>/` routing does
+not apply to `agent365` — each profile binds its own local port and serves
+`/api/messages` without a profile prefix. Give every profile a distinct
+`extra.port` and configure the reverse proxy to strip the public path (e.g.
+forward `/<profile>/api/messages` to `http://127.0.0.1:<port>/api/messages`).
+In Caddy, `handle_path /<profile>/*` strips the prefix before proxying.
+
+**Caddy reload:** When the Caddyfile sets `admin off`, `caddy reload` cannot
+reach the admin API; restart the service instead (`systemctl restart caddy`).
+
 ## Skill-side guarantees
 
 These are the things the skill DOES guarantee, regardless of

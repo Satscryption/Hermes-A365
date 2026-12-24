@@ -91,6 +91,10 @@ gateway:
         # *.sharepoint.com suffix is NOT trusted (customer-registrable), so the
         # tenant host must be pinned exactly. Profile-scoped: with
         # gateway.multiplex_profiles each profile pins its OWN tenant here.
+        # Teams 1:1 inbound file attachments are served from the tenant's
+        # OneDrive/SharePoint personal-site host (<tenant>-my.sharepoint.com);
+        # include that exact host here (or in A365_FILE_HOST_ALLOWLIST when this
+        # key is unset) or inbound file downloads are skipped (fail-closed).
         file_host_allowlist:
           - contoso.sharepoint.com
           - contoso-my.sharepoint.com
@@ -109,7 +113,8 @@ Required env vars (already populated by the wrapper's
 - `HERMES_BRIDGE_PORT` (optional; default `3978`)
 - `A365_FILE_HOST_ALLOWLIST` (optional single-profile fallback for
   `extra.file_host_allowlist`; comma-separated exact hosts, e.g.
-  `contoso.sharepoint.com,contoso-my.sharepoint.com`). Required to enable #76
+  `contoso.sharepoint.com,contoso-my.sharepoint.com`). Include
+  `<tenant>-my.sharepoint.com` for Teams 1:1 uploads. Required to enable #76
   file transfer; unset ⇒ files degrade to text (fail-closed).
 - `A365_AGENT_IDENTITY_IDS` (optional comma-separated Entra agentIdentity
   app ids). Teams "Create instance" agents reply as their own agent
@@ -119,6 +124,26 @@ Required env vars (already populated by the wrapper's
   Gateway fallback when the env var is unset: `extra.agent_identity_ids`
   (a comma-separated string or a list). The activity body is never a
   source for this list.
+
+## Multi-profile (`gateway.multiplex_profiles`)
+
+Hermes multiplex path prefixes such as `/p/<profile>/` apply to **`api_server`**
+and **`webhook` only** — not to `agent365`. Each profile's `Agent365Adapter`
+binds its own local listen address (`127.0.0.1` + `extra.port`, default
+`3978`) and serves `/api/messages` at the port root; there is no
+`/p/<profile>/` prefix on the adapter.
+
+Multi-profile `agent365` therefore needs a **distinct `extra.port` per profile**
+and a reverse proxy that strips the public path before forwarding (e.g. public
+`https://<host>/<profile>/api/messages` → `http://127.0.0.1:<port>/api/messages`).
+Multiplexed named-profile `agent365` turn dispatch has a known limitation
+([#409](https://github.com/satscryption/Hermes-A365/issues/409)); for `1.0.0`,
+standalone single-profile operation is the recommended default.
+
+`gateway.multiplex_profiles: false` is retired — Hermes rewrites it to `true`
+on startup. When you need independent `hermes -p <name> gateway stop` control for
+a named profile, set `gateway.standalone: true` in **that profile's**
+`config.yaml` (see [`references/live-tenant-test.md`](../../../references/live-tenant-test.md) §9d.3).
 
 ## Slice plan
 

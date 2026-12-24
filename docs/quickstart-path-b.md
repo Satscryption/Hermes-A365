@@ -149,6 +149,8 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 
 Tunnel-first ordering is frozen: record a working **public HTTPS** URL for `/api/messages` **before** `bot-service create`. Reuse the same mode/floor/ownership rules as [Gateway mode, Hermes floors, and profile ownership](#gateway-mode-hermes-floors-and-profile-ownership). HTTPS and reachability constraints: [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **What Microsoft requires** and **Options** (quick-tunnel examples in the runbook).
 
+**Operator notes (optional inbound files and multi-profile `agent365`):** To download inbound Teams file attachments (not just skip them), add the tenant's SharePoint personal-site host `<tenant>-my.sharepoint.com` to `A365_FILE_HOST_ALLOWLIST` or `gateway.platforms.agent365.extra.file_host_allowlist` — precedence is documented in [`src/hermes_a365/plugin/README.md`](../src/hermes_a365/plugin/README.md). Each profile's `agent365` adapter listens on one local port (default `3978`); it does not use Hermes `/p/<profile>/` ingress. For `1.0.0`, prefer standalone single-profile routing; multi-profile port and reverse-proxy path stripping are in [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md), with dispatch caveats in [#409](https://github.com/satscryption/Hermes-A365/issues/409).
+
 **Typical layout (two terminals):**
 
 1. **Gateway —** load profile env, then start the gateway ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§9d.3**):
