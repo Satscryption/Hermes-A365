@@ -165,6 +165,9 @@ class _StubBasePlatformAdapter:
         return str(p.resolve())
 
 
+_ORIGINAL_MERGE_PENDING_MESSAGE_EVENT: Any = None
+
+
 def _install_gateway_stubs() -> None:
     if "gateway.platforms.base" in sys.modules:
         return
@@ -185,6 +188,8 @@ def _install_gateway_stubs() -> None:
         pending_messages[session_key] = event
 
     base.merge_pending_message_event = merge_pending_message_event
+    global _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
+    _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT = merge_pending_message_event
     config.Platform = _StubPlatform
     config.PlatformConfig = _StubPlatformConfig
     session.SessionSource = _StubSessionSource
@@ -33074,9 +33079,9 @@ class TestTurnFrame:
     ) -> None:
         import gateway.platforms.base as base
 
-        before = base.merge_pending_message_event
         _make_adapter(monkeypatch, group_sessions_per_user=False)
-        assert base.merge_pending_message_event is before
+        assert base.merge_pending_message_event is _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
+        assert getattr(base, "_agent365_merge_pending_original", None) is None
 
     def test_gateway_runner_inner_unpatched_on_adapter_start(
         self, monkeypatch: pytest.MonkeyPatch
@@ -33532,7 +33537,7 @@ class TestTurnFrame:
         """Partial uvicorn/config/JWT I/O; Hermes merge helper stays unpatched on reconnect."""
         import gateway.platforms.base as base
 
-        merge_before = base.merge_pending_message_event
+        assert getattr(base, "_agent365_merge_pending_original", None) is None
 
         class LocalServer:
             def __init__(self, _config: Any) -> None:
@@ -33554,10 +33559,10 @@ class TestTurnFrame:
             await a.disconnect()
         else:
             await a._run_failed_connect_cleanup()
-        assert base.merge_pending_message_event is merge_before
+        assert base.merge_pending_message_event is _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
         monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
         assert await a._connect(is_reconnect=True)
-        assert base.merge_pending_message_event is merge_before
+        assert base.merge_pending_message_event is _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
         try:
             first = _make_inbound(activity_id="first-reconnected")
             second = _make_inbound(activity_id="second-reconnected")
@@ -33574,7 +33579,7 @@ class TestTurnFrame:
             sk = a._session_key_for(events[0])
             assert a._pending_messages[sk] is events[0]
             assert list(a._pending_turn_fifo[sk]) == [events[1]]
-            assert base.merge_pending_message_event is merge_before
+            assert base.merge_pending_message_event is _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
         finally:
             await a.disconnect()
 
