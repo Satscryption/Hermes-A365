@@ -110,7 +110,7 @@ Required env vars (already populated by the wrapper's
 - `A365_TENANT_ID`
 - `A365_APP_ID`
 - `AA_INSTANCE_ID`
-- `HERMES_BRIDGE_PORT` (optional; default `3978`)
+- `HERMES_BRIDGE_PORT` (optional listen port; see bind address below)
 - `A365_FILE_HOST_ALLOWLIST` (optional single-profile fallback for
   `extra.file_host_allowlist`; comma-separated exact hosts, e.g.
   `contoso.sharepoint.com,contoso-my.sharepoint.com`). Include
@@ -129,21 +129,31 @@ Required env vars (already populated by the wrapper's
 
 Hermes multiplex path prefixes such as `/p/<profile>/` apply to **`api_server`**
 and **`webhook` only** — not to `agent365`. Each profile's `Agent365Adapter`
-binds its own local listen address (`127.0.0.1` + `extra.port`, default
-`3978`) and serves `/api/messages` at the port root; there is no
+binds its own local listen address (default **`127.0.0.1`**, overridable via
+`extra.host`) and serves `/api/messages` at the port root; there is no
 `/p/<profile>/` prefix on the adapter.
 
-Multi-profile `agent365` therefore needs a **distinct `extra.port` per profile**
+**Listen port** (per profile): `HERMES_BRIDGE_PORT` → `extra.port` → **`3978`**.
+`hermes gateway setup --platform agent365` writes `HERMES_BRIDGE_PORT`, so
+changing only `extra.port` after that setup path will **not** move the
+listener — set a distinct `HERMES_BRIDGE_PORT` per profile (or clear
+`HERMES_BRIDGE_PORT` and set distinct `extra.port` values) so adapters do not
+collide on `3978`.
+
+Multi-profile `agent365` therefore needs a **distinct effective port per profile**
 and a reverse proxy that strips the public path before forwarding (e.g. public
 `https://<host>/<profile>/api/messages` → `http://127.0.0.1:<port>/api/messages`).
 Multiplexed named-profile `agent365` turn dispatch has a known limitation
 ([#409](https://github.com/satscryption/Hermes-A365/issues/409)); for `1.0.0`,
 standalone single-profile operation is the recommended default.
 
-`gateway.multiplex_profiles: false` is retired — Hermes rewrites it to `true`
-on startup. When you need independent `hermes -p <name> gateway stop` control for
-a named profile, set `gateway.standalone: true` in **that profile's**
-`config.yaml` (see [`references/live-tenant-test.md`](../../../references/live-tenant-test.md) §9d.3).
+`gateway.multiplex_profiles: false` is **retired**. On a **multi-profile**
+host where multiplexing enables, Hermes rewrites it to `true` on startup. On a
+**single-profile** host, Hermes treats retired `false` like **unset**, stays
+standalone, and does **not** persist `true`. When you need independent
+`hermes -p <name> gateway stop` control for a named profile, set
+`gateway.standalone: true` in **that profile's** `config.yaml` (see
+[`references/live-tenant-test.md`](../../../references/live-tenant-test.md) §9d.3).
 
 ## Slice plan
 
