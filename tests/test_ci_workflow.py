@@ -1,4 +1,4 @@
-"""CI workflow contracts and merge_group main-push dedup (HL-33)."""
+"""Tests for same-SHA main-push CI deduplication after merge-group runs."""
 
 from __future__ import annotations
 
@@ -212,7 +212,11 @@ def test_ac4_job_names_and_plan_contracts() -> None:
     plan = wf["jobs"]["plan"]
     assert plan["permissions"] == {"contents": "read", "actions": "read"}
     checkout = plan["steps"][0]
-    assert "merge_group" in checkout["if"]
+    assert checkout["if"] == (
+        "inputs.full-suite != true && (github.event_name == 'pull_request' || "
+        "github.event_name == 'merge_group' || "
+        "(github.event_name == 'push' && github.ref == 'refs/heads/main'))"
+    )
     assert checkout["with"]["fetch-depth"] in (0, "0")
     unit_name = wf["jobs"]["unit"]["name"]
     expected = (
