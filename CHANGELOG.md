@@ -8,18 +8,29 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-17
+## [1.0.0] — 2026-12-24
 
 First stable release: the package is marked Production/Stable and
 ``register --aiteammate`` is removed.
 From 1.0.0 the public surface frozen in docs/SURFACE.md follows SemVer.
-Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
+Ships from ``main`` via PRs #395, #397, #398, #400, #401, #402, #403, #405,
+#406, #407 and #412.
 
 ### Changed
 
 - **#341 — The package classifier is now ``Development Status :: 5 - Production/Stable``.**
   The package version is 1.0.0. Refs
   [#341](https://github.com/Satscryption/Hermes-A365/issues/341).
+- **#405 — Teams channel provisioning through Azure Resource Manager.** ``bot-service
+  create --apply`` and ``enable-channel --apply`` provision a missing Microsoft Teams
+  channel with a commercial-deployment ARM PUT, strict readback checks, and PATCH only
+  when terms or enabled flags are not boolean true, instead of ``az bot msteams create``.
+  Refs [#405](https://github.com/Satscryption/Hermes-A365/pull/405).
+- **#406 — Blueprint admin consent and Graph grant verification.** ``consent`` builds
+  the v2.0 blueprint admin-consent URL with Graph delegated scopes, pins the active
+  Azure CLI tenant to the profile, and polls ``oauth2PermissionGrants`` for grant proof
+  with allowlisted Graph reads and operator-safe exit codes. Refs
+  [#406](https://github.com/Satscryption/Hermes-A365/pull/406).
 
 ### Removed
 
@@ -49,9 +60,35 @@ Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
 - The README has an upgrade and semver policy section: the upgrade procedure,
   sidecar migration and backup behaviour, downgrade and the security-support
   window. Refs [#87](https://github.com/Satscryption/Hermes-A365/issues/87).
+- **#403 — Operator step corrections in README, SKILL, and quickstarts.** Corrects
+  documented steps for register, consent, publish, and cleanup; aligns the
+  ``--copilot-chat`` upload path in the README flag legend and related reference
+  pages. Refs [#403](https://github.com/Satscryption/Hermes-A365/pull/403).
+- **#407 — Path B Bot Framework outbound client-credentials mint.** Documents the
+  separate non-agentic app acquiring tokens with
+  ``https://api.botframework.com/.default`` without a mandatory Bot.Connector
+  application permission. Refs
+  [#407](https://github.com/Satscryption/Hermes-A365/pull/407).
+- **#412 — Operator docs for multi-profile ``agent365`` routing and Teams file
+  attachments.** Documents port precedence
+  ``HERMES_BRIDGE_PORT`` → ``extra.port`` → ``3978``, default bind
+  ``127.0.0.1`` / ``extra.host``, root ``/api/messages`` (no
+  ``/p/<profile>/`` prefix), and ``gateway.multiplex_profiles`` behaviour in
+  standalone vs multi-profile installs. Records that multiplexed named-profile
+  ``agent365`` turn dispatch has a known limitation
+  ([#409](https://github.com/Satscryption/Hermes-A365/issues/409)); standalone
+  single-profile operation is the ``1.0.0`` default. Documents pinning an explicit
+  ``<tenant>-my.sharepoint.com`` host in ``A365_FILE_HOST_ALLOWLIST`` /
+  ``extra.file_host_allowlist`` for Teams 1:1 inbound file attachments. Refs
+  [#410](https://github.com/Satscryption/Hermes-A365/issues/410),
+  [#411](https://github.com/Satscryption/Hermes-A365/issues/411).
 
 ### Known issues
 
+- [#409](https://github.com/Satscryption/Hermes-A365/issues/409): multiplexed
+  named-profile ``agent365`` turn dispatch has a known limitation; standalone
+  single-profile operation (leave ``gateway.multiplex_profiles`` unset) is the
+  ``1.0.0`` recommended default.
 - [#290](https://github.com/Satscryption/Hermes-A365/issues/290): in Microsoft 365 Copilot Chat on the web, the first reply in a brand-new conversation is sometimes not shown live, even though the agent sent the reply. The reply may appear later or after the conversation is reopened. Later replies in the same conversation were not affected in our testing. Default delivery is unchanged.
 - [#383](https://github.com/Satscryption/Hermes-A365/issues/383): remarks the agent sends as part of the answer stay in the final reply. A single message that mixes a working remark with the answer is delivered as written, because the adapter has no reliable way to tell where the remark ends and the answer begins. Hermes does not guess, so genuine answer text sent before a tool call is never dropped.
 - [#220](https://github.com/Satscryption/Hermes-A365/issues/220): the optional `hermes-agent[web]` extra (and `[all]`) pins `fastapi==0.133.1`, below this package's `fastapi>=0.141.1` floor, so selecting it together with `hermes-a365[bridge]` in one environment does not resolve on its own. Combined dashboard plus bridge installs use `overrides.txt` (`fastapi>=0.143`).
