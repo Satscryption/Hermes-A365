@@ -8,12 +8,13 @@ From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/S
 
 ## [Unreleased]
 
-## [1.0.0] — 2026-12-17
+## [1.0.0] — 2026-12-24
 
 First stable release: the package is marked Production/Stable and
 ``register --aiteammate`` is removed.
 From 1.0.0 the public surface frozen in docs/SURFACE.md follows SemVer.
-Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
+Ships from ``main`` via PRs #395, #397, #398, #400, #401, #402, #403, #405,
+#406, #407 and #412.
 
 ### Changed
 
@@ -49,6 +50,16 @@ Ships from ``main`` via PRs #395, #397, #398, #401 and #400.
 - The README has an upgrade and semver policy section: the upgrade procedure,
   sidecar migration and backup behaviour, downgrade and the security-support
   window. Refs [#87](https://github.com/Satscryption/Hermes-A365/issues/87).
+- **#412 — Operator docs for multi-profile ``agent365`` routing and Teams file
+  attachments.** Documents port precedence
+  ``HERMES_BRIDGE_PORT`` → ``extra.port`` → ``3978``, default bind
+  ``127.0.0.1`` / ``extra.host``, root ``/api/messages`` (no
+  ``/p/<profile>/`` prefix), and ``gateway.multiplex_profiles`` behaviour in
+  standalone vs multi-profile installs. Documents pinning an explicit
+  ``<tenant>-my.sharepoint.com`` host in ``A365_FILE_HOST_ALLOWLIST`` /
+  ``extra.file_host_allowlist`` for Teams 1:1 inbound file attachments. Refs
+  [#410](https://github.com/Satscryption/Hermes-A365/issues/410),
+  [#411](https://github.com/Satscryption/Hermes-A365/issues/411).
 
 ### Known issues
 

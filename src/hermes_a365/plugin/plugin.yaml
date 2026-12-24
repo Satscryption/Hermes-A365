@@ -1,5 +1,5 @@
 name: agent365
-version: 0.1.0
+version: 1.0.0
 description: >
   Microsoft Agent 365 gateway adapter for Hermes Agent.
   Receives BF-shaped activities from A365 / MCP Platform on a local
@@ -7,8 +7,8 @@ description: >
   proxy), validates inbound JWTs as AAD-v2 against the configured
   tenant, and posts replies back via the agentic three-stage
   user-FIC token chain. Surfaces include Microsoft Teams 1:1 chat
-  (the validated round-4 path), with M365 Copilot Chat and Outlook
-  surfaces extensible via the `agents` channel.
+  and Microsoft 365 Copilot Chat, with Outlook and other surfaces
+  extensible via the `agents` channel.
 author: Satscryption
 requires_env:
   - A365_TENANT_ID
