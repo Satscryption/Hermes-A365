@@ -33069,55 +33069,43 @@ class TestTurnFrame:
         assert a._card_capabilities == {}
         runtime.resolver.assert_not_called()
 
-    @pytest.mark.parametrize("known", [True, False])
-    @pytest.mark.parametrize("explicit_session", [True, False])
-    async def test_runner_wrapper_binds_inbound_message_id(
-        self, runtime: Any, monkeypatch: pytest.MonkeyPatch, known: bool, explicit_session: bool
+    def test_hermes_merge_helper_unpatched_after_adapter_init(
+        self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        a = runtime.adapter
-        first, _ = await self._admit(
-            runtime, _make_inbound(activity_id="origin"), _make_inbound(activity_id="later")
-        )
-        sk = a._session_key_for(first)
+        import gateway.platforms.base as base
+
+        before = base.merge_pending_message_event
+        _make_adapter(monkeypatch, group_sessions_per_user=False)
+        assert base.merge_pending_message_event is before
+
+    def test_gateway_runner_inner_unpatched_on_adapter_start(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import gateway.platforms.base as base
+
+        merge_before = base.merge_pending_message_event
 
         class Runner:
-            def _delivery_adapter_for(self, source: Any) -> Any:
-                return a
-
-            def _session_key_for_source(self, source: Any) -> str:
-                return sk
-
-            async def _run_agent_inner(
-                self, source: Any, *, session_key: str | None, inbound_message_id: str
-            ) -> Any:
-                return await a.send_slash_confirm("conv-1", "Confirm", "Run?", sk, "cfm")
+            @staticmethod
+            async def _run_agent_inner(*_args: Any, **_kwargs: Any) -> None:
+                return None
 
         module = types.ModuleType("gateway.run_turn")
         module.GatewayRunner = Runner
         monkeypatch.setitem(sys.modules, "gateway.run_turn", module)
-        monkeypatch.setattr(adapter_mod, "_RUN_AGENT_FRAME_PATCHED", False, raising=False)
-        install = getattr(a, "_install_run_agent_turn_frame_wrapper", lambda: None)
-        install()
-        wrapped = Runner._run_agent_inner
-        install()
-        assert Runner._run_agent_inner is wrapped
-        result = await Runner()._run_agent_inner(
-            first.source,
-            session_key=sk if explicit_session else None,
-            inbound_message_id="origin" if known else "missing",
-        )
-        assert result.success is known
-        if known:
-            assert runtime.posted.await_args.kwargs["inbound"]["id"] == "origin"
-        else:
-            runtime.posted.assert_not_awaited()
-            assert a._card_capabilities == {}
-        assert adapter_mod._AGENT_TURN_FRAME.get() is None
-        assert a._turn_frame_stack_tokens == {}
+        sentinel = Runner._run_agent_inner
+        a = _make_adapter(monkeypatch, group_sessions_per_user=False)
+        TestInteractiveCards()._connect(a)
+        assert Runner._run_agent_inner is sentinel
+        assert base.merge_pending_message_event is merge_before
+        assert not hasattr(a, "_install_run_agent_turn_frame_wrapper")
+
+    def test_adapter_source_has_no_core_rebinds(self) -> None:
+        source = Path(adapter_mod.__file__).read_text(encoding="utf-8")
+        assert "GatewayRunner._run_agent_inner" not in source
+        assert "merge_pending_message_event =" not in source
 
     async def test_pending_merge_keeps_different_origins_in_order(self, runtime: Any) -> None:
-        import gateway.platforms.base as base
-
         a = runtime.adapter
         activities = []
         for mid, user in [("a", "user-a"), ("b", "user-b"), ("c", "user-a")]:
@@ -33128,7 +33116,7 @@ class TestTurnFrame:
         first, second, third = await self._admit(runtime, *activities)
         sk = a._session_key_for(first)
         for event in (first, second, third):
-            base.merge_pending_message_event(a._pending_messages, sk, event, merge_text=True)
+            a._agent365_merge_pending_message_event(sk, event, merge_text=True)
         assert a._pending_messages[sk] is first
         assert list(a._pending_turn_fifo[sk]) == [second, third]
         a._pending_messages.pop(sk)
@@ -33140,12 +33128,10 @@ class TestTurnFrame:
         assert sk not in a._pending_turn_fifo
 
     async def test_cancel_discards_pending_turns(self, runtime: Any) -> None:
-        import gateway.platforms.base as base
-
         a = runtime.adapter
         (event,) = await self._admit(runtime, _make_inbound())
         sk = a._session_key_for(event)
-        base.merge_pending_message_event(a._pending_messages, sk, event)
+        a._agent365_merge_pending_message_event(sk, event)
         assert sk in a._pending_messages
         await a.cancel_session_processing(sk)
         assert sk not in a._pending_messages
@@ -33400,8 +33386,6 @@ class TestTurnFrame:
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Partial gateway work; real pending admission, scopes and retirement."""
-        import gateway.platforms.base as base
-
         a = runtime.adapter
         first, second = await self._admit(
             runtime, _make_inbound(activity_id="active"), _make_inbound(activity_id="queued")
@@ -33419,7 +33403,7 @@ class TestTurnFrame:
         with a._turn_frame_scope(sk, first_record):
             a._clear_session_pending_turn_state(sk)
             assert a._event_turn_authority(first) is first_record
-            base.merge_pending_message_event(a._pending_messages, sk, second)
+            a._agent365_merge_pending_message_event(sk, second)
             assert a._event_turn_authority(second) is second_record
         await a._process_message_background(first, sk)
         assert a._event_turn_authority(first) is None
@@ -33500,15 +33484,13 @@ class TestTurnFrame:
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, same_user: bool
     ) -> None:
         """Partial gateway merger I/O; real route, queue guards and ledger lifecycle."""
-        import gateway.platforms.base as base
-
         a = runtime.adapter
         a._pending_turn_fifo_max = 2
 
         async def queue(_base: Any, event: Any) -> None:
             a._handled_events.append(event)
-            base.merge_pending_message_event(
-                a._pending_messages, a._session_key_for(event), event, merge_text=True
+            a._agent365_merge_pending_message_event(
+                a._session_key_for(event), event, merge_text=True
             )
 
         monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", queue)
@@ -33527,8 +33509,6 @@ class TestTurnFrame:
         self, runtime: Any, cleanup: str
     ) -> None:
         """Partial gateway/connector I/O; real chat teardown or disconnect cleanup."""
-        import gateway.platforms.base as base
-
         a = runtime.adapter
         inbound = _make_inbound(activity_id="idle")
         queued = _make_inbound(activity_id="pending")
@@ -33537,7 +33517,7 @@ class TestTurnFrame:
         a._session_key_to_conv[sk] = "conv-1"
         assert a.admit_turn_authority(inbound, sk)
         assert a.admit_turn_authority(queued, sk)
-        base.merge_pending_message_event(a._pending_messages, sk, event)
+        a._agent365_merge_pending_message_event(sk, event)
         if cleanup == "chat":
             await a._teardown_chat_state("conv-1")
         else:
@@ -33546,11 +33526,13 @@ class TestTurnFrame:
         assert a._turn_authority_ledger == {}
 
     @pytest.mark.parametrize("cleanup", ["disconnect", "failed_connect"])
-    async def test_pending_merge_registration_restored_on_reconnect(
+    async def test_pending_merge_stays_unpatched_across_reconnect(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, cleanup: str
     ) -> None:
-        """Partial uvicorn/config/JWT I/O; real connect, cleanup and merge wrapper."""
+        """Partial uvicorn/config/JWT I/O; Hermes merge helper stays unpatched on reconnect."""
         import gateway.platforms.base as base
+
+        merge_before = base.merge_pending_message_event
 
         class LocalServer:
             def __init__(self, _config: Any) -> None:
@@ -33572,9 +33554,10 @@ class TestTurnFrame:
             await a.disconnect()
         else:
             await a._run_failed_connect_cleanup()
-        assert id(a._pending_messages) not in adapter_mod._PENDING_MERGE_REGISTRY
+        assert base.merge_pending_message_event is merge_before
         monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
         assert await a._connect(is_reconnect=True)
+        assert base.merge_pending_message_event is merge_before
         try:
             first = _make_inbound(activity_id="first-reconnected")
             second = _make_inbound(activity_id="second-reconnected")
@@ -33582,8 +33565,8 @@ class TestTurnFrame:
 
             async def queue(base_adapter: Any, event: Any) -> None:
                 base_adapter._handled_events.append(event)
-                base.merge_pending_message_event(
-                    a._pending_messages, a._session_key_for(event), event, merge_text=True
+                a._agent365_merge_pending_message_event(
+                    a._session_key_for(event), event, merge_text=True
                 )
 
             monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", queue)
@@ -33591,6 +33574,7 @@ class TestTurnFrame:
             sk = a._session_key_for(events[0])
             assert a._pending_messages[sk] is events[0]
             assert list(a._pending_turn_fifo[sk]) == [events[1]]
+            assert base.merge_pending_message_event is merge_before
         finally:
             await a.disconnect()
 
@@ -34174,79 +34158,6 @@ class TestTurnFrame:
         blocked = await a.send(conv, "after teardown", reply_to="t10-admit")
         assert blocked.success is False
         assert "no turn authority" in (blocked.error or "")
-
-    async def test_f312_runner_frame_binds_synthetic_authority(
-        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        a, user_record, reaction_record = await self._f312_seed_reaction_turn(runtime)
-        event = a._handled_events[-1]
-        sk = a._session_key_for(event)
-        assert sk
-
-        class Runner:
-            def _delivery_adapter_for(self, source: Any) -> Any:
-                return a
-
-            def _session_key_for_source(self, source: Any) -> str:
-                return sk
-
-            async def _run_agent_inner(
-                self, source: Any, *, session_key: str | None, inbound_message_id: str
-            ) -> Any:
-                return await a.send_slash_confirm("conv-1", "Confirm", "Run?", sk, "cfm")
-
-        module = types.ModuleType("gateway.run_turn")
-        module.GatewayRunner = Runner
-        monkeypatch.setitem(sys.modules, "gateway.run_turn", module)
-        monkeypatch.setattr(adapter_mod, "_RUN_AGENT_FRAME_PATCHED", False, raising=False)
-        a._install_run_agent_turn_frame_wrapper()
-        runner = Runner()
-
-        a._release_turn_authority_owner(user_record)
-        assert a._ledger_record_for_message("user-act", "conv-1") is None
-        result = await runner._run_agent_inner(
-            event.source,
-            session_key=sk,
-            inbound_message_id="user-act",
-        )
-        assert result.success is True
-        assert runtime.posted.await_args.kwargs["inbound"]["id"] == "user-act"
-        assert next(reversed(a._card_capabilities.values()))["user_id"] == "reactor"
-        a._card_capabilities.clear()
-        runtime.posted.reset_mock()
-
-        reply_activity = copy.deepcopy(reaction_record.reply_activity)
-        assert a.admit_turn_authority(
-            _make_inbound(activity_id="react-2"),
-            sk,
-            message_id="reaction:duplicate",
-            reply_activity=reply_activity,
-        )
-        reaction_two = a._ledger_record_for_message("reaction:duplicate", "conv-1")
-        assert reaction_two is not None
-        self._hold_authority_owner(a, reaction_two)
-        fail = await runner._run_agent_inner(
-            event.source,
-            session_key=sk,
-            inbound_message_id="user-act",
-        )
-        assert fail.success is False
-        runtime.posted.assert_not_awaited()
-
-        assert a.admit_turn_authority(
-            _make_inbound(activity_id="user-act"),
-            sk,
-            message_id="user-act",
-        )
-        user_again = a._ledger_record_for_message("user-act", "conv-1")
-        assert user_again is not None
-        beats = await runner._run_agent_inner(
-            event.source,
-            session_key=sk,
-            inbound_message_id="user-act",
-        )
-        assert beats.success is True
-        assert next(reversed(a._card_capabilities.values()))["user_id"] == "user-1"
 
     async def test_f312_personal_plain_fallback_keeps_coalesced_origin(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch

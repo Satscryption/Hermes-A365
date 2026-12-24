@@ -50,6 +50,18 @@ The plugin now runs the bridge end-to-end:
   in a background task; `disconnect()` shuts uvicorn cleanly and
   closes the httpx client.
 
+### Busy-session caveat (Hermes Plugin Catalog Rule 9)
+
+For Rule 9 compliance this plugin does **not** patch Hermes core
+(`GatewayRunner`, `gateway.platforms.base`, or other harness modules).
+Single-turn handling and strictly sequential turns keep their normal
+origin binding and reply targeting. When a session is already busy,
+recursive runner-drained queued follow-ups and concurrent messages from
+another origin that arrive before the active turn finishes do **not** get
+per-follow-up origin re-binding or cross-origin pending-merge isolation.
+See [#414](https://github.com/satscryption/Hermes-A365/issues/414) (from
+[#278](https://github.com/satscryption/Hermes-A365/issues/278)).
+
 Bridge helpers (`validate_inbound_jwt`, `_IdempotencyCache`,
 `_is_trusted_service_url`, `acquire_outbound_token`, `send_reply`,
 …) are imported from `hermes_a365.activity_bridge` rather than
