@@ -2,21 +2,38 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 
 
-def test_readme_status_and_supported_modes() -> None:
-    text = README.read_text()
+def _section(text: str, heading: str, until: str | None = None) -> str:
+    body = text.split(heading, 1)[1]
+    if until is not None:
+        body = body.split(until, 1)[0]
+    return body
 
-    status = text.split("## Status", 1)[1].split("## What works today", 1)[0]
+
+def test_readme_status_section() -> None:
+    text = README.read_text()
+    status = _section(text, "## Status", "## What works today")
 
     assert "releases/latest" in status
     assert "CHANGELOG.md" in status
-    assert "v0.9.9" not in status or "latest release" not in status.lower()
+    pinned_latest = re.search(
+        r"(?:latest (?:stable )?release|pinned).*(?:v\d+\.\d+\.\d+)",
+        status,
+        flags=re.I,
+    )
+    assert pinned_latest is None, "Status must not pin a latest-release version sentence"
     assert "Recent releases" not in text
+
+
+def test_readme_compatibility_floors_and_gateway_modes() -> None:
+    text = README.read_text()
+    compat = _section(text, "### Compatibility floors and gateway modes", "## What works today")
 
     for needle in (
         "v2026.4.30",
@@ -25,21 +42,69 @@ def test_readme_status_and_supported_modes() -> None:
         "0.17.0",
         "v2026.9.7",
         "0.21.1",
-        "gateway.standalone: true",
-        "unsupported_multiplex",
-        "HERMES_BRIDGE_PORT",
-        "extra.port",
-        "3978",
     ):
-        assert needle in text, needle
+        assert needle in compat, needle
 
-    assert "#414" in text
-    assert "1.27" in text
+    assert "multi-profile" in compat.lower()
+    assert "single-profile" in compat.lower()
+    assert "retired `false`" in compat
+    assert "does **not**" in compat and "persist `true`" in compat
+    assert "gateway.standalone: true" in compat
+    assert "unsupported_multiplex" in compat
+
+    assert "HERMES_BRIDGE_PORT" in compat
+    assert "extra.port" in compat
+    assert "3978" in compat
+    assert "hermes gateway setup --platform agent365" in compat
+    assert "does not move the listener" in compat
+
+
+def test_readme_what_works_file_consent() -> None:
+    text = README.read_text()
+    matrix = _section(text, "## What works today", "## Known limitations")
+    file_row = next(line for line in matrix.splitlines() if "Teams file attachments" in line)
+
+    assert "fileConsent/invoke" in file_row
+    assert "Path A" in file_row
+    assert "on Path B only in a personal Teams chat" in file_row
+    assert "Path B (`fileConsent/invoke`) only" not in file_row
+    assert "docs/SURFACE.md" not in file_row
+
+
+def test_readme_known_limitations_invoke_and_busy() -> None:
+    text = README.read_text()
+    limits = _section(text, "## Known limitations", "## Security model")
+
+    assert "#414" in limits
+    assert "docs/SURFACE.md" in limits
+    assert "task/fetch" in limits
+    assert "handoff/action" in limits
+    assert "message/fetchTask" in limits
+    assert "message/submitAction" in limits
+
+    assert "fileConsent/invoke" in limits
+    assert "not a `docs/SURFACE.md` registry name" in limits
+    assert "Path A" in limits
+
+    path_b_only_consent = re.search(
+        r"fileConsent/invoke[^.\n]*Path B only",
+        limits,
+        flags=re.I,
+    )
+    assert path_b_only_consent is None, "fileConsent must not be documented as Path B only"
+
+    intro_table = _section(text, "## Hermes-A365 vs sibling Hermes Teams plugins", "## Status")
+    assert "1.27" in intro_table
     assert "1.21 manifest" not in text
 
-    assert "[#21]" in text or "(#21)" in text or "/issues/21)" in text
-    assert "[#174]" in text or "/issues/174)" in text
-    assert "[#81]" in text or "/issues/81)" in text
+
+def test_readme_open_work_invoke_ownership() -> None:
+    text = README.read_text()
+    open_work = _section(text, "## Open work", "## License")
+
+    assert "[#21]" in open_work or "/issues/21)" in open_work
+    assert "[#174]" in open_work or "/issues/174)" in open_work
+    assert "[#81]" in open_work or "/issues/81)" in open_work
 
     stale_invokes = (
         "InvokeContext",
@@ -47,4 +112,6 @@ def test_readme_status_and_supported_modes() -> None:
         "#18's `InvokeContext`",
         "Once #18's",
     )
-    assert not any(s in text for s in stale_invokes), "stale #18 prospective routing text"
+    assert not any(s in open_work for s in stale_invokes), (
+        "stale #18 prospective routing text in Open work"
+    )

@@ -97,8 +97,12 @@ floors (a separate Copilot-to-Teams session-pin **safety** floor vs
 | Copilot→Teams session-pin resolution | `v2026.9.7` | `0.21.1` |
 
 **Single-profile vs multiplex.** A single-profile gateway leaves
-`gateway.multiplex_profiles` unset. Hermes may rewrite a retired `false` to
-`true` on startup; a named profile that needs its own agent loop and messaging
+`gateway.multiplex_profiles` unset. On a **multi-profile** host where multiplexing
+enables, Hermes rewrites a retired `false` to `true` on startup (use
+`gateway.standalone: true` in the named profile's `config.yaml` and restart for
+independent `hermes gateway run --profile <name>` execution); on a
+**single-profile** host, retired `false` is treated like unset and does **not**
+persist `true`. A named profile that needs its own agent loop and messaging
 endpoint should set `gateway.standalone: true` in that profile's `config.yaml`
 and restart (`hermes gateway run --profile <name>`). A secondary
 `activity-bridge serve` connects an operator responder **without** the
@@ -107,7 +111,11 @@ and secrets; **Hermes-A365** consumes the selected profile through the
 registrar CLI, activity bridge, and `agent365` gateway plugin.
 
 **Multiplex limits.** Each `agent365` adapter listens on its own effective
-port, in order: `HERMES_BRIDGE_PORT`, then `extra.port`, then **3978**. It
+port, in order: `HERMES_BRIDGE_PORT`, then `extra.port`, then **3978**.
+`hermes gateway setup --platform agent365` writes `HERMES_BRIDGE_PORT`, so
+changing only `extra.port` afterward does not move the listener unless you
+update or clear `HERMES_BRIDGE_PORT` (see
+[`src/hermes_a365/plugin/README.md`](src/hermes_a365/plugin/README.md)). It
 serves Bot Framework traffic at `/api/messages` on that port root — strip
 profile path prefixes at any public reverse proxy. Session keys are host- or
 profile-aware. Unsupported profiled schedulers surface `unsupported_multiplex`
@@ -129,7 +137,7 @@ Legend: ✅ shipped + validated · 🟡 shipped, validation deferred ·
 | **Teams 1:1 chat with M365 agentic identity** | Hermes-A365 Path A | ✅ round-8 E2E + streaming 2026-05-11 |
 | Teams 1:1 chat (generic chat bot, no M365 identity) | Sibling Teams adapter | 🔵 use sibling |
 | Teams group chat / channel / meetings | Sibling Teams adapter | 🔵 use sibling |
-| Teams file attachments (image, PDF, DOCX, …) | Sibling Teams adapter (PR #13767) | 🔵 classic Teams bot lane; Hermes-A365 handles **Teams personal-chat file consent** on Path B (`fileConsent/invoke`) only |
+| Teams file attachments (image, PDF, DOCX, …) | Sibling Teams adapter (PR #13767) | 🔵 classic group/channel/meeting attachments stay on the sibling adapter; Hermes-A365 handles **Teams personal 1:1** `fileConsent/invoke` on **Path A**, and on Path B only in a personal Teams chat (Copilot Chat / group / channel file sends fall back to text) |
 | **M365 Copilot Chat (standalone)** | Hermes-A365 Path B | ✅ GA since v0.6.0; provisioned via `bot-service` |
 | Word / Excel / PowerPoint Copilot side-panels (Hermes as Copilot agent) | Hermes-A365 Path B | ✅ same Custom Engine Agent registration |
 | Outlook — Copilot Chat side-panel inside Outlook | Hermes-A365 Path B | ✅ same |
@@ -164,11 +172,15 @@ are documented limits and known issues for this release, not regressions.
   is a setup requirement, not a gap: Path B is GA and live-validated
   since v0.6.0. See the §11 runbook in
   [`references/live-tenant-test.md`](references/live-tenant-test.md).
-- **Invoke activities (Path B).** The invoke names this release handles
-  are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
-  names**, including **Teams personal-chat file consent**
-  (`fileConsent/invoke`). That path is not the same as classic Teams file
-  attachments in group chat or channels (sibling Teams adapter lane).
+- **Invoke activities (Path B).** The frozen invoke wire names this release
+  handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
+  names** (`task/fetch`, `handoff/action`, `message/fetchTask`,
+  `message/submitAction`). **Teams personal 1:1** `fileConsent/invoke` is a
+  separate adapter handler (not a `docs/SURFACE.md` registry name): Path A
+  (validated Teams 1:1), and Path B only when that registration is used in a
+  personal Teams chat; Copilot Chat / group / channel file sends fall back to
+  text. Classic Teams file attachments in group chat or channels remain the
+  sibling Teams adapter lane.
   Microsoft Search invocation, Outlook compose-action submit
   (`task/submit`) and OAuth sign-in invokes for tools inside Copilot
   Chat have no handler. Teams compose-extension invokes
