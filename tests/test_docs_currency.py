@@ -10,9 +10,15 @@ README = ROOT / "README.md"
 
 
 def _section(text: str, heading: str, until: str | None = None) -> str:
-    body = text.split(heading, 1)[1]
+    parts = text.split(heading, 1)
+    assert len(parts) > 1, f"Missing README section heading: {heading!r}"
+    body = parts[1]
     if until is not None:
-        body = body.split(until, 1)[0]
+        until_parts = body.split(until, 1)
+        assert len(until_parts) > 1, (
+            f"Missing README section end marker: {until!r} after {heading!r}"
+        )
+        body = until_parts[0]
     return body
 
 
@@ -22,12 +28,18 @@ def test_readme_status_section() -> None:
 
     assert "releases/latest" in status
     assert "CHANGELOG.md" in status
-    pinned_latest = re.search(
-        r"(?:latest (?:stable )?release|pinned).*(?:v\d+\.\d+\.\d+)",
-        status,
+    pin_sentence = re.compile(
+        r"(?:"
+        r"v\d+\.\d+\.\d+[^.\n]*latest release"
+        r"|"
+        r"(?:latest (?:stable )?release|pinned)[^.\n]*v\d+\.\d+\.\d+"
+        r")",
         flags=re.I,
     )
-    assert pinned_latest is None, "Status must not pin a latest-release version sentence"
+    for line in status.splitlines():
+        assert pin_sentence.search(line) is None, (
+            f"Status must not pin a latest-release version sentence: {line!r}"
+        )
     assert "Recent releases" not in text
 
 
@@ -67,6 +79,7 @@ def test_readme_what_works_file_consent() -> None:
     assert "fileConsent/invoke" in file_row
     assert "Path A" in file_row
     assert "on Path B only in a personal Teams chat" in file_row
+    assert "Copilot Chat / group / channel file sends fall back to text" in file_row
     assert "Path B (`fileConsent/invoke`) only" not in file_row
     assert "docs/SURFACE.md" not in file_row
 
@@ -84,7 +97,21 @@ def test_readme_known_limitations_invoke_and_busy() -> None:
 
     assert "fileConsent/invoke" in limits
     assert "not a `docs/SURFACE.md` registry name" in limits
-    assert "Path A" in limits
+    file_consent_bullet = re.search(
+        r"- \*\*Invoke activities \(Path B\)\.\*\*.*?(?=\n- \*\*|\n## )",
+        limits,
+        flags=re.S,
+    )
+    assert file_consent_bullet is not None, (
+        "fileConsent invoke bullet missing from Known limitations"
+    )
+    invoke_limits = file_consent_bullet.group(0)
+    assert re.search(r"Path A\s*\(validated Teams 1:1\)", invoke_limits, flags=re.I)
+    assert re.search(
+        r"Path B only when that registration is used in a\s+personal Teams chat",
+        invoke_limits,
+        flags=re.I,
+    )
 
     path_b_only_consent = re.search(
         r"fileConsent/invoke[^.\n]*Path B only",
@@ -102,9 +129,9 @@ def test_readme_open_work_invoke_ownership() -> None:
     text = README.read_text()
     open_work = _section(text, "## Open work", "## License")
 
-    assert "[#21]" in open_work or "/issues/21)" in open_work
-    assert "[#174]" in open_work or "/issues/174)" in open_work
-    assert "[#81]" in open_work or "/issues/81)" in open_work
+    assert "[#21](../../issues/21)" in open_work
+    assert "[#174](../../issues/174)" in open_work
+    assert "[#81](../../issues/81)" in open_work
 
     stale_invokes = (
         "InvokeContext",
