@@ -1,4 +1,4 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2 + S3)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1-S4)."""
 
 from __future__ import annotations
 
@@ -225,11 +225,29 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "activity-bridge serve" in quick
     assert "HERMES_BRIDGE_WEBHOOK" in quick
     assert "debug / no Hermes harness" not in quick
+    assert "alternative" in quick.lower()
+    assert re.search(r"^hermes a365 activity-bridge serve", quick, flags=re.M) is None, (
+        "activity-bridge serve must be commented alternative, not a sequential runnable step"
+    )
 
     assert "confirm reachability" in quick.lower() or "/healthz" in quick
     assert quick.index("hermes gateway run") < quick.index("update-endpoint")
 
+    path_a_bash = quick.split("```bash", 1)[1].split("```", 1)[0]
+    assert "A365_TENANT_ID" in path_a_bash and "A365_APP_ID" in path_a_bash
+    assert path_a_bash.index("A365_TENANT_ID") < path_a_bash.index("hermes a365 consent")
+    assert path_a_bash.index("A365_APP_ID") < path_a_bash.index("hermes a365 instance create")
+
+    assert quick.count("--m365 --apply") >= 2 or quick.lower().count("register --apply") >= 2
+
     assert "--kinds instance,blueprint" in quick
+    path_a_cleanup = re.search(
+        r"^hermes a365 cleanup\b.*$",
+        path_a_bash,
+        flags=re.M,
+    )
+    assert path_a_cleanup is not None
+    assert "--confirm-bot-target" not in path_a_cleanup.group(0)
     assert "--confirm-legacy-binding" in quick
 
     assert "docs/quickstart-path-b.md" in path_b
@@ -244,7 +262,8 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "offline `allowlist resolve`" not in operator
 
     assert "hermes-a365 allowlist resolve" in subcmd
-    assert "bot-service" in subcmd or "bot-service" in path_b
+    for verb in ("create", "enable-channel", "update-endpoint", "cleanup", "verify"):
+        assert f"bot-service {verb}" in subcmd, f"missing bot-service {verb} in CLI sketch"
     assert "--app-version" in subcmd
     assert "--confirm-legacy-binding" in subcmd
     assert "python -m hermes_a365.keychain" in subcmd

@@ -569,32 +569,37 @@ hermes a365 license --users 12 --agents 3 --plan E5
 hermes a365 register --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
 
-# 4. Poll consent; if register stopped on deferred consent (AADSTS90094), run:
-hermes a365 consent "Inbox Helper" --no-open
+# 4. Parent ~/.hermes/.env: A365_TENANT_ID + A365_APP_ID (chmod 600); register --apply skips this file.
+printf 'A365_TENANT_ID=%s\nA365_APP_ID=%s\n' "<tenant-guid>" "<agentBlueprintId>" >> ~/.hermes/.env
+chmod 600 ~/.hermes/.env
 
+# 5. On AADSTS90094 deferred consent: consent, then register --apply again.
+hermes a365 consent "Inbox Helper" --no-open
+hermes a365 register --agent-name "Inbox Helper" --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
+
+# 6. instance create
 hermes a365 instance create inbox-helper \
     --owner sadiq@contoso.com --owner-aad-id <oid> --apply
 
-# 6–7. Path A publish (--tenant-id, --aiteammate); MAC upload → Add instance.
+# 7. Path A publish (--aiteammate); MAC upload → Add instance.
 hermes a365 publish --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" --aiteammate --apply
 
-# 8–9. Gateway; tunnel (/healthz) then MCP messaging endpoint.
+# 8. Gateway (+ /healthz tunnel), then messaging endpoint (3978).
 set -a; . ~/.hermes/.env; . ~/.hermes/agents/inbox-helper/.env; set +a
 hermes gateway run   # optional --profile; gateway.standalone if refused
 hermes a365 activity-bridge update-endpoint \
     --agent-name "Inbox Helper" \
     --url https://<your-public-host>/api/messages --apply
 
-HERMES_BRIDGE_WEBHOOK=https://my-responder/respond \
-    hermes a365 activity-bridge serve --slug inbox-helper   # secondary runtime + responder
+# Alternative runtime (not with gateway run on 3978):
+# HERMES_BRIDGE_WEBHOOK=https://my-responder/respond hermes a365 activity-bridge serve --slug inbox-helper
 
 hermes a365 status inbox-helper --human
 
-# 11. Teardown (dry-run; Path A-only --kinds instance,blueprint; plan --confirm* / --confirm-legacy-binding).
+# 9. Teardown (dry-run). Path A --kinds instance,blueprint; add --confirm-bot-target / --confirm-legacy-binding per plan.
 hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper \
-    --apply --confirm "Inbox Helper" \
-    --confirm-bot-target "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.BotService/botServices/<bot>"
+    --kinds instance,blueprint --apply --confirm "Inbox Helper"
 ```
 
 > **Running the CLI standalone.** Every `hermes a365 <verb>` mirrors
@@ -804,6 +809,13 @@ hermes a365 cleanup --agent-name "<display>" [--slug <slug>] [--kinds=...] \
     [--confirm-orphan <guid>] [--confirm-orphan-user <guid>] \
     [--confirm-bot-target <arm-id>] [--confirm-legacy-binding "<display>"] \
     --apply --confirm "<display>"
+
+# === Bot Service (Path B) ===
+hermes a365 bot-service create --agent-name "<display>" [--apply]
+hermes a365 bot-service enable-channel --agent-name "<display>" [--apply]
+hermes a365 bot-service update-endpoint --agent-name "<display>" --url <https://...> [--apply]
+hermes a365 bot-service cleanup --agent-name "<display>" [--apply]
+hermes a365 bot-service verify --agent-name "<display>" [--human]
 hermes-a365 allowlist resolve   # stdin UPN/email after az login
 
 # === Activity bridge ===
