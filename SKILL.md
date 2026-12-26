@@ -110,8 +110,9 @@ tooling pins are in
 [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md).
 
 - A Microsoft 365 tenant where the operator has **Global Administrator**
-  or **Agent Administrator** role and is enrolled in Microsoft's
-  Frontier Preview Program.
+  or **Agent Administrator** role. Path A: verify Microsoft 365 Frontier
+  for AI Teammates / Autopilots under **Agents > Overview > Try now** and
+  **Billing > Licenses**; Path B skips this cloud activation step.
 - The A365 CLI on PATH: `Microsoft.Agents.A365.DevTools.Cli` (.NET tool,
   ships as `a365`). Only the .NET tool ships at
   GA — the npm `atk` variant referenced in pre-GA documentation never
@@ -131,9 +132,9 @@ tooling pins are in
 - An OS keychain: macOS Security or Linux libsecret (`secret-tool`).
   Windows is **unsupported for v1** (no Credential Manager backend in this
   package); see the compatibility matrix.
-- A tenant license: either the **Agent 365 add-on** ($15/user/month) or
-  **Microsoft 365 E7** ($99/user/month). The skill never purchases — it
-  recommends; see [`references/license-cost-table.md`](references/license-cost-table.md).
+- Per-user GA coverage via **`AGENT_365`** ($15/user/month) or **Microsoft
+  365 E7** (included). Standalone GA trial seats alone cannot enable
+  **Add instance** — see [`references/license-cost-table.md`](references/license-cost-table.md).
 - A Hermes harness with `hermes-a365` installed into its venv
   (`~/.hermes/hermes-agent/venv/bin/pip install 'hermes-a365[bridge]'`)
   so the plugin loader auto-discovers `agent365` via the
@@ -155,11 +156,13 @@ in), `pwsh`, the `Agent 365 CLI` Entra app, network reachability
 `~/.hermes/.env`, Hermes harness. Frontier Preview enrollment is not
 auto-verifiable.
 
-### `hermes a365 license --users <n> --agents <n> --plan <E3|E5|...>`
+### `hermes a365 license --users <n> --agents <n> --plan <E3|E5|E7> [--bundled-security]`
 
-Read-only. Recommends the A365 add-on or E7 based on the decision matrix
-in [`references/license-cost-table.md`](references/license-cost-table.md).
-Records the chosen model in `~/.hermes/.env` as `A365_LICENSE_MODEL`.
+Read-only; runs offline without purchases or file writes. Recommends per-user
+GA (`AGENT_365` add-on or E7) from
+[`references/license-cost-table.md`](references/license-cost-table.md).
+E7 already includes GA coverage. Neither `license` nor `doctor` confirms
+cloud activation or Frontier pool capacity.
 
 ### `hermes a365 register --agent-name <name> [--tenant-id <id>] [--m365] [--no-endpoint] [--skip-requirements] [--apply] [--update-permissions] [--auto-recover-secret]`
 
@@ -205,9 +208,9 @@ does not copy the client secret there. The skill still composes argv,
 runs the remaining steps via the `Mutator` protocol, persists derived
 display names to `a365.config.json`, and surfaces known auth errors:
 
-- `AADSTS500011` (license not propagated): retried up to `--retries`
-  times with `--backoff` seconds (defaults: 3 × 30 s, mockable in tests
-  via `sleep_fn`).
+- `AADSTS500011` (license not propagated; possible propagation delay):
+  retried up to `--retries` times with `--backoff` seconds (defaults:
+  3 × 30 s, mockable in tests via `sleep_fn`).
 - `AADSTS90094` (admin consent required): surfaced as
   "deferred — run `hermes a365 consent`" rather than failing the run.
   The blueprint apps remain created.
@@ -219,8 +222,8 @@ and is not used as the pin.
 not register the messaging endpoint from that flag alone; after the tunnel
 exists, run `activity-bridge update-endpoint`.
 `register` runs blueprint + permission setup only. The agentic user is
-still created by `hermes a365 publish --aiteammate --apply`, then M365
-Admin Centre upload and per-user activation.
+still created by `hermes a365 publish --aiteammate --apply`, then MAC
+upload and **Add instance** once Frontier capacity is available.
 `--no-endpoint` and `--skip-requirements` are passthroughs to
 `a365 setup blueprint`.
 
@@ -254,9 +257,9 @@ is passed.
 
 ### `hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> [...]`
 
-Pure local config-file writer. The server-side agent identity is created
-by `a365 setup blueprint` (driven by `register`); this command only
-produces the per-agent `~/.hermes/agents/<slug>/.env` that runtime
+Pure local config-file writer. The cloud agentic user is created at MAC
+**Add instance** (after Frontier capacity check), not here; this command
+only produces the per-agent `~/.hermes/agents/<slug>/.env` that runtime
 consumers read for slug, owner, and business-hours metadata.
 
 Inherits `A365_APP_ID` and `A365_TENANT_ID` from
@@ -276,8 +279,8 @@ follows the M365-ecosystem path:
 
 - **`--aiteammate`** (Path A) — emits an AI Teammate manifest
   (`agenticUserTemplates`, `manifestVersion: devPreview`). Upload at
-  **M365 Admin Centre → Agents → Upload custom agent**, then activate
-  per-user under Agent 365 admin centre. Surfaces in Teams 1:1
+  **M365 Admin Centre → Agents → Upload custom agent**, then **Add
+  instance** after confirming Frontier capacity. Surfaces in Teams 1:1
   "Built for your org".
 - **`--copilot-chat`** (Path B, slice 19u-a in v0.4.0) — emits a
   **Custom Engine Agent** manifest (`manifestVersion: "1.27"`,
@@ -422,7 +425,7 @@ the split.
 | Permissions step fails with `AADSTS90094` | Reported as "deferred — run `hermes a365 consent`"; blueprint stays created. |
 | Instance .env exists with a previous `AA_INSTANCE_ID` | `instance create` preserves the id (cloud state is unchanged). |
 | Cleanup target has no recorded state | The corresponding kind is skipped, not errored. |
-| License missing or insufficient | `register` retries `AADSTS500011` with backoff; on exhaustion the operator runs `hermes a365 license` and re-tries. |
+| License missing or insufficient | `register` retries `AADSTS500011` with backoff; on exhaustion confirm per-user **`AGENT_365`** / E7 propagation in **Billing > Licenses**, Frontier pool at MAC **Add instance** (GA seats alone are insufficient), then re-try. |
 | `pwsh` missing on PATH | Doctor flags it; `a365 setup` itself fails fast with a CLI error referencing `setup requirements`. |
 
 ## Common pitfalls
@@ -484,7 +487,7 @@ hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" -
 hermes a365 consent "<Display Name>"                                   # in-browser grant
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
 hermes a365 publish --agent-name "<Display Name>" --aiteammate --apply # produce zip
-# Operator: upload the zip in the M365 Admin Centre and activate for users.
+# Operator: upload the zip in MAC and Add instance (Frontier capacity).
 hermes a365 activity-bridge verify --slug <slug>                       # bridge preflight
 # Run the gateway with the agent365 platform configured (loads the
 # bridge in-process via the entry-point-discovered plugin):

@@ -65,6 +65,7 @@ class TestRecommendValidation:
 class TestDecisionRule:
     """The §6.1 decision rule branches:
 
+    - existing E7 → e7 (already covered)
     - users < 25 OR plan < E5 → per_agent
     - users ≥ 25 AND plan ≥ E5 AND bundled-security wanted → e7
     - users ≥ 25 AND plan ≥ E5 AND bundled-security NOT wanted → per_agent (cheaper)
@@ -197,21 +198,92 @@ class TestRenderHuman:
         text = render_human(inputs, recommend(inputs))
         assert "never purchases" in text.lower() or "manual" in text.lower()
 
-    def test_render_surfaces_subscribed_skus_partnumber(self) -> None:
-        # Slice 18o (bug #6): operators look at `subscribedSkus` to verify
-        # what's installed; the recommendation must name the actual
-        # partNumber so that lookup is unambiguous.
-        addon = render_human(
-            LicenseInputs(users=5, agents=1, plan="E3"),
-            recommend(LicenseInputs(users=5, agents=1, plan="E3")),
-        )
-        assert "MICROSOFT_AGENT_365_TIER_3" in addon
+    @pytest.mark.parametrize("agents", [1, 99])
+    def test_ga_coverage_and_frontier_offline(
+        self,
+        agents: int,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        import os
+        import socket
+        import subprocess
+        import webbrowser
 
-        e7_inputs = LicenseInputs(
-            users=200, agents=10, plan="E5", bundled_security_wanted=True
-        )
-        e7 = render_human(e7_inputs, recommend(e7_inputs))
-        assert "MICROSOFT_365_E7" in e7
+        def _fail(*_args: object, **_kwargs: object) -> None:
+            raise AssertionError("network or side-effect I/O blocked in offline license test")
+
+        monkeypatch.setattr(socket, "getaddrinfo", _fail)
+        monkeypatch.setattr(socket.socket, "connect", _fail)
+        monkeypatch.setattr(socket.socket, "connect_ex", _fail)
+        monkeypatch.setattr(socket.socket, "sendto", _fail)
+        monkeypatch.setattr(subprocess, "Popen", _fail)
+        monkeypatch.setattr(os, "system", _fail)
+        monkeypatch.setattr(webbrowser, "open", _fail)
+        monkeypatch.setattr("pathlib.Path.write_text", _fail)
+        monkeypatch.setattr("pathlib.Path.write_bytes", _fail)
+
+        cases = [
+            (12, "E5", False, "per_agent", 15),
+            (250, "E5", True, "e7", 99),
+            (12, "E7", False, "e7", 99),
+            (250, "E7", True, "e7", 99),
+        ]
+        for users, plan, bundled, model, per_user_price in cases:
+            inputs = LicenseInputs(
+                users=users,
+                agents=agents,
+                plan=plan,
+                bundled_security_wanted=bundled,
+            )
+            rec = recommend(inputs)
+            assert rec.model == model
+            assert rec.monthly_cost == users * per_user_price
+            assert rec.annual_cost == users * per_user_price * 12
+            alt_per_user = (
+                PRICE_E7_PER_USER_MONTHLY if model == "per_agent" else PRICE_ADDON_PER_USER_MONTHLY
+            )
+            assert rec.alternative_annual_cost == users * alt_per_user * 12
+
+            rc = main(
+                [
+                    "--users",
+                    str(users),
+                    "--agents",
+                    str(agents),
+                    "--plan",
+                    plan,
+                    *(["--bundled-security"] if bundled else []),
+                ]
+            )
+            assert rc == 0
+            out = capsys.readouterr().out
+
+            label_line = next(
+                ln for ln in out.splitlines() if ln.startswith(("Recommendation:", "Current plan"))
+            )
+            assert label_line.split("`")[1] == (
+                "AGENT_365" if model == "per_agent" else "MICROSOFT_365_E7"
+            )
+            if model == "e7":
+                assert "`MICROSOFT_365_E7` (unverified SKU" in label_line
+            if plan == "E7":
+                assert "E7 already includes Agent 365 GA. No add-on is needed." in out
+                assert "Alternative:" not in out
+                assert ADMIN_CENTER_CATALOG_URL not in out
+            assert "Agents > Overview > Try now" in out
+            assert "Billing > Licenses" in out
+            assert "one available Frontier seat per new instance" in out
+            assert "Standalone GA trial seats alone cannot enable Add instance." in out
+            assert "Path B skips Path A cloud activation." in out
+
+        assert main(["--users", "-1", "--agents", "1", "--plan", "E5"]) == 2
+        capsys.readouterr()
+        assert main(["--users", "1", "--agents", "-1", "--plan", "E5"]) == 2
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc:
+            main(["--users", "1", "--agents", "1", "--plan", "X9"])
+        assert exc.value.code == 2
 
 
 # ---------------------------------------------------------------------------

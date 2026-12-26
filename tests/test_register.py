@@ -60,8 +60,8 @@ _REGISTER_TEST_HOME = Path(tempfile.mkdtemp(prefix="a365-register-home-"))
 EXPECTED_REGISTER_AITEAMMATE_REMOVED = (
     "`register --aiteammate` was removed in 1.0. Register only runs "
     "`a365 setup blueprint` plus MCP/Bot permission setup; the AI Teammate "
-    "agentic user is created/activated after `publish --aiteammate` via "
-    "M365 Admin Centre upload and per-user activation."
+    "agentic user is created after `publish --aiteammate` via MAC upload, "
+    "Frontier capacity confirmation, and Add instance."
 )
 
 
@@ -73,6 +73,7 @@ def _build_plugin_parent_parser() -> argparse.ArgumentParser:
     a365_p = subs.add_parser("a365")
     plugin_cli.register_cli(a365_p)
     return parent
+
 
 # ---------------------------------------------------------------------------
 # Fakes

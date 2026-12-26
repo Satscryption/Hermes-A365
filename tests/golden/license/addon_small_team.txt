@@ -4,12 +4,18 @@ Users:    12
 Agents:   3
 M365:     E5
 
-Recommendation: Agent 365 add-on — `MICROSOFT_AGENT_365_TIER_3` ($15/user/mo)
+Recommendation: Agent 365 add-on — `AGENT_365` ($15/user/mo)
   Reason:      users=12 < 25
   Monthly:     $180 (12 x $15)
   Annual:      $2,160
   Alternative: E7 → $14,256/yr
 
-Next step (manual; this command never purchases):
-  Open admin centre: https://admin.microsoft.com/Adminportal/Home#/catalog
-  Then re-run: hermes-a365 doctor
+Catalog:     https://admin.microsoft.com/Adminportal/Home#/catalog
+
+Offline estimate only. This command never purchases or verifies activation.
+Agent 365 GA is per user and included in E7.
+Path A (Microsoft 365 Frontier for AI Teammates / Autopilots):
+  Check enrollment in Microsoft 365 admin center > Agents > Overview > Try now.
+  Check Billing > Licenses for one available Frontier seat per new instance.
+  Standalone GA trial seats alone cannot enable Add instance.
+Path B skips Path A cloud activation.

@@ -109,7 +109,7 @@ docs.
 
 | Subcommand | Purpose | Min permissions |
 |---|---|---|
-| `setup requirements` | Validate prerequisites (PowerShell 7+, Frontier Preview enrollment, custom client app, Azure context). Read-only. | Sign-in only. |
+| `setup requirements` | Validate prerequisites (PowerShell 7+, Frontier enrollment, custom client app, Azure context). Read-only; per-user GA and instance capacity are operator-checked in MAC. | Sign-in only. |
 | `setup blueprint` | Create the agent blueprint — Entra app registration tied to the blueprint identity. | Agent ID Developer role. |
 | `setup permissions mcp` | Configure MCP server OAuth2 grants + inheritable permissions. | Global Administrator. |
 | `setup permissions bot` | Configure Messaging Bot API OAuth2 grants. | Global Administrator. |
@@ -137,8 +137,8 @@ Common flags across `setup *`:
 `setup all` also accepts `--aiteammate`, but current CLI help says that
 mode provisions blueprint + permissions only; it does **not** create the
 agentic Entra user during setup. The AI Teammate user is created/bound
-after `publish --aiteammate` package upload and per-user activation in
-M365 Admin Centre. `setup all` also accepts `--authmode <obo|s2s|both>`
+after `publish --aiteammate` upload and **Add instance** (Frontier capacity)
+in M365 Admin Centre. `setup all` also accepts `--authmode <obo|s2s|both>`
 (auth pattern for the agent identity), which is not supported with
 `--aiteammate true`.
 
@@ -194,9 +194,10 @@ flow), `-v / --verbose`.
    The older `brew install --cask powershell` recipe is deprecated as
    of 2026-05 — the cask was renamed to `powershell@preview` and
    marked as failing macOS Gatekeeper; use the formula instead.
-2. **Tenant enrolled in the Microsoft Frontier Preview Program.** The
-   CLI cannot verify automatically and only warns; setup will fail at
-   later steps if not enrolled. Enrollment URL:
+2. **Microsoft 365 Frontier for AI Teammates / Autopilots enrollment**
+   (Frontier Preview Program). The CLI cannot verify automatically;
+   operators check MAC **Agents > Overview > Try now** and **Billing >
+   Licenses** for per-instance capacity. Enrollment URL:
    <https://adoption.microsoft.com/copilot/frontier-program/>
 3. **Custom Entra client app** named `Agent 365 CLI` (or whatever the
    operator names it) with delegated Microsoft Graph permissions and
@@ -238,7 +239,7 @@ and local artefact handling described elsewhere in this repo all drive
 the real `a365` CLI today. (This section previously flagged a v0.1-era
 gap where the scripts didn't map to the GA CLI — that gap is closed.)
 
-Live SKU naming spotted in the user's tenant during the same probe:
-`MICROSOFT_AGENT_365_TIER_3` — the SKU part number, distinct from the
-"Agent 365 add-on" / "M365 E7" labels. [`license-cost-table.md`](license-cost-table.md)
-has since been updated to use the real SKU part number.
+Per-user GA uses `AGENT_365` (see `license-cost-table.md` for skuId);
+the observed Frontier preview pool is `MICROSOFT_AGENT_365_TIER_3`
+(per-instance capacity, distinct from GA add-on / E7). See
+[`license-cost-table.md`](license-cost-table.md).

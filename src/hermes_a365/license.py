@@ -3,9 +3,8 @@
 Read-only; never purchases. Inputs are user count, agent count, current
 M365 plan, and (optionally) whether the operator
 wants the bundled Copilot+Defender+Purview offering. Output is a
-recommendation (``per_agent`` add-on or ``e7``), the rationale, monthly
-and annual cost estimates, and a link to the admin-center catalog where
-a tenant admin can complete the purchase.
+recommendation (``per_agent`` means per user), monthly and annual list prices,
+and manual checks for Path A. Existing E7 includes GA coverage.
 
 Programmatic use::
 
@@ -33,11 +32,12 @@ ADMIN_CENTER_CATALOG_URL = "https://admin.microsoft.com/Adminportal/Home#/catalo
 # Microsoft Graph `subscribedSkus` partNumbers. Slice 18o (bug #6)
 # surfaces these alongside the marketing names so operators can match
 # the recommendation against `az rest --url
-# https://graph.microsoft.com/v1.0/subscribedSkus` output. The E7
-# partNumber is still TBD — not seen in the 2026-05-05 walkthrough's
-# test tenant; ``MICROSOFT_365_E7`` is the most likely shape.
+# https://graph.microsoft.com/v1.0/subscribedSkus` output. Per-user GA
+# add-on skuId 796a6fb4-740b-4d36-bf56-9c12ca7fa069 maps to partNumber
+# ``AGENT_365``. The 2026-05-05 walkthrough tenant did not establish the
+# E7 part number; ``MICROSOFT_365_E7`` is the most likely shape.
 SKU_PART_NUMBERS: dict[str, str] = {
-    "per_agent": "MICROSOFT_AGENT_365_TIER_3",
+    "per_agent": "AGENT_365",
     "e7": "MICROSOFT_365_E7",  # unverified; see references/license-cost-table.md
 }
 
@@ -85,8 +85,11 @@ def recommend(inputs: LicenseInputs) -> LicenseRecommendation:
     below_user_threshold = inputs.users < ADDON_THRESHOLD_USERS
     below_e5 = plan_tier < PLAN_TIERS["E5"]
 
-    if below_user_threshold or below_e5:
-        model: LicenseModel = "per_agent"
+    if inputs.plan == "E7":
+        model = "e7"
+        rationale = "E7 already includes Agent 365 GA. No add-on is needed."
+    elif below_user_threshold or below_e5:
+        model = "per_agent"
         # Slice 18o (bug #4): only report the predicate(s) that
         # actually fired. Used to render nonsensical "plan=E5 < E5".
         reasons: list[str] = []
@@ -137,7 +140,7 @@ def _model_label(model: LicenseModel) -> str:
     sku = SKU_PART_NUMBERS[model]
     if model == "per_agent":
         return f"Agent 365 add-on — `{sku}` (${PRICE_ADDON_PER_USER_MONTHLY}/user/mo)"
-    return f"Microsoft 365 E7 — `{sku}` (${PRICE_E7_PER_USER_MONTHLY}/user/mo)"
+    return f"Microsoft 365 E7 — `{sku}` (unverified SKU, ${PRICE_E7_PER_USER_MONTHLY}/user/mo)"
 
 
 def render_human(inputs: LicenseInputs, rec: LicenseRecommendation) -> str:
@@ -154,7 +157,8 @@ def render_human(inputs: LicenseInputs, rec: LicenseRecommendation) -> str:
         lines.append("Bundled:  Copilot+Defender+Purview wanted")
     lines.append("")
 
-    lines.append(f"Recommendation: {_model_label(rec.model)}")
+    label = "Current plan (list price)" if inputs.plan == "E7" else "Recommendation"
+    lines.append(f"{label}: {_model_label(rec.model)}")
     lines.append(f"  Reason:      {rec.rationale}")
     per_user = (
         PRICE_ADDON_PER_USER_MONTHLY if rec.model == "per_agent" else PRICE_E7_PER_USER_MONTHLY
@@ -162,12 +166,20 @@ def render_human(inputs: LicenseInputs, rec: LicenseRecommendation) -> str:
     lines.append(f"  Monthly:     ${rec.monthly_cost:,} ({inputs.users} x ${per_user})")
     lines.append(f"  Annual:      ${rec.annual_cost:,}")
 
-    alt_label = "E7" if rec.model == "per_agent" else "Agent 365 add-on"
-    lines.append(f"  Alternative: {alt_label} → ${rec.alternative_annual_cost:,}/yr")
+    if inputs.plan != "E7":
+        alt_label = "E7" if rec.model == "per_agent" else "Agent 365 add-on"
+        lines.append(f"  Alternative: {alt_label} → ${rec.alternative_annual_cost:,}/yr")
     lines.append("")
-    lines.append("Next step (manual; this command never purchases):")
-    lines.append(f"  Open admin centre: {ADMIN_CENTER_CATALOG_URL}")
-    lines.append("  Then re-run: hermes-a365 doctor")
+    if inputs.plan != "E7":
+        lines.append(f"Catalog:     {ADMIN_CENTER_CATALOG_URL}")
+        lines.append("")
+    lines.append("Offline estimate only. This command never purchases or verifies activation.")
+    lines.append("Agent 365 GA is per user and included in E7.")
+    lines.append("Path A (Microsoft 365 Frontier for AI Teammates / Autopilots):")
+    lines.append("  Check enrollment in Microsoft 365 admin center > Agents > Overview > Try now.")
+    lines.append("  Check Billing > Licenses for one available Frontier seat per new instance.")
+    lines.append("  Standalone GA trial seats alone cannot enable Add instance.")
+    lines.append("Path B skips Path A cloud activation.")
     return "\n".join(lines) + "\n"
 
 

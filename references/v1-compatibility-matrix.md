@@ -96,7 +96,7 @@ Record exact CLI builds used on the #90 walk in the closing report.
 | **Frontier Preview** | Required; not auto-verified (`doctor` mentions enrollment URL) |
 | **Path A manifest** | AI Teammate shape from GA `a365 publish` (`devPreview`; CLI-owned) |
 | **Path B CEA manifest** | `manifestVersion` **1.27** (prompt starters + Copilot Chat); see [`manifest-schema-currency.md`](manifest-schema-currency.md) |
-| **Licenses** | `MICROSOFT_AGENT_365_TIER_3` or documented E7 path — see [`license-cost-table.md`](license-cost-table.md) |
+| **Licenses** | Per-user GA: `AGENT_365` or E7 (included). Path A instance capacity: Frontier pool (`MICROSOFT_AGENT_365_TIER_3` observed) — see [`license-cost-table.md`](license-cost-table.md) |
 
 ## What CI proves vs live-only
 
