@@ -1,0 +1,144 @@
+"""README currency guards for post-1.0 documentation sweep (issue #399, slice S1)."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+README = ROOT / "README.md"
+
+
+def _section(text: str, heading: str, until: str | None = None) -> str:
+    parts = text.split(heading, 1)
+    assert len(parts) > 1, f"Missing README section heading: {heading!r}"
+    body = parts[1]
+    if until is not None:
+        until_parts = body.split(until, 1)
+        assert len(until_parts) > 1, (
+            f"Missing README section end marker: {until!r} after {heading!r}"
+        )
+        body = until_parts[0]
+    return body
+
+
+def test_readme_status_section() -> None:
+    text = README.read_text()
+    status = _section(text, "## Status", "## What works today")
+
+    assert "releases/latest" in status
+    assert "CHANGELOG.md" in status
+    pin_sentence = re.compile(
+        r"(?:"
+        r"v\d+\.\d+\.\d+[^.\n]*latest release"
+        r"|"
+        r"(?:latest (?:stable )?release|pinned)[^.\n]*v\d+\.\d+\.\d+"
+        r")",
+        flags=re.I,
+    )
+    for line in status.splitlines():
+        assert pin_sentence.search(line) is None, (
+            f"Status must not pin a latest-release version sentence: {line!r}"
+        )
+    assert "Recent releases" not in text
+
+
+def test_readme_compatibility_floors_and_gateway_modes() -> None:
+    text = README.read_text()
+    compat = _section(text, "### Compatibility floors and gateway modes", "## What works today")
+
+    for needle in (
+        "v2026.4.30",
+        "0.12.0",
+        "v2026.6.19",
+        "0.17.0",
+        "v2026.9.7",
+        "0.21.1",
+    ):
+        assert needle in compat, needle
+
+    assert "multi-profile" in compat.lower()
+    assert "single-profile" in compat.lower()
+    assert "retired `false`" in compat
+    assert "does **not**" in compat and "persist `true`" in compat
+    assert "gateway.standalone: true" in compat
+    assert "unsupported_multiplex" in compat
+
+    assert "HERMES_BRIDGE_PORT" in compat
+    assert "extra.port" in compat
+    assert "3978" in compat
+    assert "hermes gateway setup --platform agent365" in compat
+    assert "does not move the listener" in compat
+
+
+def test_readme_what_works_file_consent() -> None:
+    text = README.read_text()
+    matrix = _section(text, "## What works today", "## Known limitations")
+    file_row = next(line for line in matrix.splitlines() if "Teams file attachments" in line)
+
+    assert "fileConsent/invoke" in file_row
+    assert "Path A" in file_row
+    assert "on Path B only in a personal Teams chat" in file_row
+    assert "Copilot Chat / group / channel file sends fall back to text" in file_row
+    assert "Path B (`fileConsent/invoke`) only" not in file_row
+    assert "docs/SURFACE.md" not in file_row
+
+
+def test_readme_known_limitations_invoke_and_busy() -> None:
+    text = README.read_text()
+    limits = _section(text, "## Known limitations", "## Security model")
+
+    assert "#414" in limits
+    assert "docs/SURFACE.md" in limits
+    assert "task/fetch" in limits
+    assert "handoff/action" in limits
+    assert "message/fetchTask" in limits
+    assert "message/submitAction" in limits
+
+    assert "fileConsent/invoke" in limits
+    assert "not a `docs/SURFACE.md` registry name" in limits
+    file_consent_bullet = re.search(
+        r"- \*\*Invoke activities \(Path B\)\.\*\*.*?(?=\n- \*\*|\n## )",
+        limits,
+        flags=re.S,
+    )
+    assert file_consent_bullet is not None, (
+        "fileConsent invoke bullet missing from Known limitations"
+    )
+    invoke_limits = file_consent_bullet.group(0)
+    assert re.search(r"Path A\s*\(validated Teams 1:1\)", invoke_limits, flags=re.I)
+    assert re.search(
+        r"Path B only when that registration is used in a\s+personal Teams chat",
+        invoke_limits,
+        flags=re.I,
+    )
+
+    path_b_only_consent = re.search(
+        r"fileConsent/invoke[^.\n]*Path B only",
+        limits,
+        flags=re.I,
+    )
+    assert path_b_only_consent is None, "fileConsent must not be documented as Path B only"
+
+    intro_table = _section(text, "## Hermes-A365 vs sibling Hermes Teams plugins", "## Status")
+    assert "1.27" in intro_table
+    assert "1.21 manifest" not in text
+
+
+def test_readme_open_work_invoke_ownership() -> None:
+    text = README.read_text()
+    open_work = _section(text, "## Open work", "## License")
+
+    assert "[#21](../../issues/21)" in open_work
+    assert "[#174](../../issues/174)" in open_work
+    assert "[#81](../../issues/81)" in open_work
+
+    stale_invokes = (
+        "InvokeContext",
+        "TokenFactory",
+        "#18's `InvokeContext`",
+        "Once #18's",
+    )
+    assert not any(s in open_work for s in stale_invokes), (
+        "stale #18 prospective routing text in Open work"
+    )

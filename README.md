@@ -21,7 +21,7 @@ identity, no Copilot Chat surfacing.
 | Path | Surfaces it lights up | Operator prerequisites | Status |
 |---|---|---|---|
 | **A — AI Teammate** (M365 agentic user) | Hermes appears as a first-class agentic identity in your M365 tenant directory + "Built for your org" picker + M365 People search + agentic-user audit trails. Teams 1:1 chat with M365-native identity. | M365 tenant + per-user GA coverage + one available Frontier seat per AI Teammate instance. **No Azure subscription.** | ✅ Validated round-8 end-to-end 2026-05-11 with streaming (v0.3.0) |
-| **B — Custom Engine Agent** (Azure Bot Service + 1.21 manifest) | M365 Copilot Chat agents picker + side-panels in Word/Excel/PowerPoint/Outlook + Copilot-fabric search. Reaches classic Teams surfaces too as a side effect, but the sibling Teams adapter is the cleaner tool for those. | M365 tenant, shared blueprint and consent (skip Path A cloud activation) **+ Azure subscription** + a **separate non-agentic Entra app** (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Service S2S — the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). | ✅ GA since v0.6.0 (2026-05-18); live Copilot Chat round-trip validated. Provision via the `bot-service` wrapper family (slice 20). |
+| **B — Custom Engine Agent** (Azure Bot Service + CEA **1.27** manifest from `publish --copilot-chat`) | M365 Copilot Chat agents picker + side-panels in Word/Excel/PowerPoint/Outlook + Copilot **registration** (Microsoft Search **invoke** activities are not handled in this package). Reaches classic Teams surfaces too as a side effect, but the sibling Teams adapter is the cleaner tool for those. | M365 tenant, shared blueprint and consent (skip Path A cloud activation) **+ Azure subscription** + a **separate non-agentic Entra app** (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Service S2S — the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). | ✅ GA since v0.6.0 (2026-05-18); live Copilot Chat round-trip validated. Provision via the `bot-service` wrapper family (slice 20). |
 
 Both paths share the same blueprint Entra app, service principal, and
 bot endpoint, so an operator with both prerequisites can run both
@@ -65,19 +65,65 @@ reasoning behind the split.
 
 ## Status
 
-**v0.9.9** (released 2026-12-03) is the latest release. Both paths are GA: Path A (AI Teammate) and Path B (Copilot Chat via the `bot-service` wrapper family). Documented limits and known issues are under [Known limitations](#known-limitations), and per-release notes are in [CHANGELOG.md](CHANGELOG.md).
+Path A (AI Teammate) and Path B (M365 Copilot Chat through Azure Bot Service)
+are **generally available**. Track shipping versions via
+[Latest stable release](https://github.com/Satscryption/Hermes-A365/releases/latest)
+and per-release notes in [CHANGELOG.md](CHANGELOG.md). Review
+[Known limitations](#known-limitations) before deployment.
 
-Recent releases:
+Operator quickstarts:
+[`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
+[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B).
+[`references/live-tenant-test.md`](references/live-tenant-test.md) is dated
+end-to-end validation evidence (§11 for Path B); feature explanations below
+still cite the historical version tags and walks that proved each behaviour.
 
-- **v0.9.9** (2026-12-03): Copilot app reply fixes, allowlist guidance and documentation updates.
-- **v0.9.8** (2026-11-30): stricter inbound token validation on Path B, turn-buffer and coalesced-reply fixes, Path B allowlist admission, Teams and Copilot delivery fixes, and an offline allowlist resolve command.
-- **v0.9.7** (2026-11-20): client secret expiry, turn authority, reply delivery, register hardening, Path B fixes, and status / `doctor` probes.
-- **v0.9.5 / v0.9.6** (2026-10-27 / 2026-11-03): Copilot Chat streaming and keep-alive hardening, outbound 429 / Retry-After handling, per-kid JWKS refresh, and inbound channel and sender identity defaults.
-- **v0.9.0 to v0.9.4** (2026-10-16 to 2026-10-26): security and reliability hardening, operator walk and release integrity checks, the v1 compatibility matrix, and fail-closed inbound webhook JWKS handling.
-- **v0.8.0 to v0.8.5** (2026-07-01 to 2026-07-16): the Bot Framework invoke-activity foundation (v0.8.0) and a security point release (v0.8.5).
-- **v0.7.x and earlier** (2026-05-08 to 2026-06-30): Path A proactive replies (v0.5.0), Path B Copilot Chat GA (v0.6.0), the `bot-service` wrapper family (v0.7.0) and the v0.7.5 live walk.
+### Compatibility floors and gateway modes
 
-The live-tenant runbook is [`references/live-tenant-test.md`](references/live-tenant-test.md) (§11 for Path B).
+**Standalone CLI** — Python `>=3.11` (CI covers 3.11–3.14; later Python
+versions are unverified on this path). Supported operator hosts: **macOS** and
+**Linux**.
+
+**Gateway plugin** — Python **3.14** in the Hermes gateway venv; supported
+operator hosts: **macOS** and **Linux**. Documented Hermes calendar-tag
+floors (a separate Copilot-to-Teams session-pin **safety** floor vs
+**resolution** floor is in
+[`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md)):
+
+| Floor | Calendar tag | Semver (typical `hermes --version`) |
+|---|---|---|
+| Plugin baseline | `v2026.4.30` | `0.12.0` |
+| Multiplex / named-profile dispatch | `v2026.6.19` | `0.17.0` |
+| Copilot→Teams session-pin resolution | `v2026.9.7` | `0.21.1` |
+
+**Single-profile vs multiplex.** A single-profile gateway leaves
+`gateway.multiplex_profiles` unset. On a **multi-profile** host where multiplexing
+enables, Hermes rewrites a retired `false` to `true` on startup (use
+`gateway.standalone: true` in the named profile's `config.yaml` and restart for
+independent `hermes gateway run --profile <name>` execution); on a
+**single-profile** host, retired `false` is treated like unset and does **not**
+persist `true`. A named profile that needs its own agent loop and messaging
+endpoint should set `gateway.standalone: true` in that profile's `config.yaml`
+and restart (`hermes gateway run --profile <name>`). A secondary
+`activity-bridge serve` connects an operator responder **without** the
+gateway's Hermes agent loop. **Hermes** owns runtime, config, skills, memory,
+and secrets; **Hermes-A365** consumes the selected profile through the
+registrar CLI, activity bridge, and `agent365` gateway plugin.
+
+**Multiplex limits.** Each `agent365` adapter listens on its own effective
+port, in order: `HERMES_BRIDGE_PORT`, then `extra.port`, then **3978**.
+`hermes gateway setup --platform agent365` writes `HERMES_BRIDGE_PORT`, so
+changing only `extra.port` afterward does not move the listener unless you
+update or clear `HERMES_BRIDGE_PORT` (see
+[`src/hermes_a365/plugin/README.md`](src/hermes_a365/plugin/README.md)). It
+serves Bot Framework traffic at `/api/messages` on that port root — strip
+profile path prefixes at any public reverse proxy. Session keys are host- or
+profile-aware. Unsupported profiled schedulers surface `unsupported_multiplex`
+(recovery: `gateway.standalone: true` on that profile, restart, rerun with
+`--profile`). Health checks and inbound auth alone do **not** prove turn
+delivery or cross-profile isolation.
+
+Operator tooling pins and the full matrix table are under [Install](#install).
 
 ## What works today
 
@@ -91,14 +137,14 @@ Legend: ✅ shipped + validated · 🟡 shipped, validation deferred ·
 | **Teams 1:1 chat with M365 agentic identity** | Hermes-A365 Path A | ✅ round-8 E2E + streaming 2026-05-11 |
 | Teams 1:1 chat (generic chat bot, no M365 identity) | Sibling Teams adapter | 🔵 use sibling |
 | Teams group chat / channel / meetings | Sibling Teams adapter | 🔵 use sibling |
-| Teams file attachments (image, PDF, DOCX, …) | Sibling Teams adapter (PR #13767) | 🔵 use sibling |
+| Teams file attachments (image, PDF, DOCX, …) | Sibling Teams adapter (PR #13767) | 🔵 classic group/channel/meeting attachments stay on the sibling adapter; Hermes-A365 handles **Teams personal 1:1** `fileConsent/invoke` on **Path A**, and on Path B only in a personal Teams chat (Copilot Chat / group / channel file sends fall back to text) |
 | **M365 Copilot Chat (standalone)** | Hermes-A365 Path B | ✅ GA since v0.6.0; provisioned via `bot-service` |
 | Word / Excel / PowerPoint Copilot side-panels (Hermes as Copilot agent) | Hermes-A365 Path B | ✅ same Custom Engine Agent registration |
 | Outlook — Copilot Chat side-panel inside Outlook | Hermes-A365 Path B | ✅ same |
 | Microsoft Search invocation | Hermes-A365 Path B | 🟡 Path B GA; search invokes are not handled in this release (see [`docs/SURFACE.md`](docs/SURFACE.md)) |
 | Outlook compose-action (`task/fetch` / `task/submit`) | Path B (Copilot fabric) or sibling adapter | 🟡 / 🔵 |
 | Teams compose extensions (`composeExtension/*`) | Sibling Teams adapter | 🔵 use sibling |
-| Cron / proactive sends on M365 surfaces (Path A) | Hermes-A365 | ✅ shipped in v0.5.0 / v0.5.1 (slices 19x-a..e, #4 closed) |
+| Cron / proactive sends on M365 surfaces (Path A) | Hermes-A365 | ✅ shipped in v0.5.0 / v0.5.1 (slices 19x-a..e, #4 closed); Hermes default **cron preflight** blocks agent-turn cron to `agent365` until [#404](https://github.com/Satscryption/Hermes-A365/issues/404) lands (`cron.preflight: false` or script-only cron today) |
 | Word / Excel / PowerPoint as declarative Copilot agents | Separate skill | 🔴 different runtime |
 | Office Add-ins / Loop / OneNote | Separate skills | 🔴 different SDKs |
 | Web chat / Direct Line / SharePoint Embedded | Separate Direct Line skill | 🔴 bypasses M365 |
@@ -110,6 +156,13 @@ This release ships both paths GA: Path A (AI Teammate) and Path B
 (Copilot Chat via the `bot-service` wrapper family). The items below
 are documented limits and known issues for this release, not regressions.
 
+- **Busy sessions (gateway plugin).** Single-turn and strictly sequential
+  turns keep their normal reply origin. A queued recursive follow-up while a
+  session is busy may lack a fresh origin binding, and concurrent messages
+  from different origins can lack isolation during pending-message merging.
+  Do not rely on cross-origin guarantees in shared-origin workflows. See the
+  [Rule 9 caveat](src/hermes_a365/plugin/README.md#busy-session-caveat-hermes-plugin-catalog-rule-9)
+  and [#414](https://github.com/Satscryption/Hermes-A365/issues/414).
 - **Path B (Copilot Chat) requires Azure + a separate Entra app.** The
   Custom Engine Agent surfaces in Copilot Chat via an Azure Bot Service
   registration, provisioned with `hermes a365 bot-service create
@@ -119,9 +172,15 @@ are documented limits and known issues for this release, not regressions.
   is a setup requirement, not a gap: Path B is GA and live-validated
   since v0.6.0. See the §11 runbook in
   [`references/live-tenant-test.md`](references/live-tenant-test.md).
-- **Invoke activities (Path B).** The invoke names this release handles
-  are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
-  names**, together with file consent (`fileConsent/invoke`).
+- **Invoke activities (Path B).** The frozen invoke wire names this release
+  handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
+  names** (`task/fetch`, `handoff/action`, `message/fetchTask`,
+  `message/submitAction`). **Teams personal 1:1** `fileConsent/invoke` is a
+  separate adapter handler (not a `docs/SURFACE.md` registry name): Path A
+  (validated Teams 1:1), and Path B only when that registration is used in a
+  personal Teams chat; Copilot Chat / group / channel file sends fall back to
+  text. Classic Teams file attachments in group chat or channels remain the
+  sibling Teams adapter lane.
   Microsoft Search invocation, Outlook compose-action submit
   (`task/submit`) and OAuth sign-in invokes for tools inside Copilot
   Chat have no handler. Teams compose-extension invokes
@@ -373,14 +432,16 @@ Generated config, active-profile `.env`, and per-agent `.env` files must be mode
 enforced even when their final parsed value is empty, so duplicate keys cannot
 hide an earlier plaintext secret in a group/world-readable file.
 
-With Hermes `gateway.multiplex_profiles` either `true` or `false`, gateway
-credential reads follow Hermes' active profile secret scope. A secondary
-profile cannot borrow the default profile's `A365_*` values, and its
+When Hermes multiplexing is active (`gateway.multiplex_profiles: true`),
+gateway credential reads follow Hermes' active profile secret scope. A
+secondary profile cannot borrow the default profile's `A365_*` values, and its
 conversation, bridge-log, PID, and media paths resolve under that profile's
-`HERMES_HOME`. When multiplexing is on, an otherwise unspecified generated
-config also defaults under that active profile home rather than the process
-working directory; an explicit profile-scoped `A365_GENERATED_CONFIG_PATH` or
-`extra.generated_config_path` still wins.
+`HERMES_HOME`. An otherwise unspecified generated config defaults under that
+active profile home rather than the process working directory; an explicit
+profile-scoped `A365_GENERATED_CONFIG_PATH` or `extra.generated_config_path`
+still wins. A single-profile gateway leaves `gateway.multiplex_profiles`
+unset; credential reads follow the gateway process environment as documented
+above.
 
 Note this section is the one place that asks you to leave
 `agentBlueprintClientSecret` null. Elsewhere this README treats a null there
@@ -428,26 +489,34 @@ is a governance / identity / observability control plane for AI agents
 that GA'd 2026-05-01. It is **not** an agent framework — it bolts on top
 of whichever agent stack you use (Microsoft Agent Framework, Microsoft
 365 Agents SDK, OpenAI Agents SDK, OpenClaw, Claude Code SDK, etc.) and
-adds:
+adds (platform capabilities — not all are implemented in this package):
 
-- Entra-backed agent identity (delegated permissions only)
+- Entra-backed agent identity and tenant licensing for agentic users
 - Per-user Agent 365 governance (`AGENT_365` at $15/user/mo, included in Microsoft 365 E7)
 - Agent blueprints, registered via `a365 setup blueprint`
-- MCP-mediated access to Microsoft 365 data ("Work IQ" tools)
+- Microsoft platform Work IQ / MCP-mediated M365 data access (unwired here — [#21](../../issues/21))
 - Bot Framework Activity protocol for messaging + Adaptive Card invokes
 - Teams / Outlook / Microsoft 365 Copilot channel adapters
 
-`hermes-a365` is the Hermes-side skill that drives these from inside
-the Hermes harness.
+`hermes-a365` is the Hermes-side **package** — registrar CLI, activity
+bridge, and `agent365` gateway plugin — that implements Agent 365
+registration and Bot Framework messaging for Hermes operators. It does not
+implement Work IQ V2 tool-token bootstrap, delegated Microsoft Search invoke
+routing, or Copilot user-delegated OBO ([#174](../../issues/174)).
 
 ## Repo split
 
-This repo holds the **design artefacts** — references, scripts,
-templates, the activity bridge, and the gateway plugin. The
-upstream `SKILL.md` is contributed into the Hermes Agent harness
-at `hermes-agent/optional-skills/cloud-platforms/hermes-a365/SKILL.md`,
-pulling these artefacts in at contribution time. The original
-v0.1 design draft is archived at
+This repo ships the **`hermes-a365` PyPI package** — references, scripts,
+templates, the activity bridge, and the Hermes gateway `agent365` plugin —
+plus [`SKILL.md`](SKILL.md) for upstream optional-skill contribution.
+[`src/hermes_a365/plugin/plugin.yaml`](src/hermes_a365/plugin/plugin.yaml)
+and the plugin README are the Hermes Plugin Catalog artefacts; catalog
+manifest preparation is tracked in [#317](../../issues/317) (an earlier
+harness submission remains historical context in the commit log). Upstream
+skill path:
+`hermes-agent/optional-skills/cloud-platforms/hermes-a365/SKILL.md`, pulling
+these artefacts in at contribution time. The original v0.1 design draft is
+archived at
 [`docs/historical/SPEC-v0.1-draft.md`](docs/historical/SPEC-v0.1-draft.md).
 
 ## Repo layout
@@ -456,7 +525,7 @@ v0.1 design draft is archived at
 .
 ├── README.md                # This file (current spec — what ships, how to run it)
 ├── CHANGELOG.md             # Per-tag highlights + known limitations
-├── SKILL.md                 # Validator-compliant upstream contribution
+├── SKILL.md                 # Validator-compliant upstream optional-skill draft
 ├── LICENSE                  # MIT
 ├── pyproject.toml           # Python 3.11+ (Hermes gateway runtime: 3.14); uv-managed; optional [bridge] extras
 ├── a365.config.json.example # Seed copy for new tenant setup
@@ -1015,17 +1084,15 @@ explicit triggers that would re-prioritise it.
   idempotency cache, FIC chain). Defer the formal split until a
   third runtime (e.g., embed in operator's FastAPI app, serverless
   function) is concretely needed.
-- **[#21](../../issues/21)** — Work IQ V2 → invoke amplifiers. Once
-  #18's `InvokeContext` + `TokenFactory` are in place, six BF invoke
-  names (`composeExtension/{query,queryLink,anonymousQueryLink}`,
-  `search`, `searchMessageExtension/query`, `task/fetch` grounding,
-  `signin/verifyState` bootstrap) can be answered by Work IQ V2 MCP
-  `tools/call` directly, bypassing the agent loop. Defer until a
-  tenant with V2 per-workload-app consent asks us to back
-  compose-extension search, or until 19w-g telemetry shows
-  search-shaped invokes dominate (>40%) and the LLM-loop fallback
-  cost justifies the build. Sibling of #18; depends on #18
-  foundation slices (19w-a + 19w-b).
+- **[#21](../../issues/21)** — Work IQ V2 tool-token bootstrap and
+  delegated Microsoft Search / compose-extension invoke routing.
+  Hermes-A365 handles Agent 365 registration and Bot Framework messaging;
+  Work IQ V2 amplifiers remain **unimplemented** and belong to #21 following
+  [#174](../../issues/174) (user-delegated OBO on Path B) and
+  [#81](../../issues/81). Teams `composeExtension/*` invokes remain the
+  sibling Teams adapter lane. Per-name invoke handlers shipped under
+  [#18](../../issues/18) (v0.8.0) are limited to the wire names in
+  [`docs/SURFACE.md`](docs/SURFACE.md).
 - **[#174](../../issues/174)** — User-delegated OBO on Path B.
   Downstream Graph/MCP calls on Copilot Chat as the signed-in user
   (Bot OAuth, OAuth cards, Teams SSO token exchange, or chained OBO).
@@ -1077,7 +1144,9 @@ Closures from v0.7.3 on are recorded per release in [CHANGELOG.md](CHANGELOG.md)
   with auto-fixer.
 - ~~#24~~ — Custom Engine Agent publish path for Copilot Chat
   surface. **Closed 2026-05-12** in v0.4.0 (slice 19u-a).
-  `hermes a365 publish --copilot-chat` emits a 1.21 manifest;
+  `hermes a365 publish --copilot-chat` opened the Copilot Chat manifest
+  path (manifest schema **1.27** today; see
+  [Upgrade and semver policy](#upgrade-and-semver-policy));
   optional `--bot-id` overrides; combine with `--aiteammate` for
   side-by-side zips. Live Copilot Chat surfacing shipped in v0.6.0
   ([#16](../../issues/16) / #34 / #36), provisioned via the
