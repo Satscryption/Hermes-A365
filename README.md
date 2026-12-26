@@ -569,13 +569,12 @@ hermes a365 license --users 12 --agents 3 --plan E5
 hermes a365 register --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
 
-# 4. Parent ~/.hermes/.env: A365_TENANT_ID + A365_APP_ID (chmod 600); register --apply skips this file.
+# 4. Parent ~/.hermes/.env: A365_TENANT_ID + A365_APP_ID (agentBlueprintId from a365.generated.config.json; chmod 600); register --apply skips this file.
 printf 'A365_TENANT_ID=%s\nA365_APP_ID=%s\n' "<tenant-guid>" "<agentBlueprintId>" >> ~/.hermes/.env
 chmod 600 ~/.hermes/.env
 
-# 5. On AADSTS90094 deferred consent: consent, then register --apply again.
-hermes a365 consent "Inbox Helper" --no-open
-hermes a365 register --agent-name "Inbox Helper" --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
+# 5. Only if register stopped on AADSTS90094 deferred consent, run consent then re-run register --apply:
+# hermes a365 consent "Inbox Helper" --no-open && hermes a365 register --agent-name "Inbox Helper" --m365 --apply --auto-recover-secret
 
 # 6. instance create
 hermes a365 instance create inbox-helper \
@@ -597,9 +596,8 @@ hermes a365 activity-bridge update-endpoint \
 
 hermes a365 status inbox-helper --human
 
-# 9. Teardown (dry-run). Path A --kinds instance,blueprint; add --confirm-bot-target / --confirm-legacy-binding per plan.
-hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper \
-    --kinds instance,blueprint --apply --confirm "Inbox Helper"
+# 9. Teardown (dry-run first; re-run with --apply --confirm "Inbox Helper" after reviewing; Azure Bot Service adds --confirm-bot-target / --confirm-legacy-binding)
+hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper --kinds instance,blueprint
 ```
 
 > **Running the CLI standalone.** Every `hermes a365 <verb>` mirrors
@@ -609,7 +607,7 @@ hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper \
 
 ### Quick start — Path B (Custom Engine Agent / Copilot Chat)
 
-Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094**, BF app, tunnel-before-`bot-service create`, publish, MAC reply).
+Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094** — if `register --apply` stops there, run `hermes a365 consent` then re-run `register --apply`; BF app, tunnel-before-`bot-service create`, publish, MAC reply).
 [`references/live-tenant-test.md`](references/live-tenant-test.md) §11
 (CEA contract in §11.0).
 

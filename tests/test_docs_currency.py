@@ -237,23 +237,41 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "A365_TENANT_ID" in path_a_bash and "A365_APP_ID" in path_a_bash
     assert path_a_bash.index("A365_TENANT_ID") < path_a_bash.index("hermes a365 consent")
     assert path_a_bash.index("A365_APP_ID") < path_a_bash.index("hermes a365 instance create")
+    assert "a365.generated.config.json" in path_a_bash
+    assert "agentBlueprintId" in path_a_bash
 
-    assert quick.count("--m365 --apply") >= 2 or quick.lower().count("register --apply") >= 2
-
-    assert "--kinds instance,blueprint" in quick
-    path_a_cleanup = re.search(
-        r"^hermes a365 cleanup\b.*$",
+    aad_resume = re.search(
+        r"^#\s*hermes a365 consent\b.*register\b.*--m365 --apply",
         path_a_bash,
         flags=re.M,
     )
-    assert path_a_cleanup is not None
-    assert "--confirm-bot-target" not in path_a_cleanup.group(0)
+    assert aad_resume is not None, (
+        "AADSTS90094 resume must be commented with consent before register --apply"
+    )
+    after_aad = path_a_bash[path_a_bash.index("AADSTS90094") :]
+    assert after_aad.index("consent") < after_aad.index("--m365 --apply")
+    assert re.search(r"^hermes a365 consent\b", path_a_bash, flags=re.M) is None, (
+        "consent must not be an unconditional runnable step"
+    )
+
+    assert "--kinds instance,blueprint" in quick
+    path_a_cleanup_lines = [
+        line.strip()
+        for line in path_a_bash.splitlines()
+        if line.strip().startswith("hermes a365 cleanup")
+    ]
+    assert len(path_a_cleanup_lines) == 1
+    cleanup_cmd = path_a_cleanup_lines[0].replace("\\", "").strip()
+    assert "--kinds instance,blueprint" in cleanup_cmd
+    assert "--apply" not in cleanup_cmd
+    assert "--confirm-bot-target" not in cleanup_cmd
     assert "--confirm-legacy-binding" in quick
 
     assert "docs/quickstart-path-b.md" in path_b
     assert "```bash" not in path_b
     assert "bot-service create" in path_b
     assert "AADSTS90094" in path_b
+    assert "hermes a365 consent` then re-run `register --apply`" in path_b
     assert "manifest.zip" not in path_b
 
     assert "bridge.pid" in operator
