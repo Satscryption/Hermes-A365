@@ -155,9 +155,12 @@ collide on `3978`.
 Multi-profile `agent365` therefore needs a **distinct effective port per profile**
 and a reverse proxy that strips the public path before forwarding (e.g. public
 `https://<host>/<profile>/api/messages` → `http://127.0.0.1:<port>/api/messages`).
-Multiplexed named-profile `agent365` turn dispatch has a known limitation
-([#409](https://github.com/satscryption/Hermes-A365/issues/409)); for `1.0.0`,
-standalone single-profile operation is the recommended default.
+Named-profile multiplex `agent365` turn dispatch aligns admission with Hermes
+session scheduling on supported hosts (`_event_session_key` or
+`_session_key_profile` / `build_session_key(..., profile=...)`). Hosts that
+multiplex with profile-scoped keys the adapter cannot reproduce should set
+`gateway.standalone: true` for that profile (see
+[#409](https://github.com/satscryption/Hermes-A365/issues/409)).
 
 `gateway.multiplex_profiles: false` is **retired**. On a **multi-profile**
 host where multiplexing enables, Hermes rewrites it to `true` on startup. On a
