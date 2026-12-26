@@ -232,6 +232,37 @@ def _multiplex_active() -> bool:
         return False
 
 
+_UNSUPPORTED_MULTIPLEX = (
+    "named-profile agent365 requires a Hermes host that profiles session keys; "
+    "set gateway.standalone: true in that profile's config.yaml, restart the "
+    "gateway, and run hermes gateway run --profile <name>"
+)
+
+
+def _build_session_key_supports_profile() -> bool:
+    import inspect
+
+    try:
+        return "profile" in inspect.signature(build_session_key).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _host_indicates_profiled_scheduling(adapter: Any) -> bool:
+    if getattr(adapter, "_owner_profile", None):
+        return True
+    return callable(getattr(adapter, "_session_key_profile", None))
+
+
+def _adapter_can_profile_session_keys(adapter: Any) -> bool:
+    if callable(getattr(adapter, "_event_session_key", None)):
+        return True
+    return (
+        callable(getattr(adapter, "_session_key_profile", None))
+        and _build_session_key_supports_profile()
+    )
+
+
 def _validate_profile_env_permissions(hermes_home: Path) -> None:
     """Reject a profile environment file readable by other local users."""
     path = hermes_home / ".env"
@@ -3166,6 +3197,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     media=media,
                     authorized_user_id=authorized_sender_id,
                 )
+                event.source = admission_event.source
             except BaseException:
                 self._release_media_paths(request_media_leases)
                 raise
@@ -3748,6 +3780,15 @@ class Agent365Adapter(BasePlatformAdapter):
             logger.warning("agent365 connect deferred while outbound tasks retire")
             return False
         _configure_plugin_logging()
+        multiplex = _multiplex_active() or bool(getattr(self, "_owner_profile", None))
+        if (
+            multiplex
+            and _host_indicates_profiled_scheduling(self)
+            and not _adapter_can_profile_session_keys(self)
+        ):
+            logger.error("%s", _UNSUPPORTED_MULTIPLEX)
+            self._set_fatal_error("unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False)
+            return False
         if is_reconnect:
             # Provider hits are intentionally cached during one connection,
             # but a reconnect is the operator-visible boundary for picking up
@@ -4532,18 +4573,30 @@ class Agent365Adapter(BasePlatformAdapter):
     # ── Outbound ──────────────────────────────────────────────────────────
 
     def _session_key_for(self, event: Any) -> str | None:
-        """Compute ``event``'s base session key exactly as
-        ``BasePlatformAdapter.handle_message`` does, so this conversation can
-        be found in the base's ``_active_sessions`` (which is session-key
-        keyed). Returns ``None`` if it can't be computed — the caller then
-        falls back to recency-only protection (#105/M11)."""
+        """Compute ``event``'s session key the same way the Hermes host does for
+        scheduling, so admission, ``_session_tasks``, and turn authority share one
+        key. Returns ``None`` only on the legacy standalone fallback path."""
+        host_key = getattr(super(), "_event_session_key", None)
+        if callable(host_key):
+            key = host_key(event)
+            if not isinstance(key, str) or not key.strip():
+                raise RuntimeError(f"invalid session key from host _event_session_key: {key!r}")
+            return key
+        extra = getattr(self.config, "extra", {}) or {}
+        key_kwargs = {
+            "group_sessions_per_user": extra.get("group_sessions_per_user", True),
+            "thread_sessions_per_user": extra.get("thread_sessions_per_user", False),
+        }
+        profile_fn = getattr(super(), "_session_key_profile", None)
+        if callable(profile_fn):
+            if not _build_session_key_supports_profile():
+                raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
+            profile = profile_fn(event.source)
+            return build_session_key(event.source, profile=profile, **key_kwargs)
+        if _host_indicates_profiled_scheduling(self):
+            raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
         try:
-            extra = getattr(self.config, "extra", {}) or {}
-            return build_session_key(
-                event.source,
-                group_sessions_per_user=extra.get("group_sessions_per_user", True),
-                thread_sessions_per_user=extra.get("thread_sessions_per_user", False),
-            )
+            return build_session_key(event.source, **key_kwargs)
         except Exception:
             return None
 
@@ -4772,11 +4825,19 @@ class Agent365Adapter(BasePlatformAdapter):
             self._own_turn_authority(record, owner)
 
     def _start_session_processing(self, event: Any, session_key: str, **kwargs: Any) -> bool:
+        record = self._event_turn_authority(event)
+        if record is not None and record.session_key != session_key:
+            logger.error("agent365 dispatch failed: admission and Hermes session keys differ")
+            raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
         started = super()._start_session_processing(event, session_key, **kwargs)
         self._own_scheduled_turn_authority(event, session_key)
         return started
 
     def _spawn_drain_task(self, event: Any, session_key: str, delay: float = 0.0) -> None:
+        record = self._event_turn_authority(event)
+        if record is not None and record.session_key != session_key:
+            logger.error("agent365 dispatch failed: admission and Hermes session keys differ")
+            raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
         super()._spawn_drain_task(event, session_key, delay=delay)
         self._own_scheduled_turn_authority(event, session_key)
 
@@ -5084,6 +5145,9 @@ class Agent365Adapter(BasePlatformAdapter):
     async def _process_message_background(self, event: Any, session_key: str) -> None:
         record = self._event_turn_authority(event)
         if record is None:
+            logger.warning(
+                "agent365 background worker: no live turn authority; releasing session guard"
+            )
             with self._turn_frame_scope(session_key, _UNBOUND_TURN_FRAME):
                 guard = self._active_sessions.get(session_key)
                 if guard is not None and self._active_sessions.get(session_key) is guard:

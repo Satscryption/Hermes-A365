@@ -195,7 +195,11 @@ def _install_gateway_stubs() -> None:
     session.SessionSource = _StubSessionSource
 
     def _stub_build_session_key(
-        source, *, group_sessions_per_user=True, thread_sessions_per_user=False
+        source,
+        *,
+        group_sessions_per_user=True,
+        thread_sessions_per_user=False,
+        profile=None,
     ):
         # Deterministic, non-crashing stand-in for the real build_session_key
         # (#105/M11): enough for _session_key_for to compute a key. Tests that
@@ -203,7 +207,10 @@ def _install_gateway_stubs() -> None:
         # _session_key_to_conv directly rather than relying on this shape.
         ct = getattr(source, "chat_type", "dm")
         cid = getattr(source, "chat_id", "")
-        return f"agent:main:agent365:{ct}:{cid}"
+        key = f"agent:main:agent365:{ct}:{cid}"
+        if profile:
+            key = f"{key}:profile:{profile}"
+        return key
 
     session.build_session_key = _stub_build_session_key
 
