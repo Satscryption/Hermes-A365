@@ -809,11 +809,11 @@ hermes a365 cleanup --agent-name "<display>" [--slug <slug>] [--kinds=...] \
     --apply --confirm "<display>"
 
 # === Bot Service (Path B) ===
-hermes a365 bot-service create --agent-name "<display>" [--apply]
+hermes a365 bot-service create --agent-name "<display>" --resource-group <rg> --endpoint <https://...> [--apply]
 hermes a365 bot-service enable-channel --agent-name "<display>" [--apply]
 hermes a365 bot-service update-endpoint --agent-name "<display>" --url <https://...> [--apply]
 hermes a365 bot-service cleanup --agent-name "<display>" [--apply]
-hermes a365 bot-service verify --agent-name "<display>" [--human]
+hermes a365 bot-service verify [--agent-name "<display>"] [--directline-probe]
 hermes-a365 allowlist resolve   # stdin UPN/email after az login
 
 # === Activity bridge ===

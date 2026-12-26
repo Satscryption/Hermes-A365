@@ -217,7 +217,7 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "agentBlueprintClientSecret" in quick
 
     assert "Path A publish" in quick
-    assert "--tenant-id \"<tenant-guid>\" --aiteammate --apply" in quick
+    assert '--tenant-id "<tenant-guid>" --aiteammate --apply' in quick
 
     assert re.search(r"^hermes gateway run\b", quick, flags=re.M)
     assert "hermes gateway run --profile inbox-helper" not in quick
@@ -291,6 +291,31 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "Path A — profile env" in secrets
     assert "extra.blueprint_client_secret" in secrets
     assert "no fall-through to generated config" in secrets
+
+
+def test_readme_bot_service_cli_create_and_verify_flags() -> None:
+    """README bot-service create/verify CLI sketch matches bot_service.build_parser()."""
+    text = README.read_text()
+    subcmd = _section(text, "## Subcommand reference", "## Open work")
+
+    create_lines = [
+        line.strip()
+        for line in subcmd.splitlines()
+        if line.strip().startswith("hermes a365 bot-service create")
+    ]
+    assert len(create_lines) == 1, create_lines
+    create_line = create_lines[0]
+    assert "--resource-group" in create_line
+    assert "--endpoint" in create_line
+
+    verify_lines = [
+        line.strip()
+        for line in subcmd.splitlines()
+        if line.strip().startswith("hermes a365 bot-service verify")
+    ]
+    assert len(verify_lines) == 1, verify_lines
+    assert "--human" not in verify_lines[0]
+    assert "--directline-probe" in verify_lines[0]
 
 
 def test_readme_security_model_section_s2() -> None:
@@ -376,8 +401,7 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
         assert row in secrets, row
 
     assert (
-        "Selected profile env → `gateway.platforms.agent365` `extra` → "
-        "`a365.generated.config.json`"
+        "Selected profile env → `gateway.platforms.agent365` `extra` → `a365.generated.config.json`"
     ) in secrets
     assert "Selected profile env → `extra`" in secrets
     assert "a365.generated.config.json` only (not operator `.env`)" in secrets
@@ -400,9 +424,7 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
     assert len(msal_lines) == 1
     assert "DPAPI" not in msal_lines[0]
     blueprint_lines = [
-        line
-        for line in secrets.splitlines()
-        if line.startswith("| Blueprint client id + secret |")
+        line for line in secrets.splitlines() if line.startswith("| Blueprint client id + secret |")
     ]
     assert len(blueprint_lines) == 1
     assert "DPAPI" in blueprint_lines[0]
