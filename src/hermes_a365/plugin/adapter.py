@@ -239,6 +239,30 @@ _UNSUPPORTED_MULTIPLEX = (
 )
 
 
+def _build_session_key_supports_profile() -> bool:
+    import inspect
+
+    try:
+        return "profile" in inspect.signature(build_session_key).parameters
+    except (TypeError, ValueError):
+        return False
+
+
+def _host_indicates_profiled_scheduling(adapter: Any) -> bool:
+    if getattr(adapter, "_owner_profile", None):
+        return True
+    return callable(getattr(adapter, "_session_key_profile", None))
+
+
+def _adapter_can_profile_session_keys(adapter: Any) -> bool:
+    if callable(getattr(adapter, "_event_session_key", None)):
+        return True
+    return (
+        callable(getattr(adapter, "_session_key_profile", None))
+        and _build_session_key_supports_profile()
+    )
+
+
 def _validate_profile_env_permissions(hermes_home: Path) -> None:
     """Reject a profile environment file readable by other local users."""
     path = hermes_home / ".env"
@@ -3751,15 +3775,14 @@ class Agent365Adapter(BasePlatformAdapter):
             return False
         _configure_plugin_logging()
         multiplex = _multiplex_active() or bool(getattr(self, "_owner_profile", None))
-        if multiplex:
-            host_key = getattr(super(), "_event_session_key", None)
-            profile_fn = getattr(super(), "_session_key_profile", None)
-            if not (callable(host_key) and callable(profile_fn)):
-                logger.error("%s", _UNSUPPORTED_MULTIPLEX)
-                self._set_fatal_error(
-                    "unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False
-                )
-                return False
+        if (
+            multiplex
+            and _host_indicates_profiled_scheduling(self)
+            and not _adapter_can_profile_session_keys(self)
+        ):
+            logger.error("%s", _UNSUPPORTED_MULTIPLEX)
+            self._set_fatal_error("unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False)
+            return False
         if is_reconnect:
             # Provider hits are intentionally cached during one connection,
             # but a reconnect is the operator-visible boundary for picking up
@@ -4553,15 +4576,21 @@ class Agent365Adapter(BasePlatformAdapter):
             if not isinstance(key, str) or not key.strip():
                 raise RuntimeError(f"invalid session key from host _event_session_key: {key!r}")
             return key
-        if _multiplex_active() or getattr(self, "_owner_profile", None):
+        extra = getattr(self.config, "extra", {}) or {}
+        key_kwargs = {
+            "group_sessions_per_user": extra.get("group_sessions_per_user", True),
+            "thread_sessions_per_user": extra.get("thread_sessions_per_user", False),
+        }
+        profile_fn = getattr(super(), "_session_key_profile", None)
+        if callable(profile_fn):
+            if not _build_session_key_supports_profile():
+                raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
+            profile = profile_fn(event.source)
+            return build_session_key(event.source, profile=profile, **key_kwargs)
+        if _host_indicates_profiled_scheduling(self):
             raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
         try:
-            extra = getattr(self.config, "extra", {}) or {}
-            return build_session_key(
-                event.source,
-                group_sessions_per_user=extra.get("group_sessions_per_user", True),
-                thread_sessions_per_user=extra.get("thread_sessions_per_user", False),
-            )
+            return build_session_key(event.source, **key_kwargs)
         except Exception:
             return None
 
@@ -4798,6 +4827,10 @@ class Agent365Adapter(BasePlatformAdapter):
         return started
 
     def _spawn_drain_task(self, event: Any, session_key: str, delay: float = 0.0) -> None:
+        record = self._event_turn_authority(event)
+        if record is not None and record.session_key != session_key:
+            logger.error("agent365 dispatch failed: admission and Hermes session keys differ")
+            raise RuntimeError(_UNSUPPORTED_MULTIPLEX)
         super()._spawn_drain_task(event, session_key, delay=delay)
         self._own_scheduled_turn_authority(event, session_key)
 
