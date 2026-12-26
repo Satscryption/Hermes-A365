@@ -310,8 +310,9 @@ it via the [secret-storage procedure](docs/security-model.md#secret-inventory-an
 (`python -m hermes_a365.keychain store`, plaintext tier cleared — see
 [Secrets at rest](#secrets-at-rest)). `.gitignore` blocks generated configs;
 per-agent `.env` never carries the blueprint secret (Path B may carry
-`A365_BF_CLIENT_SECRET`). For Microsoft#408 null-on-disk, use
-`register --apply --auto-recover-secret`.
+`A365_BF_CLIENT_SECRET`). `--auto-recover-secret` is only for unexpected
+Microsoft#408 when the provider store is also empty—not deliberate provider-backed
+null (setup probes the provider first).
 
 **D24 credential handoff.** `setup permissions` rewrites
 `a365.generated.config.json` and can drop the blueprint secret. Before those
@@ -325,17 +326,7 @@ Deliberate inbound authentication limits:
 
 ### Secrets at rest
 
-Blueprint and Bot Framework client secrets resolve **plaintext for the active
-runtime/identity, then the pluggable provider on a miss** (#19). Plaintext files
-(`a365.generated.config.json`, profile/per-agent `.env`) must be `0600`; **stale
-plaintext beats a newer keychain value**—clear every active tier first.
-Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`.
-
-macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1`
-(argv). Restart or reconnect after rotation and verify traffic; backups/history
-may retain old credentials.
-
-Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
+Blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). Gateway: profile env → `extra` (`blueprint_client_secret` / `bf_client_secret`) → `a365.generated.config.json`; `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; **stale plaintext beats a newer keychain value**—clear every tier. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
 
 ### Inbound webhook accepted residuals (#86)
 
