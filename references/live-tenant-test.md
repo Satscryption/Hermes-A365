@@ -26,7 +26,8 @@ behaviour.
 > - Register the blueprint Entra app + service principal.
 > - Publish the AI Teammate manifest (`agenticUserTemplates`,
 >   `manifestVersion: devPreview`) for M365 Admin Centre upload.
-> - Activate the agentic user per-user, then validate Teams 1:1
+> - After confirming Frontier capacity in MAC, complete **Add instance** for
+>   the uploaded agent, then validate Teams 1:1
 >   round-trip (including BF streaming).
 > - Cleanup back to a clean tenant.
 >
@@ -292,8 +293,10 @@ Failure modes to watch:
   (~10–12 prompts per `register --apply`). On Windows / Linux the
   persistent MSAL cache holds and you get 1–2 prompts total. Not
   yet filed upstream as a separate issue.
-- **AADSTS500011** (license not yet propagated) — wait 5–30 min after
-  assigning Tier 3 and re-run. The wrapper retries this code 3× with
+- **AADSTS500011** (license not yet propagated) — assign per-user
+  `AGENT_365` (or rely on existing E7 GA coverage), wait 5–30 min for
+  propagation, and re-run. Frontier pool capacity for **Add instance** is a
+  separate Path A check (see MAC). The wrapper retries this code 3× with
   30 s backoff automatically.
 - **`pwsh` not found** — `a365 setup` errors out citing
   `setup requirements`. Fix the prereq and re-run.
@@ -986,7 +989,7 @@ mounted" is invisible to MCP.
 ### 9d.5 — Drive a Teams turn through the agent loop
 
 Send a message in the Teams 1:1 chat with **Hermes Inbox Helper**
-(or whichever AI Teammate slug the activation step bound to your
+(or whichever AI Teammate slug the **Add instance** step bound to your
 user).
 
 Acceptance gates — Hermes side:

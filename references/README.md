@@ -24,7 +24,7 @@ which references files were refreshed.
 | [`entra-blueprint-properties.md`](entra-blueprint-properties.md) | Known A365 blueprint properties | §6.4 |
 | [`opentelemetry-config.md`](opentelemetry-config.md) | OTLP not exported by Hermes-A365 (#189); Hermes ``hermes_otel`` vs A365 platform | §6.8 |
 | [`activity-protocol-shapes.md`](activity-protocol-shapes.md) | Bot Framework activity shapes (Teams/Outlook/Copilot) | §6.7, §14.1 |
-| [`license-cost-table.md`](license-cost-table.md) | A365 add-on / E7 pricing decision matrix | §6.1 |
+| [`license-cost-table.md`](license-cost-table.md) | Per-user GA (`AGENT_365` / E7) pricing matrix; Path A Frontier pool capacity is separate | §6.1 |
 | [`live-tenant-test.md`](live-tenant-test.md) | End-to-end runbook against a Frontier-Preview tenant (operator-side) | — |
 | [`walk-v0.9.0.md`](walk-v0.9.0.md) | Focused hardening walk, preflight findings and live acceptance ledger (#123) | — |
 | [`releasing.md`](releasing.md) | Operator flow for a PyPI release and its GitHub Release (#98) | — |
