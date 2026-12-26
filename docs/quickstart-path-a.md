@@ -1,6 +1,6 @@
 # Path A quickstart (AI Teammate) — rounds C1.1 and C1.2
 
-Path A covers **AI Teammate**: an M365 agentic directory identity and Teams 1:1 chat (`manifestVersion: devPreview` from GA `a365 publish` — see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)). This document covers **C1.1 and C1.2**: prerequisites, install/preflight, blueprint registration, and admin consent (C1.1), followed by local instance, runtime configuration, publish, activation, tunnel, and Teams verification (C1.2). The full numbered runbook remains [`references/live-tenant-test.md`](../references/live-tenant-test.md). Hermes product contract (CLI, env, HTTP): [`docs/SURFACE.md`](SURFACE.md).
+Path A covers **AI Teammate**: an M365 agentic directory identity and Teams 1:1 chat (`manifestVersion: devPreview` from GA `a365 publish` — see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)). This document covers **C1.1 and C1.2**: prerequisites, install/preflight, blueprint registration, and admin consent (C1.1), followed by local instance, runtime configuration, publish, MAC **Add instance**, tunnel, and Teams verification (C1.2). The full numbered runbook remains [`references/live-tenant-test.md`](../references/live-tenant-test.md). Hermes product contract (CLI, env, HTTP): [`docs/SURFACE.md`](SURFACE.md).
 
 ## Prerequisites and operator inputs
 
@@ -91,7 +91,7 @@ Round **C1.2** continues this file below with those steps.
 
 ## Create local instance and configure runtime (C1.2)
 
-`instance create` is **local file generation only** — it writes `~/.hermes/agents/<slug>/.env` with slug, owner metadata, and inherited tenant/app ids; it does **not** create the cloud agentic user (that comes from AI Teammate upload/activation). Behaviour and pitfalls: [`SKILL.md`](../SKILL.md) → **`hermes a365 instance create`**, checklist: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
+`instance create` is **local file generation only** — it writes `~/.hermes/agents/<slug>/.env` with slug, owner metadata, and inherited tenant/app ids; it does **not** create the cloud agentic user (that comes from MAC upload, Frontier capacity confirmation, and **Add instance**). Behaviour and pitfalls: [`SKILL.md`](../SKILL.md) → **`hermes a365 instance create`**, checklist: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
 
 **Placeholders (add to your table):** `<owner-email>` (M365 user who will own the instance) and `<owner-aad-id>` (that user's Entra object id).
 
@@ -112,7 +112,7 @@ Configure the gateway plugin and sender policy next (wizard + env):
 
 **C1.2 checkpoint:** wizard completes, `hermes a365 doctor --human` reports no errors and each warning has been reviewed (expect exit `1` with the current installed-CLI warning; exit `2` means errors), and `hermes a365 activity-bridge verify --slug <slug>` is ready to run before you expose `/api/messages` (verify contract: [`docs/SURFACE.md`](SURFACE.md) → **CLI** / adapter docs).
 
-## Publish AI Teammate package and activate in admin centre (C1.2)
+## Publish AI Teammate package — MAC upload and Add instance (C1.2)
 
 Path A needs **`--aiteammate`** so `publish` emits the **AI Teammate** zip for M365 Admin Centre upload — not blueprint-only Graph registration (wrapper behaviour: [`SKILL.md`](../SKILL.md) → **`hermes a365 publish`**).
 

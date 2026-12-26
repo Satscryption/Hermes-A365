@@ -74,17 +74,15 @@ behaviour.
 ## What you need before starting
 
 - A Microsoft 365 tenant where you hold **Global Administrator** or
-  **Agent Administrator**, enrolled in Microsoft's **Frontier Preview
-  Program** (Agent 365 is gated on this; status visible in the M365
-  Admin Centre under Settings → Org settings → Agent 365).
+  **Agent Administrator**. Path A: **Agents > Overview > Try now** and
+  **Billing > Licenses** Frontier pool seats — not Settings → Org settings
+  → Agent 365.
 - Per-user GA on operator accounts: **`AGENT_365`** (`skuId
   796a6fb4-740b-4d36-bf56-9c12ca7fa069`) or an E7 plan that already
-  includes Agent 365 GA. This is separate from the **Frontier** preview
-  pool observed as **`MICROSOFT_AGENT_365_TIER_3`**, which supplies
-  per-instance capacity for **Add instance**. Check **Agents > Overview >
-  Try now** and **Billing > Licenses**; standalone GA trial seats alone
-  cannot enable **Add instance**. Do not routinely disable Office service
-  plans when assigning `AGENT_365`.
+  includes Agent 365 GA. Separate from Frontier pool
+  **`MICROSOFT_AGENT_365_TIER_3`** (per-instance **Add instance** capacity).
+  Standalone GA trial seats alone cannot enable **Add instance**. Do not
+  routinely disable Office service plans when assigning `AGENT_365`.
 - The custom Entra client app **with display name exactly `Agent 365 CLI`**
   registered in the tenant. The CLI hard-codes this name. ⚠️ Our doctor
   hard-codes the same default (`probe_custom_client_app`); if your
@@ -530,18 +528,13 @@ upload the zip:
 2. Settings → Integrated apps → Upload custom apps.
 3. Upload the zip from step 6 and approve for the desired DLP scope.
 4. Wait 1–5 min for propagation.
-5. Open the agent's **Licenses** tab in MAC; confirm at least one
-   available **Microsoft 365 Frontier for AI Teammates / Autopilots**
-   seat (distinct from per-user `AGENT_365` / E7 GA coverage).
+5. Open the agent's **Licenses** tab in MAC; confirm a free **Microsoft
+   365 Frontier for AI Teammates / Autopilots** seat (not per-user GA).
 6. **Save changes** if the UI requires license picks before continuing.
 7. Select **Add instance** for the uploaded AI Teammate template.
 
-**Suspended-pool case (2026-12-26, #418):** a tenant held **25 enabled
-`AGENT_365` trial seats** and **0 Frontier seats**. MAC rejected saving
-only Agent 365 GA on the template; **Save changes** and **Add instance**
-stayed disabled until Frontier capacity existed. Path B setup proceeds
-independently of Path A activation. Live instance creation for that shape
-is recorded under #315.
+**Suspended-pool case (#418):** 25 `AGENT_365` trials, 0 Frontier seats —
+**Save changes** / **Add instance** disabled until Frontier capacity (#315).
 
 - [ ] (AI Teammate only) Zip uploaded and approved in the Admin Centre.
 - [ ] (AI Teammate only) Frontier capacity confirmed and **Add instance**
@@ -1117,8 +1110,8 @@ hit before running `git add`. Operators can `rm` the backups
 manually once they've audited what cleanup did.
 
 ⚠️ **Orphan agentic users (slice 19g).** If the agent was published as
-an AI Teammate (`publish --aiteammate --apply`) and activated for a
-user, the GA CLI's `cleanup blueprint` step calls a Graph DELETE on a
+an AI Teammate (`publish --aiteammate --apply`) and **Add instance**
+bound the user, the GA CLI's `cleanup blueprint` step calls a Graph DELETE on a
 non-existent `/beta/agentUsers/<id>` segment, logs the failure, and
 leaves the per-user agentic Entra user orphaned.
 
@@ -1218,7 +1211,7 @@ record — every row is now closed (the architectural one too).
 | 3 | `doctor.py probe_custom_client_app` | ~~Hard-codes `"Agent 365 CLI"`.~~ **Fixed in slice 18r** — set `A365_CLIENT_APP_NAME` in the environment to override the lookup. The probe still warns when the named app isn't found, with the canonical-name reminder. The underlying `a365` CLI itself still hard-codes the default; operators with a non-default app name need to either rename the Entra app or accept that `setup blueprint` won't find it until they do. |
 | 4 | `license.py` reason text | ~~Renders nonsensical "users=N < 25 or plan=E5 < E5"~~. **Fixed in slice 18o** — only the predicate(s) that actually fired are reported, joined by " and " when both apply. |
 | 5 | `license.py` / SKILL.md / runbook | ~~Earlier docs claimed `license` writes `A365_LICENSE_MODEL` to `~/.hermes/.env`.~~ **Doc-fixed in slices 18i + 18o** — runbook step 2 and `references/license-cost-table.md` no longer make the promise; license stays read-only as its docstring says. |
-| 6 | `license.py` SKU naming | ~~Recommends "Agent 365 add-on" / "E7" without naming the actual `subscribedSkus` partNumber.~~ **Fixed in slice 18o** — both labels now include the partNumber (`MICROSOFT_AGENT_365_TIER_3` / `MICROSOFT_365_E7`); operators can grep `subscribedSkus` directly. |
+| 6 | `license.py` SKU naming | ~~Recommends "Agent 365 add-on" / "E7" without naming the actual `subscribedSkus` partNumber.~~ **Fixed in slice 18o** — per-user GA **`AGENT_365`** / **`MICROSOFT_365_E7`**; **`MICROSOFT_AGENT_365_TIER_3`** is Frontier instance pool only (not the GA add-on `partNumber`). |
 | 7 | `register.py` / `cleanup.py` / `publish.py` rendered argv | ~~Multi-word agent names render unquoted; misleading on copy-paste.~~ **Fixed in slice 18p** — all three plan renderers use `shlex.join`, so `--agent-name 'Hermes Inbox Helper'` comes out shell-pasteable. |
 | 8 | `consent.py` | ~~Calls `qs.query_consent(app_id=...)`, a method that doesn't exist on the v0.2 `QuerySource` protocol.~~ **Fixed in slice 18k** — removed the bogus `query_consent` call and added a positional `agent_name` (omittable when `--print-url-only`). Current verification polls via the §4 Microsoft Graph `oauth2PermissionGrants` read (not `query_blueprint_scopes` / `status.py` heuristics). |
 | 9 | `instance_create.py` | ~~Writes a leftover `A365_CLI_VARIANT` key (v0.1 artefact).~~ **Fixed in slice 18n** — field, template line, validation, CLI flag, and golden files all dropped. |

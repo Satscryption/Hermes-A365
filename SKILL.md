@@ -425,7 +425,7 @@ the split.
 | Permissions step fails with `AADSTS90094` | Reported as "deferred — run `hermes a365 consent`"; blueprint stays created. |
 | Instance .env exists with a previous `AA_INSTANCE_ID` | `instance create` preserves the id (cloud state is unchanged). |
 | Cleanup target has no recorded state | The corresponding kind is skipped, not errored. |
-| License missing or insufficient | `register` retries `AADSTS500011` with backoff; on exhaustion the operator confirms per-user GA and Frontier capacity, then re-tries. |
+| License missing or insufficient | `register` retries `AADSTS500011` with backoff; on exhaustion confirm per-user **`AGENT_365`** / E7 propagation in **Billing > Licenses**, Frontier pool at MAC **Add instance** (GA seats alone are insufficient), then re-try. |
 | `pwsh` missing on PATH | Doctor flags it; `a365 setup` itself fails fast with a CLI error referencing `setup requirements`. |
 
 ## Common pitfalls

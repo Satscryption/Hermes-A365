@@ -1,8 +1,8 @@
 # Path B quickstart (Custom Engine Agent)
 
-Path B covers **Custom Engine Agent** surfacing in **M365 Copilot Chat** (and related Copilot fabric entry points) via Azure Bot Service — not the Path A AI Teammate admin-centre upload/activation flow. This document is the complete Path B quickstart (**C2.1 and C2.2**): shared blueprint and consent, a **separate non-agentic Bot Framework identity**, gateway and tunnel, Bot Service provisioning, `publish --copilot-chat`, MAC upload, and Copilot Chat reply verification. Path B does **not** require Path A `publish --aiteammate` or admin-centre activation. The full numbered runbook remains [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11**. Product contract (CLI, env, HTTP): [`docs/SURFACE.md`](SURFACE.md).
+Path B covers **Custom Engine Agent** surfacing in **M365 Copilot Chat** (and related Copilot fabric entry points) via Azure Bot Service — not the Path A AI Teammate MAC upload and **Add instance** flow. This document is the complete Path B quickstart (**C2.1 and C2.2**): shared blueprint and consent, a **separate non-agentic Bot Framework identity**, gateway and tunnel, Bot Service provisioning, `publish --copilot-chat`, MAC upload, and Copilot Chat reply verification. Path B does **not** require Path A `publish --aiteammate` or **Add instance**. The full numbered runbook remains [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11**. Product contract (CLI, env, HTTP): [`docs/SURFACE.md`](SURFACE.md).
 
-Path B does **not** ask you to complete Path A publish or activation; it **does** use the same agentic **blueprint** Entra app from `register --m365` as Path A's messaging stack. See [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.0** for the canonical shape.
+Path B does **not** ask you to complete Path A publish or **Add instance**; it **does** use the same agentic **blueprint** Entra app from `register --m365` as Path A's messaging stack. See [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.0** for the canonical shape.
 
 ## Prerequisites and operator inputs
 
@@ -115,7 +115,7 @@ hermes a365 consent "<display-name>"
 
 …or `hermes a365 consent "<display-name>" --no-open` ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; runbook **§4**).
 
-**Checkpoint:** `register --apply` completes the blueprint + permission plan, `a365.generated.config.json` exists (gitignored), `A365_BLUEPRINT_CLIENT_SECRET` is saved in the profile `~/.hermes/.env`, and `consent` exits `0` once scopes are granted — checkboxes in runbook **§3** and **§4**. You have **not** run Path A `publish --aiteammate` or admin-centre activation; those are out of scope for Path B.
+**Checkpoint:** `register --apply` completes the blueprint + permission plan, `a365.generated.config.json` exists (gitignored), `A365_BLUEPRINT_CLIENT_SECRET` is saved in the profile `~/.hermes/.env`, and `consent` exits `0` once scopes are granted — checkboxes in runbook **§3** and **§4**. You have **not** run Path A `publish --aiteammate` or **Add instance**; those are out of scope for Path B.
 
 ## Register Path B Bot Framework identity and local instance
 
