@@ -336,6 +336,9 @@ def test_part2_preserved_surfaces() -> None:
         "references/a365-cli-reference.md": (
             "52b9af1ce19c3508d972c4527a405be1e50d9edeb008364969a68e721a80fb47"
         ),
+        "references/live-tenant-test.md": (
+            "c8e13ed8f8ef5ddb78e62660d6f81154b0e4129779d7302204285eac39fd2002"
+        ),
     }
     for rel, expected in preserved.items():
         digest = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()

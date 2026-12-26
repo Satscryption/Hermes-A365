@@ -533,8 +533,8 @@ upload the zip:
 6. **Save changes** if the UI requires license picks before continuing.
 7. Select **Add instance** for the uploaded AI Teammate template.
 
-**Suspended-pool case (#418):** 25 `AGENT_365` trials, 0 Frontier seats —
-**Save changes** / **Add instance** disabled until Frontier capacity (#315).
+**Suspended-pool case (#418):** **25 enabled `AGENT_365` GA trial seats**, **0 enabled Frontier pool seats** (`MICROSOFT_AGENT_365_TIER_3`); MAC rejected saving only Agent 365 GA on the template **Licenses** tab — **Save changes** and **Add instance** stayed disabled until Frontier capacity was available.
+Path B setup proceeds independently of Path A activation; live instance creation for that tenant shape is recorded under #315.
 
 - [ ] (AI Teammate only) Zip uploaded and approved in the Admin Centre.
 - [ ] (AI Teammate only) Frontier capacity confirmed and **Add instance**
