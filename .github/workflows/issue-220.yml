@@ -1,0 +1,48 @@
+name: Issue 220 resolver matrix
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  issue-220-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Fetch Hermes Agent v1.1.1 (editable joint installs)
+        run: |
+          set -euo pipefail
+          git init -q /tmp/hermes-agent
+          git -C /tmp/hermes-agent fetch -q --depth 1 \
+            https://github.com/NousResearch/hermes-agent \
+            4f19896848cf7d09d934ec99c12f1c2e6c7de6ec
+          git -C /tmp/hermes-agent checkout -q --detach FETCH_HEAD
+
+      - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install package test deps
+        run: uv sync --all-extras --frozen --python 3.14
+
+      - name: Live Hermes v1.1.1 resolver matrix (opt-in tests)
+        env:
+          HERMES_RUN_ISSUE220_MATRIX: "1"
+          HERMES_AGENT_CHECKOUT: /tmp/hermes-agent
+        run: >
+          uv run --python 3.14 pytest --timeout=1200 -q
+          tests/test_issue220_install.py -k "Issue220Live"
+
+      - name: Upload sanitized resolver evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: issue-220-resolver-evidence
+          path: issue-220-evidence/
+          if-no-files-found: ignore
