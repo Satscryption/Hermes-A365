@@ -1,4 +1,4 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, slice S1)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+SECURITY_MODEL = ROOT / "docs" / "security-model.md"
 
 
 def _section(text: str, heading: str, until: str | None = None) -> str:
@@ -20,6 +21,13 @@ def _section(text: str, heading: str, until: str | None = None) -> str:
         )
         body = until_parts[0]
     return body
+
+
+def _security_paragraph(text: str, marker: str) -> str:
+    parts = text.split(marker, 1)
+    assert len(parts) > 1, f"Missing security-model marker: {marker!r}"
+    body = parts[1].split("\n## ", 1)[0]
+    return marker + body
 
 
 def test_readme_status_section() -> None:
@@ -142,3 +150,69 @@ def test_readme_open_work_invoke_ownership() -> None:
     assert not any(s in open_work for s in stale_invokes), (
         "stale #18 prospective routing text in Open work"
     )
+
+
+def test_security_model_rejects_stale_inbound_and_cache_claims() -> None:
+    text = SECURITY_MODEL.read_text()
+    stale = (
+        "Microsoft signs inbound connector traffic",
+        "produce offline",
+        "Capacity and TTL are operator-tunable",
+        "one cached token serves all conversations on the process",
+        "forwards each validated activity",
+    )
+    hits = [s for s in stale if s in text]
+    assert not hits, f"stale security-model wording: {hits!r}"
+
+
+def test_security_model_bearer_body_and_idempotency_wording() -> None:
+    text = SECURITY_MODEL.read_text()
+    assert "bearer JWT" in text
+    assert "unsigned" in text and "activity JSON body" in text
+    assert "resolve once under the operator" in text
+    assert "az login" in text
+
+    allowlist_resolve = next(line for line in text.splitlines() if "allowlist resolve" in line)
+    assert "display names" not in allowlist_resolve.lower()
+    assert re.search(r"\bUPN\b", allowlist_resolve)
+    assert "`mail`" in allowlist_resolve or "mail" in allowlist_resolve
+    assert "Entra object IDs" in allowlist_resolve
+    assert "az rest" in allowlist_resolve
+
+    gateway = _security_paragraph(text, "**Gateway plugin**")
+    assert "extra.idempotency_max_entries" in gateway
+    assert "DEFAULT_IDEMPOTENCY_TTL_SECONDS" in gateway
+    assert "3,600" in gateway or "3600" in gateway
+
+
+def test_readme_security_model_section_s2() -> None:
+    text = README.read_text()
+    section = _section(
+        text,
+        "## Security model",
+        "### Secrets at rest",
+    )
+    assert "SECURITY.md" in section
+    assert "docs/security-model.md" in section
+    assert "bearer JWT" in section
+    assert "unsigned" in section
+    assert "secret-inventory-and-storage" in section or "secret-storage procedure" in section
+    assert "D24 credential handoff" in section
+    assert "A365_BLUEPRINT_CLIENT_SECRET" in section
+
+    residuals = _section(text, "### Inbound webhook accepted residuals (#86)", "## What is A365?")
+    assert "per-delivery" in residuals.lower() or "per-sender" in residuals.lower()
+    assert "3,600" in residuals or "3600" in residuals
+    assert "genuine subsequent delivery" in residuals
+    assert "dedupe scenario" in residuals or "that dedupe" in residuals
+    assert "F7" in residuals
+    assert "bypasses message dedupe for invoke" in residuals
+    assert '{"status":"duplicate"}' in residuals
+    assert "secondary `serve`" in residuals
+    assert "empty invoke ack" in residuals
+    blanket = re.search(
+        r"unsigned.?body[^.\n]{0,80}guarantee",
+        residuals,
+        flags=re.I,
+    )
+    assert blanket is None or "not a blanket" in residuals.lower()

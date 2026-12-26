@@ -294,53 +294,34 @@ detection and `--auto-recover-secret` are part of the wrapper), and
 
 ## Security model
 
-**The agent blueprint client secret is the most sensitive artefact
-this skill handles.** Where it lives + how to keep it that way:
+Report suspected vulnerabilities privately through [`SECURITY.md`](SECURITY.md).
+Authentication, sender authorization, routing, secret storage, and rotation
+are described in the [security model](docs/security-model.md).
 
-- **Windows operators**: `a365 setup blueprint` writes the secret
-  to `a365.generated.config.json` and protects it via DPAPI. The
-  `agentBlueprintClientSecretProtected` flag in the file is `true`.
-- **macOS / Linux operators**: DPAPI is Windows-only. The GA CLI
-  writes the secret in plaintext (`agentBlueprintClientSecretProtected:
-  false`). The wrapper tightens the file mode to `0600` after
-  `register --apply`. To move a secret out of plaintext, store it in the
-  OS keychain yourself. On macOS, the `security` CLI can only accept a new
-  password through argv, so writes require the explicit
-  `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` opt-in; reads and runtime
-  miss-fill remain available without it. Run
-  `python -m hermes_a365.keychain store --tenant <id> --app-id <id>` —
-  and remove it from the plaintext file; the runtime then resolves it
-  through the secrets provider (#19). Nothing mirrors secrets into the
-  keychain automatically: the plaintext source always wins where it is
-  present, so a rotated secret can never be shadowed by a stale keychain
-  entry. See "Secrets at rest" below.
-- **Source control**: the `.gitignore` blocks `a365.config.json*`,
-  `*.generated.config.json*`, `a365.config.backup-*.json`, and
-  `a365.generated.config.backup-*.json` (and any operator-suffixed
-  variants like `…json.r5-cleared`). Don't override these.
-- **Per-agent `.env` at `~/.hermes/agents/<slug>/.env`** never carries
-  the *blueprint* secret — only tenant id, app id, and runtime metadata.
-  Source it into the gateway shell + export
-  `A365_BLUEPRINT_CLIENT_SECRET` separately (see
-  [Operator setup](#operator-setup)). It **does** carry
-  `A365_BF_CLIENT_SECRET` when a Path B identity is configured
-  (`instance create` propagates it from the operator `.env`), so it is a
-  plaintext secret file on Path B deployments — mode `0600`, and a
-  candidate for keychain storage per "Secrets at rest".
-- **`microsoft/Agent365-devTools#408`** — the GA CLI sometimes drops
-  the secret entirely (writes `agentBlueprintClientSecret: null` to
-  disk despite reporting success). `register --apply --auto-recover-secret`
-  detects this and runs `az ad app credential reset --append` to mint
-  a fresh secret in-place. Use the flag whenever you're not on Windows.
-- **`setup permissions` clobbers the blueprint secret (D24).** After
-  `a365 setup blueprint`, copy `agentBlueprintClientSecret` into
-  `A365_BLUEPRINT_CLIENT_SECRET` in the profile `~/.hermes/.env` **before**
-  `setup permissions mcp` / `bot` — the **gateway plugin** resolves Path A
-  from that file (not from keychain alone). Those permission steps rewrite
-  `a365.generated.config.json` and drop the field the blueprint step wrote.
-  Keychain storage is an alternative for **`activity-bridge serve`** via the
-  secrets provider; it does not replace the profile `.env` for `hermes gateway
-  run`.
+**Bearer vs activity body.** Microsoft signs the inbound **bearer JWT**; the
+activity JSON body is **unsigned**. The bridge verifies the bearer and applies
+separate `serviceUrl`, channel, and sender checks before handler logic. Treat
+sender aliases read from the activity body as body-supplied data.
+
+The blueprint client secret is the most sensitive artefact this skill handles.
+Windows `a365 setup blueprint` can DPAPI-protect generated config; on macOS/Linux
+the GA CLI leaves plaintext (mode `0600` after `register --apply`) until you move
+it via the [secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
+(`python -m hermes_a365.keychain store`, plaintext tier cleared — see
+[Secrets at rest](#secrets-at-rest)). `.gitignore` blocks generated configs;
+per-agent `.env` never carries the blueprint secret (Path B may carry
+`A365_BF_CLIENT_SECRET`). For Microsoft#408 null-on-disk, use
+`register --apply --auto-recover-secret`.
+
+**D24 credential handoff.** `setup permissions` rewrites
+`a365.generated.config.json` and can drop the blueprint secret. Before those
+steps, copy the secret into profile `A365_BLUEPRINT_CLIENT_SECRET` for
+`hermes gateway run`, or follow
+[secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
+and **verify the selected profile's credential** before starting the gateway.
+
+Deliberate inbound authentication limits:
+[Inbound webhook accepted residuals (#86)](#inbound-webhook-accepted-residuals-86).
 
 ### Secrets at rest
 
@@ -460,27 +441,30 @@ it — is deferred to post-1.0 enhancement scope.
 
 ### Inbound webhook accepted residuals (#86)
 
-These are deliberate limits of the Bot Framework / A365 connector
-authentication model and the in-process dedupe cache. They do **not**
-block a 1.0 security claim once recorded here (see
-[#206](https://github.com/Satscryption/Hermes-A365/issues/206)).
+Deliberate limits of the connector authentication model and in-process
+dedupe cache. They do **not** block a 1.0 security claim once recorded here
+(see [#206](https://github.com/Satscryption/Hermes-A365/issues/206)).
 
-**M3 — body-derived dedupe pre-seed (F5).** Microsoft does not sign a
-per-delivery or per-sender nonce on connector→bot or A365 inbound JWTs
-(`jti` / `uti` name a token issuance, not an activity). A caller who can
-present a bearer this process will verify can POST the victim's unsigned
-activity body first; a later genuine delivery with the same
-`tenant_id|validated_path|from|recipient.id|conversation.id|activity.id|type`
-key is answered with `{"status":"duplicate"}` for the idempotency TTL
-(default 3600s). **Impact:** availability only (suppressed delivery, not
-forged identity). **Prerequisites:** a valid platform/connector bearer for
-this blueprint and tenant, plus the victim's channel-assigned activity id
-and the other body fields in the key.
+**M3 / F5 — body-derived dedupe key.** There is no authenticated
+per-delivery or per-sender nonce on inbound connector traffic (`jti` / `uti`
+identify token issuance, not an activity). **Prerequisite:** a valid platform
+bearer that passes JWT validation and the applicable authorization gates. An
+actor meeting that bar can supply a matching body-derived delivery key first; a
+**genuine subsequent delivery** with the same key may receive
+`{"status":"duplicate"}` until the idempotency TTL expires (default **3,600**
+seconds). **Impact in that dedupe scenario only:** availability (suppressed
+delivery), not forged identity — not a blanket guarantee about all unsigned-body
+misuse. The key uses length-prefixed segments: tenant, validated path, canonical
+sender, `recipient.id`, `conversation.id`, `activity.id`, and type; missing
+conversation or activity ids preclude normal deduplication.
 
-**Per-process dedupe (F7).** Idempotency state lives on the `serve` app or
-gateway adapter instance. `activity-bridge serve` starts a single uvicorn
-process; a restart or a second worker treats a retry inside the TTL as new.
-Multiplex mode gives each profile its own adapter cache, not a shared store.
+**F7 — per-runtime cache and acknowledgements.** Idempotency state lives on each
+`activity-bridge serve` app or gateway adapter instance — restarts, additional
+workers, and separate multiplex profiles do not share it. The gateway plugin
+bypasses message dedupe for invoke activities and answers message duplicates
+with `{"status":"duplicate"}`; secondary `serve` replays an empty invoke ack for
+completed invoke duplicates (see [security model](docs/security-model.md) →
+Routing gate and delivery idempotency).
 
 ## What is A365?
 
