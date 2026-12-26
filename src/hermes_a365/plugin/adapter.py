@@ -2788,7 +2788,9 @@ class Agent365Adapter(BasePlatformAdapter):
                 aliases = {}
                 if self._upn_resolver is not None:
                     self._upn_resolver.refresh_in_background()
-                    aliases = self._upn_resolver.resolved_aliases(allow_stale=validated_path == "B")
+                    aliases = self._upn_resolver.resolved_aliases(
+                        allow_stale=validated_path == "B"
+                    )
                     allowed_users += tuple(aliases)
                 local_ok = bridge._activity_user_authorized(
                     activity,
@@ -2967,9 +2969,13 @@ class Agent365Adapter(BasePlatformAdapter):
                         # JWT aud is not a bot id. A weak audience must not
                         # widen uninstall to another app's conversations.
                         registry_ids = self._uninstall_conversation_ids(activity)
-                        teardown_ids = self._uninstall_teardown_conversation_ids(activity)
+                        teardown_ids = self._uninstall_teardown_conversation_ids(
+                            activity
+                        )
                         registry_evict_ids = (
-                            set(registry_ids) if set(registry_ids) != set(teardown_ids) else None
+                            set(registry_ids)
+                            if set(registry_ids) != set(teardown_ids)
+                            else None
                         )
                         target_ids = teardown_ids
                     else:
@@ -4719,8 +4725,9 @@ class Agent365Adapter(BasePlatformAdapter):
             auth = state.get("authority_record")
             if not isinstance(auth, TurnAuthorityRecord) or not self._is_own_turn_authority(auth):
                 continue
-            if self._ledger_record_for_message(auth.message_id, auth.conversation_id) is auth and (
-                conversation_id is None or auth.conversation_id == conversation_id
+            if (
+                self._ledger_record_for_message(auth.message_id, auth.conversation_id) is auth
+                and (conversation_id is None or auth.conversation_id == conversation_id)
             ):
                 retained.add(id(auth))
         return retained
@@ -5055,7 +5062,9 @@ class Agent365Adapter(BasePlatformAdapter):
         except RuntimeError:
             return
         reply_task = loop.create_task(
-            self._send_pending_turn_queue_full_reply(event, session_key, reply_origin=reply_origin)
+            self._send_pending_turn_queue_full_reply(
+                event, session_key, reply_origin=reply_origin
+            )
         )
         reply_task.add_done_callback(lambda _task: None)
 
@@ -5072,7 +5081,9 @@ class Agent365Adapter(BasePlatformAdapter):
         if not chat_id or self._turn_reply_blocked(str(chat_id)):
             return
         if reply_origin is None:
-            logger.warning("agent365 pending queue-full notice skipped: no turn authority record")
+            logger.warning(
+                "agent365 pending queue-full notice skipped: no turn authority record"
+            )
             return
         text = "This conversation is busy with earlier messages. Please try again in a moment."
         with contextlib.suppress(Exception):
@@ -7269,7 +7280,9 @@ class Agent365Adapter(BasePlatformAdapter):
         """Suppress informative typing once a split marked answer is buffered (#357)."""
         return self._split_marked_answer_pending(buf, turn)
 
-    async def _close_keepalive_before_plain_send(self, chat_id: str, buf: dict[str, Any]) -> bool:
+    async def _close_keepalive_before_plain_send(
+        self, chat_id: str, buf: dict[str, Any]
+    ) -> bool:
         """Close an open informative stream before a plain chunk send. Caller holds the lock."""
         stream_id = str(self._keepalive_state(buf).get("stream_id") or "")
         if not stream_id:
@@ -8497,7 +8510,11 @@ class Agent365Adapter(BasePlatformAdapter):
         if _is_hermes_tool_progress_segment(body_text):
             body_text = _plain_tool_progress_summary(body_text)
         if capped_final:
-            if not message_chrome and text is not None and _is_hermes_tool_progress_segment(text):
+            if (
+                not message_chrome
+                and text is not None
+                and _is_hermes_tool_progress_segment(text)
+            ):
                 payload_text = body_text
             else:
                 payload_text = text
@@ -9986,7 +10003,9 @@ class Agent365Adapter(BasePlatformAdapter):
                 piece_metadata = dict(metadata)
             else:
                 piece_metadata = {
-                    key: metadata[key] for key in ("notify", "expect_edits") if metadata.get(key)
+                    key: metadata[key]
+                    for key in ("notify", "expect_edits")
+                    if metadata.get(key)
                 } or None
             last = self._append_turn_buffer_segment(
                 chat_id,
@@ -10211,7 +10230,9 @@ class Agent365Adapter(BasePlatformAdapter):
                 if index > 0:
                     split_at = index + len(separator)
                     break
-            if split_at > 0 and not Agent365Adapter._markdown_fence_piece_has_body(rest[:split_at]):
+            if split_at > 0 and not Agent365Adapter._markdown_fence_piece_has_body(
+                rest[:split_at]
+            ):
                 split_at = 0
             if split_at <= 0:
                 split_at = limit
@@ -10220,10 +10241,8 @@ class Agent365Adapter(BasePlatformAdapter):
                     low = rest[split_at]
                     if "\ud800" <= high <= "\udbff" and "\udc00" <= low <= "\udfff":
                         split_at -= 1
-                if (
-                    split_at <= 0
-                    and len(rest) >= 2
-                    and ("\ud800" <= rest[0] <= "\udbff" and "\udc00" <= rest[1] <= "\udfff")
+                if split_at <= 0 and len(rest) >= 2 and (
+                    "\ud800" <= rest[0] <= "\udbff" and "\udc00" <= rest[1] <= "\udfff"
                 ):
                     split_at = 2
                 elif split_at <= 0:
@@ -11874,7 +11893,9 @@ class Agent365Adapter(BasePlatformAdapter):
         if not service_url or not conv_id:
             return None
         path_at_open = (
-            validated_path if validated_path is not None else self._validated_path_for(chat_id)
+            validated_path
+            if validated_path is not None
+            else self._validated_path_for(chat_id)
         )
         generation = self._lifecycle_generation
         chat_generation = self._chat_generation(chat_id)
@@ -13609,7 +13630,9 @@ class Agent365Adapter(BasePlatformAdapter):
 
     def _allowed_users_by_lower(self) -> dict[str, str]:
         configured: dict[str, str] = {
-            value.strip().lower(): value.strip() for value in self._allowed_users if value.strip()
+            value.strip().lower(): value.strip()
+            for value in self._allowed_users
+            if value.strip()
         }
         for entry in self._allowed_user_aliases:
             token = entry.strip()
@@ -14713,10 +14736,14 @@ class Agent365Adapter(BasePlatformAdapter):
             phase if phase in {"stream-start", "edit", "auto-finalize", "other"} else "other"
         )
         status_out = (
-            http_status if isinstance(http_status, int) and 100 <= http_status <= 599 else "none"
+            http_status
+            if isinstance(http_status, int) and 100 <= http_status <= 599
+            else "none"
         )
         attempt_out = (
-            attempt if isinstance(attempt, int) and 1 <= attempt <= _STREAM_EDIT_MAX_ATTEMPTS else 0
+            attempt
+            if isinstance(attempt, int) and 1 <= attempt <= _STREAM_EDIT_MAX_ATTEMPTS
+            else 0
         )
         code_out = (
             bf_error_code
@@ -15628,9 +15655,9 @@ class Agent365Adapter(BasePlatformAdapter):
                                 return SendResult(success=True, message_id=landed_id)
                             self._remember_personal_final_anchor(chat_id, anchor)
                         else:
-                            self._personal_stream_plain_fallback_pending[str(chat_id)] = (
-                                bf_stream_id
-                            )
+                            self._personal_stream_plain_fallback_pending[
+                                str(chat_id)
+                            ] = bf_stream_id
                         return SendResult(success=True, message_id=bf_stream_id)
                     if wire_finalize and _strip_streaming_cursor(
                         str(state.get("last_accepted_content") or "")
@@ -17529,7 +17556,8 @@ def interactive_setup() -> None:
     else:
         save_env_value("A365_ALLOW_ALL_USERS", "false")
         allowed = prompt(
-            "Allowed users (comma-separated Entra object IDs or UPN/email; blank = deny everyone)",
+            "Allowed users (comma-separated Entra object IDs or UPN/email; "
+            "blank = deny everyone)",
             default=get_env_value("A365_ALLOWED_USERS") or "",
         )
         save_env_value(

@@ -176,9 +176,7 @@ class TestNamedProfileTurnAuthoritySurvivesScheduling:
             handler_calls.append((event, session_key))
 
         async def schedule_like_host(base: Any, event: Any) -> None:
-            session_key = (
-                _host_schedule_session_key(base, event) if multiplex else a._session_key_for(event)
-            )
+            session_key = _host_schedule_session_key(base, event)
             assert session_key
 
             async def deferred() -> None:
