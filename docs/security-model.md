@@ -117,19 +117,33 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 
 | Secret / cache | Purpose | Consumer | Persistence | Storage owner |
 | --- | --- | --- | --- | --- |
-| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Operator: profile `.env` / gateway `extra` / `a365.generated.config.json` (runtime-specific precedence below), optional OS keychain via `secrets_provider` on miss only |
-| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Operator per-agent `.env` (serve) or profile `.env` / `extra` (gateway); keychain fill-on-miss same contract as blueprint |
+| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Operator tiers below + OS keychain via `secrets_provider` on miss only |
+| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Operator tiers below; same fill-on-miss contract |
 | T1 / T2 FMI pair | Path A outbound exchange | Bridge token mint | In-process TTL cache (`_FmiCache`) | Process memory |
 | Per-user messaging token | Path A reply bearer | Bridge reply POST | In-process TTL cache (`_UserTokenCache`) | Process memory |
 | BF S2S access token | Path B reply bearer | Bridge reply POST | In-process TTL cache (`_BfTokenCache`) | Process memory |
-| Inbound JWKS material | JWT signature verification | Both runtimes | In-process refresh cache (`_JwksCache`, separate BF vs AAD instances) | Process memory |
+| Inbound JWKS material | JWT signature verification | Both runtimes | In-process TTL refresh cache | Process memory |
 | Delivery idempotency records | Connector retry suppression | Gateway cache / serve cache | In-process TTL + entry cap | Process memory |
-| `a365` CLI MSAL token cache | Upstream `a365` operator tool auth | Operator workstation CLI | Persistent file under the CLI app data path (see [`references/a365-cli-reference.md`](../references/a365-cli-reference.md) auth model) | Operator host |
+| `a365` CLI MSAL token cache | Upstream `a365` operator CLI auth | Operator workstation | CLI app data path ([`a365-cli-reference.md`](../references/a365-cli-reference.md); Windows DPAPI is upstream CLI behavior per [`v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)) | Operator host |
 
-**Plaintext-before-provider precedence** (documented in [`README.md`](../README.md) → **Secrets at rest**): the active plaintext tier for the selected runtime and multiplex mode always wins; `resolve_secret` / `resolve_secret_state` consults the pluggable provider only on a miss, so a freshly rotated generated-config secret cannot be shadowed by a stale keychain entry. Gateway reads profile-scoped `A365_*` and optional `gateway.platforms.agent365.extra` secrets; with multiplex enabled, only the active `HERMES_HOME` scope applies. `activity-bridge serve` reads blueprint secret from `a365.generated.config.json` (not operator `.env`) and BF secret from the per-agent `.env`. Generated config, profile `.env`, and agent `.env` files must be mode `0600` (enforced on gateway load). Optional macOS/Linux keychain storage uses `python -m hermes_a365.keychain store` when the plaintext tier is cleared.
+**Plaintext-before-provider** (before `resolve_secret` / `resolve_secret_state`):
+
+| Runtime | Identity | Plaintext tier (first match wins) |
+| --- | --- | --- |
+| Gateway plugin | Path A blueprint | Selected profile env → `gateway.platforms.agent365` `extra` → `a365.generated.config.json` |
+| Gateway plugin | Path B BF | Selected profile env → `extra` |
+| `activity-bridge serve` / `verify` | Path A blueprint | `a365.generated.config.json` only (not operator `.env`) |
+| `activity-bridge serve` / `verify` | Path B BF | Per-agent `~/.hermes/agents/<slug>/.env` |
+
+- **0600 / provider:** Secret-bearing files must be mode `0600`. The provider fills only a plaintext miss; stale plaintext overrides a newer keychain entry—clear every active tier first.
+- **Multiplex / instance / rotation:** Single-profile gateways use process profile env; multiplex reads only the active `HERMES_HOME`. Per-agent `.env` is Path B for `serve` (not blueprint); `instance create --apply` copies BF values from operator `~/.hermes/.env`. Restart/reconnect after rotation; backups and shell history may retain old values.
+- **macOS keychain writes:** `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` required (`security add-generic-password` uses argv).
+- **Microsoft#408 vs provider null / composite register:** Provider-backed null blueprint secret is expected at rest; setup probes before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.
+
+See also [`README.md` → Secrets at rest](../README.md#secrets-at-rest).
 
 ## Rotation and reporting
 
-Client secret rotation, overlap windows, and restart expectations are documented in [`references/client-secret-rotation.md`](../references/client-secret-rotation.md). Report suspected vulnerabilities privately per [`SECURITY.md`](../SECURITY.md) (GitHub private advisories preferred).
+Client secret rotation uses Entra overlap windows—not general `register --apply`. Procedure: [`references/client-secret-rotation.md`](../references/client-secret-rotation.md). Report suspected vulnerabilities privately per [`SECURITY.md`](../SECURITY.md) (GitHub private advisories preferred).
 
 Deliberate inbound authentication and dedupe limits (M3, F7) stay in [`README.md`](../README.md) → **Inbound webhook accepted residuals (#86)**; they are not expanded here.

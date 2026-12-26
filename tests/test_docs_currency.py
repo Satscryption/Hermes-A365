@@ -1,4 +1,4 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2 + S3)."""
 
 from __future__ import annotations
 
@@ -216,3 +216,50 @@ def test_readme_security_model_section_s2() -> None:
         flags=re.I,
     )
     assert blanket is None or "not a blanket" in residuals.lower()
+
+
+def test_readme_secrets_at_rest_s3() -> None:
+    text = README.read_text()
+    section = _section(
+        text,
+        "### Secrets at rest",
+        "### Inbound webhook accepted residuals (#86)",
+    )
+    assert "secret-inventory-and-storage" in section
+    assert "references/client-secret-rotation.md" in section
+    assert "0600" in section
+    assert "HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1" in section
+    assert "stale" in section.lower() or "surviving plaintext" in section.lower()
+    assert "restart" in section.lower() or "reconnect" in section.lower()
+    for line in section.splitlines():
+        if "register --apply" in line.lower():
+            assert "not via" in line.lower() or "not general" in line.lower(), line
+    assert "| Runtime | Identity |" not in section, "precedence table belongs in security-model.md"
+
+
+def test_security_model_secrets_storage_and_rotation_s3() -> None:
+    text = SECURITY_MODEL.read_text()
+    secrets = _security_paragraph(text, "## Secret inventory and storage")
+    rotation = _security_paragraph(text, "## Rotation and reporting")
+
+    for row in (
+        "| Gateway plugin | Path A blueprint |",
+        "| Gateway plugin | Path B BF |",
+        "| `activity-bridge serve` / `verify` | Path A blueprint |",
+        "| `activity-bridge serve` / `verify` | Path B BF |",
+    ):
+        assert row in secrets, row
+
+    for needle in (
+        "0600",
+        "HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1",
+        "stale plaintext",
+        "instance create",
+        "Microsoft#408",
+    ):
+        assert needle in secrets, needle
+    assert "references/client-secret-rotation.md" in rotation
+
+    assert "not general `register --apply`" in rotation.lower() or (
+        "not general" in rotation and "register --apply" in rotation
+    )

@@ -325,119 +325,17 @@ Deliberate inbound authentication limits:
 
 ### Secrets at rest
 
-Both client secrets — `A365_BLUEPRINT_CLIENT_SECRET` (Path A) and
-`A365_BF_CLIENT_SECRET` (Path B, #36) — resolve through a pluggable
-provider (`hermes_a365.secrets_provider`, #19). Every read is two-tier:
-**the plaintext source for that site, then the provider.** Which plaintext
-source applies differs per runtime and identity — it is *not* one flat
-list:
+Blueprint and Bot Framework client secrets resolve **plaintext for the active
+runtime/identity, then the pluggable provider on a miss** (#19). Plaintext files
+(`a365.generated.config.json`, profile/per-agent `.env`) must be `0600`; **stale
+plaintext beats a newer keychain value**—clear every active tier first.
+Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`.
 
-| Runtime | Identity | Plaintext tier (checked first) |
-|---|---|---|
-| Gateway plugin | Path A blueprint | profile-scoped `A365_BLUEPRINT_CLIENT_SECRET` → platform `extra` → `a365.generated.config.json` |
-| Gateway plugin | Path B BF | profile-scoped `A365_BF_CLIENT_SECRET` → platform `extra` |
-| `activity-bridge serve` | Path A blueprint | `a365.generated.config.json` only (never env) |
-| `activity-bridge serve` | Path B BF | per-agent `~/.hermes/agents/<slug>/.env` only |
+macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1`
+(argv). Restart or reconnect after rotation and verify traffic; backups/history
+may retain old credentials.
 
-`activity-bridge verify` uses the same two-tier resolution as `serve`, so
-the preflight agrees with what the runtime will actually use. It reports a
-value-free source/reachability result for both the Path A blueprint secret
-and the optional Path B BF secret.
-
-In single-profile mode, "profile-scoped" in rows 1–2 means the gateway
-process environment. `hermes gateway run` sources your operator
-`~/.hermes/.env`, and the documented Path B start sequence may also source
-`~/.hermes/agents/<slug>/.env`; an `export` in the launching shell therefore
-participates too. With Hermes multiplexing enabled, the adapter instead uses
-the active profile's secret scope and active `HERMES_HOME`; process-global
-values from another/default profile are deliberately ignored. On **`serve`**
-the operator `~/.hermes/.env` is not a runtime source; there it only feeds
-provisioning (`instance create` copies the BF secret from it into the
-per-agent `.env`, which `serve` then reads directly).
-
-**The plaintext tier always wins; the provider fills only a miss.** That
-ordering is deliberate: it means enabling the provider cannot change which
-credential a running deployment uses, and a secret freshly rotated into
-the generated config by `register --apply` can never be shadowed by a
-stale keychain entry.
-
-To keep a secret out of plaintext:
-
-```bash
-# macOS only: acknowledge that `security add-generic-password` carries the
-# new value in child-process argv. Linux uses stdin and needs no opt-in.
-export HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1
-python -m hermes_a365.keychain store --tenant <tenant-id> --app-id <app-id>
-```
-
-then clear the plaintext tier for your runtime and identity, per the table
-above. **The rule is what matters, not the list: the provider is consulted
-only when the plaintext tier is empty, so any surviving copy in a source
-active for the selected runtime and multiplex mode keeps winning silently.**
-The usual places, which is not a guarantee of completeness:
-
-| Where | Applies to |
-|---|---|
-| `agentBlueprintClientSecret` in `a365.generated.config.json` | Both runtimes, Path A |
-| `A365_BF_CLIENT_SECRET` in `~/.hermes/agents/<slug>/.env` | `serve`; also a single-profile **gateway** when the documented start sequence sources this file |
-| `A365_BLUEPRINT_CLIENT_SECRET` / `A365_BF_CLIENT_SECRET` in the active profile's `.env` | Gateway; multiplex mode isolates this to the active `HERMES_HOME` |
-| `extra.blueprint_client_secret` / `extra.bf_client_secret` under `gateway.platforms.agent365` in `~/.hermes/config.yaml` | Gateway — easy to miss |
-| Any `export` in your shell rc, launch script, or service unit | Single-profile gateway only; multiplex mode ignores process-global credentials |
-
-For **`serve`**, you can check rather than trust this list:
-`hermes a365 activity-bridge verify` reports which tier answered for Path A
-(`secret loaded from provider: os-keychain` vs `from generated config`) and
-Path B (`agent .env` vs provider). If it does not say the provider, a plaintext
-copy is still winning somewhere. The gateway has no equivalent source report,
-so use the table for that runtime.
-
-Two caveats. `hermes a365 instance create --apply` **re-writes**
-`A365_BF_CLIENT_SECRET` into the per-agent `.env` from your operator
-`~/.hermes/.env`, so clearing only the per-agent copy is undone the next time
-you run it. Clear the operator copy and the problem goes away for good: the
-key is one `instance create` manages, so with no source value it stops
-emitting the line entirely rather than preserving the old one. And removing a value
-stops it being *resolved*, not *recoverable*: it may survive in shell
-history, editor and `.env` backups, and — if `a365.generated.config.json`
-was copied rather than symlinked to its XDG location — in that second copy.
-Treat a secret that has been in plaintext as exposed, and rotate it with
-`register --apply` if that matters to you.
-
-The runtime then resolves it from the keychain on the next start. Put the
-line back to return to the plaintext tier. An unavailable keychain (no
-`security`/`secret-tool`, unsupported platform) is treated as a miss, not
-an error — Path-A-only operators with no Path B identity are unaffected.
-When a Path B app id is configured, its client secret is now required at
-startup; a half-configured identity fails before the first Microsoft request.
-Generated config, active-profile `.env`, and per-agent `.env` files must be mode `0600`. This is
-enforced even when their final parsed value is empty, so duplicate keys cannot
-hide an earlier plaintext secret in a group/world-readable file.
-
-When Hermes multiplexing is active (`gateway.multiplex_profiles: true`),
-gateway credential reads follow Hermes' active profile secret scope. A
-secondary profile cannot borrow the default profile's `A365_*` values, and its
-conversation, bridge-log, PID, and media paths resolve under that profile's
-`HERMES_HOME`. An otherwise unspecified generated config defaults under that
-active profile home rather than the process working directory; an explicit
-profile-scoped `A365_GENERATED_CONFIG_PATH` or `extra.generated_config_path`
-still wins. A single-profile gateway leaves `gateway.multiplex_profiles`
-unset; credential reads follow the gateway process environment as documented
-above.
-
-Note this section is the one place that asks you to leave
-`agentBlueprintClientSecret` null. Elsewhere this README treats a null there
-as the Microsoft#408 regression and tells you to pass
-`--auto-recover-secret`; that advice is for operators who have *not* moved
-the secret to rest. `hermes gateway setup --platform agent365` distinguishes
-the two by consulting the provider before reporting #408.
-
-Embedding applications can register a different backend
-(Vault / AWS Secrets Manager / Azure Key Vault / 1Password) with
-`secrets_provider.set_default_provider(...)`; the interface is
-`resolve(tenant, app_id) -> str | None` plus a `name: str` used in log and
-diagnostic lines (omit it and the class name is used instead). Making the provider the
-*primary* store — routing rotation and the setup wizard's writes through
-it — is deferred to post-1.0 enhancement scope.
+Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
 
 ### Inbound webhook accepted residuals (#86)
 
