@@ -30,8 +30,8 @@ behaviour.
 >   round-trip (including BF streaming).
 > - Cleanup back to a clean tenant.
 >
-> Path A requires only an M365 tenant, Frontier Preview enrollment,
-> and a Tier 3 / E7 licence — **no Azure subscription**.
+> Path A requires an M365 tenant, per-user GA coverage (`AGENT_365` or E7),
+> Frontier pool capacity for **Add instance**, and **no Azure subscription**.
 >
 > **Path B (Custom Engine Agent + Azure Bot Service)** — for
 > Copilot Chat agents picker and Word/Excel/PowerPoint/Outlook
@@ -76,14 +76,14 @@ behaviour.
   **Agent Administrator**, enrolled in Microsoft's **Frontier Preview
   Program** (Agent 365 is gated on this; status visible in the M365
   Admin Centre under Settings → Org settings → Agent 365).
-- An A365 license assigned to your test user account. The actual GA
-  SKU name in `subscribedSkus` is **`MICROSOFT_AGENT_365_TIER_3`**
-  (not "Agent 365 add-on" or "E7" — those names appear in marketing
-  but never in Graph). If you've already got an Office productivity
-  SKU on the user (e.g. `BUSINESS_PREMIUM_AND_MICROSOFT_365_COPILOT_FOR_BUSINESS`),
-  Tier 3 will collide on `OFFICESUBSCRIPTION` ↔ `OFFICE_BUSINESS` —
-  assign Tier 3 with `OFFICESUBSCRIPTION` (skuId `43de0ff5-c92c-492b-9116-175376d08c38`)
-  in `disabledPlans` so the user keeps Office from the existing SKU.
+- Per-user GA on operator accounts: **`AGENT_365`** (`skuId
+  796a6fb4-740b-4d36-bf56-9c12ca7fa069`) or an E7 plan that already
+  includes Agent 365 GA. This is separate from the **Frontier** preview
+  pool observed as **`MICROSOFT_AGENT_365_TIER_3`**, which supplies
+  per-instance capacity for **Add instance**. Check **Agents > Overview >
+  Try now** and **Billing > Licenses**; standalone GA trial seats alone
+  cannot enable **Add instance**. Do not routinely disable Office service
+  plans when assigning `AGENT_365`.
 - The custom Entra client app **with display name exactly `Agent 365 CLI`**
   registered in the tenant. The CLI hard-codes this name. ⚠️ Our doctor
   hard-codes the same default (`probe_custom_client_app`); if your
@@ -194,14 +194,12 @@ device-code prompt on first run for cached-token bootstrap.
 hermes-a365 license --users 5 --agents 1 --plan E5
 ```
 
-**Pass criterion:** prints a recommendation and exits 0. The
-recommendation now names the actual `subscribedSkus` partNumber
-(`MICROSOFT_AGENT_365_TIER_3` for the add-on; `MICROSOFT_365_E7`
-for the bundle) so it lines up with what `az rest --url
-.../subscribedSkus` shows in the tenant. License is read-only and
-never writes to `~/.hermes/.env`.
+**Pass criterion:** prints a recommendation and exits 0. Per-user GA
+recommendations name **`AGENT_365`** or **`MICROSOFT_365_E7`**; Frontier
+pool capacity is documented in the footer but not purchased here. License
+is read-only and never writes to `~/.hermes/.env`.
 
-- [ ] `license` recommendation rendered with the partNumber visible.
+- [ ] `license` recommendation rendered with GA partNumber visible.
 
 ## 3. register — `setup blueprint` + `setup permissions {mcp,bot}`
 
@@ -529,8 +527,22 @@ upload the zip:
 2. Settings → Integrated apps → Upload custom apps.
 3. Upload the zip from step 6 and approve for the desired DLP scope.
 4. Wait 1–5 min for propagation.
+5. Open the agent's **Licenses** tab in MAC; confirm at least one
+   available **Microsoft 365 Frontier for AI Teammates / Autopilots**
+   seat (distinct from per-user `AGENT_365` / E7 GA coverage).
+6. **Save changes** if the UI requires license picks before continuing.
+7. Select **Add instance** for the uploaded AI Teammate template.
+
+**Suspended-pool case (2026-12-26, #418):** a tenant held **25 enabled
+`AGENT_365` trial seats** and **0 Frontier seats**. MAC rejected saving
+only Agent 365 GA on the template; **Save changes** and **Add instance**
+stayed disabled until Frontier capacity existed. Path B setup proceeds
+independently of Path A activation. Live instance creation for that shape
+is recorded under #315.
 
 - [ ] (AI Teammate only) Zip uploaded and approved in the Admin Centre.
+- [ ] (AI Teammate only) Frontier capacity confirmed and **Add instance**
+      completed for the test user.
 - [ ] (AI Teammate only) Agent visible in Teams app catalog for the
       test user.
 
@@ -758,10 +770,10 @@ runbook):
   doctor green, license recommendation rendered, blueprint
   registered (`register --apply`), admin consent granted, per-agent
   `.env` written by `instance create --apply`, `publish --aiteammate
-  --apply` zip uploaded via Admin Centre and activated for your
-  user. §1's `What you need before starting` callout at the top of
-  this file lists the underlying prereqs (Frontier Preview, Tier 3
-  license, `Agent 365 CLI` Entra app, `a365` CLI, `az` CLI, pwsh,
+  --apply` zip uploaded via Admin Centre and **Add instance** completed
+  for your user. §1's `What you need before starting` callout at the top
+  of this file lists the underlying prereqs (Frontier enrollment, per-user
+  GA + Frontier pool, `Agent 365 CLI` Entra app, `a365` CLI, `az` CLI, pwsh,
   dotnet, etc.). If any of these are red, §9d will fail in
   hard-to-diagnose ways.
 - [ ] `cloudflared` installed (`brew install cloudflared`).
@@ -1257,8 +1269,9 @@ record — every row is now closed (the architectural one too).
 Custom Engine Agent (`publish --copilot-chat`) zips carry a `bots[]`
 block whose `botId` must be the **msaAppId of a registered Azure Bot
 Service** resource — not the Path A blueprint app id. Provisioning only
-the blueprint (`register --m365` + Path A §§3–6) and uploading a CEA
-manifest that still points `bots.botId` at the blueprint yields
+the blueprint (`register --m365` + Path A §§3–6, without MAC **Add
+instance** when only Path B is needed) and uploading a CEA manifest that
+still points `bots.botId` at the blueprint yields
 **"Invalid bot"** in Teams when adding the app. The blueprint's
 MCP-platform messaging endpoint is not a classic Teams bot identity.
 
@@ -1402,8 +1415,9 @@ reach that the sibling structurally cannot deliver.
 
 - ✅ Path A §§3–6 complete: blueprint Entra app registered, client
   secret recovered (`--auto-recover-secret`), service principal in
-  place, agent already published once (the secret is required for
-  Bot Service Client Secret authentication below).
+  place, blueprint published at least once (the secret is required for
+  Bot Service Client Secret authentication below). MAC **Add instance**
+  is **not** required for Path B-only CEA upload.
 - **Azure subscription** in the same Entra tenant as your M365
   tenant. Free Bot Service SKU (`F0`) is sufficient — billed at $0/mo
   for the registration-only shape we use here.

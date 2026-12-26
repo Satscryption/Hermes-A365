@@ -10,7 +10,7 @@ Supported Python, OS (macOS/Linux; Windows is not supported for v1 end-to-end fl
 
 **M365 / Entra (same as Path A walks):**
 
-- An M365 tenant where you hold **Global Administrator** or **Agent Administrator**, enrolled in **Frontier Preview**, with an appropriate Agent 365 license — SKU notes in [`references/license-cost-table.md`](../references/license-cost-table.md) and [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **What you need before starting**.
+- An M365 tenant where you hold **Global Administrator** or **Agent Administrator**, with per-user GA where needed for operators — Path B **skips** Path A cloud activation and Frontier **Add instance**; SKU notes in [`references/license-cost-table.md`](../references/license-cost-table.md) and [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **What you need before starting**.
 - `a365` (GA `Microsoft.Agents.A365.DevTools.Cli`), `az` (signed in to the target tenant), `pwsh` 7+, and a supported OS keychain backend — summarized in [`SKILL.md`](../SKILL.md) → **Prerequisites**.
 - An existing tenant Entra application with display name exactly **`Agent 365 CLI`** — [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **What you need before starting**; [`SKILL.md`](../SKILL.md) → **Prerequisites**. Doctor verifies discoverability via `az`; it does **not** create this app.
 - A Hermes install with `hermes-a365[bridge]` in the Hermes venv so `agent365` loads via `hermes_agent.plugins` — [`README.md`](../README.md) → **Install** (gateway plugin path).

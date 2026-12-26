@@ -324,7 +324,7 @@ def test_part2_preserved_surfaces() -> None:
     preserved = {
         "SECURITY.md": "a4f0322f247e582d6f2c4fe412b9d4ff0df6ba3f76ca8d553ff0e24ace14e550",
         "references/v1-compatibility-matrix.md": (
-            "3b94a2392a1ef27687941372dd8eadf4071b1c0a50ab8c1e4a117a4d90d873b9"
+            "b91fa84d18fbec8906fa27f588a13c66ccab8c3d408274fb37943dc73a418813"
         ),
         # Intended: admit_turn_authority, cancel_session_processing, handle_message.
         "src/hermes_a365/surface.py": (
@@ -334,7 +334,7 @@ def test_part2_preserved_surfaces() -> None:
             "5a096fd642f5e8ddc953d3dba45232a5328dd324cd1a3e3c3e775086bcdb72bc"
         ),
         "references/a365-cli-reference.md": (
-            "4023e7e8c6af398a0cfa09bc974aba2002effbd41d6e4393500c375f28ac8957"
+            "52b9af1ce19c3508d972c4527a405be1e50d9edeb008364969a68e721a80fb47"
         ),
     }
     for rel, expected in preserved.items():

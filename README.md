@@ -20,8 +20,8 @@ identity, no Copilot Chat surfacing.
 
 | Path | Surfaces it lights up | Operator prerequisites | Status |
 |---|---|---|---|
-| **A — AI Teammate** (M365 agentic user) | Hermes appears as a first-class agentic identity in your M365 tenant directory + "Built for your org" picker + M365 People search + agentic-user audit trails. Teams 1:1 chat with M365-native identity. | M365 tenant + Frontier Preview Program + Tier 3 license. **No Azure subscription.** | ✅ Validated round-8 end-to-end 2026-05-11 with streaming (v0.3.0) |
-| **B — Custom Engine Agent** (Azure Bot Service + 1.21 manifest) | M365 Copilot Chat agents picker + side-panels in Word/Excel/PowerPoint/Outlook + Copilot-fabric search. Reaches classic Teams surfaces too as a side effect, but the sibling Teams adapter is the cleaner tool for those. | Path A's prerequisites **+ Azure subscription** + a **separate non-agentic Entra app** (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Service S2S — the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). | ✅ GA since v0.6.0 (2026-05-18); live Copilot Chat round-trip validated. Provision via the `bot-service` wrapper family (slice 20). |
+| **A — AI Teammate** (M365 agentic user) | Hermes appears as a first-class agentic identity in your M365 tenant directory + "Built for your org" picker + M365 People search + agentic-user audit trails. Teams 1:1 chat with M365-native identity. | M365 tenant + per-user GA coverage + one available Frontier seat per AI Teammate instance. **No Azure subscription.** | ✅ Validated round-8 end-to-end 2026-05-11 with streaming (v0.3.0) |
+| **B — Custom Engine Agent** (Azure Bot Service + 1.21 manifest) | M365 Copilot Chat agents picker + side-panels in Word/Excel/PowerPoint/Outlook + Copilot-fabric search. Reaches classic Teams surfaces too as a side effect, but the sibling Teams adapter is the cleaner tool for those. | M365 tenant, shared blueprint and consent (skip Path A cloud activation) **+ Azure subscription** + a **separate non-agentic Entra app** (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Service S2S — the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). | ✅ GA since v0.6.0 (2026-05-18); live Copilot Chat round-trip validated. Provision via the `bot-service` wrapper family (slice 20). |
 
 Both paths share the same blueprint Entra app, service principal, and
 bot endpoint, so an operator with both prerequisites can run both
@@ -418,7 +418,7 @@ of whichever agent stack you use (Microsoft Agent Framework, Microsoft
 adds:
 
 - Entra-backed agent identity (delegated permissions only)
-- Tenant licensing (Agent 365 Tier 3 / Microsoft 365 E7)
+- Per-user Agent 365 governance (`AGENT_365` at $15/user/mo, included in Microsoft 365 E7)
 - Agent blueprints, registered via `a365 setup blueprint`
 - MCP-mediated access to Microsoft 365 data ("Work IQ" tools)
 - Bot Framework Activity protocol for messaging + Adaptive Card invokes
@@ -592,7 +592,10 @@ To move an existing install to a newer release, see [Upgrade and semver policy](
 The canonical end-to-end walkthrough is
 [`references/live-tenant-test.md`](references/live-tenant-test.md). A shorter Path A (AI Teammate) guide is [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md). The Path B (Custom Engine Agent / Copilot Chat) guide is [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md). At a
 glance, against a Frontier-Preview-enrolled M365 tenant where you hold
-Global Admin and a `MICROSOFT_AGENT_365_TIER_3` license:
+Global Admin: check the Path A template in MAC; for Microsoft 365 Frontier
+for AI Teammates / Autopilots verify enrollment under **Agents > Overview >
+Try now** and a free seat under **Billing > Licenses**; standalone
+`AGENT_365` trial seats alone cannot enable **Add instance**.
 
 > **Budget time before you start.** On macOS 26.x the GA `a365` CLI
 > falls back to device-code per Entra mutation, so `register --apply
@@ -608,7 +611,7 @@ cp a365.config.json.example a365.config.json
 # 1. Pre-deploy diagnostic
 hermes a365 doctor --human                                # exit 0/1/2
 
-# 2. Decide a license model (read-only, never purchases)
+# 2. Estimate per-user GA costs offline. Check Frontier capacity separately.
 hermes a365 license --users 12 --agents 3 --plan E5
 
 # 3. Register the blueprint + MCP/Bot permissions.
@@ -638,7 +641,7 @@ hermes a365 instance create inbox-helper \
 
 # 6. Package the manifest zip for admin-centre upload.
 #    --aiteammate alone:  AI Teammate manifest (Teams 1:1 "Built for your org");
-#                         upload at M365 Admin Centre, then activate per user
+#                         upload at M365 Admin Centre, then select Add instance
 #                         to create/bind the agentic Entra user.
 #    --copilot-chat alone: Custom Engine Agent manifest (M365 Copilot Chat
 #                         agents picker); upload at Microsoft Admin Centre → Agents → Upload custom agent.
@@ -647,8 +650,8 @@ hermes a365 instance create inbox-helper \
 hermes a365 publish --agent-name "Inbox Helper" --aiteammate --apply
 
 # 7. Operator: in M365 Admin Centre → Agents → All agents → Upload
-#    custom agent, upload the zip emitted by step 6, then activate
-#    the agent for each target user under Agent 365 admin centre.
+#    custom agent, upload the zip emitted by step 6, then confirm Frontier
+#    capacity and select Add instance for the AI Teammate.
 #    (For --copilot-chat zips, upload at Microsoft Admin Centre →
 #     Agents → Upload custom agent.)
 
