@@ -1,4 +1,4 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2 + S3)."""
 
 from __future__ import annotations
 
@@ -216,3 +216,92 @@ def test_readme_security_model_section_s2() -> None:
         flags=re.I,
     )
     assert blanket is None or "not a blanket" in residuals.lower()
+
+
+def test_readme_secrets_at_rest_s3() -> None:
+    text = README.read_text()
+    security = _section(
+        text,
+        "## Security model",
+        "### Secrets at rest",
+    )
+    assert "auto-recover-secret" in security.lower()
+    assert "microsoft#408" in security.lower()
+    assert "provider" in security.lower()
+    sec_lower = security.lower()
+    assert "deliberate" in sec_lower and "provider" in sec_lower
+    assert "provider store is also empty" in sec_lower
+
+    section = _section(
+        text,
+        "### Secrets at rest",
+        "### Inbound webhook accepted residuals (#86)",
+    )
+    assert "secret-inventory-and-storage" in section
+    assert "references/client-secret-rotation.md" in section
+    assert "0600" in section
+    assert "HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1" in section
+    assert "stale plaintext" in section.lower()
+    assert "newer keychain" in section.lower()
+    assert "restart" in section.lower() or "reconnect" in section.lower()
+    assert "blueprint_client_secret" in section
+    assert "bf_client_secret" in section
+    assert "activity-bridge serve" in section and "verify" in section
+    assert "a365.generated.config.json" in section
+    for line in section.splitlines():
+        if "register --apply" in line.lower():
+            assert "not via" in line.lower() or "not general" in line.lower(), line
+    assert "| Runtime | Identity |" not in section, "precedence table belongs in security-model.md"
+
+
+def test_security_model_secrets_storage_and_rotation_s3() -> None:
+    text = SECURITY_MODEL.read_text()
+    secrets = _security_paragraph(text, "## Secret inventory and storage")
+    rotation = _security_paragraph(text, "## Rotation and reporting")
+
+    for row in (
+        "| Gateway plugin | Path A blueprint |",
+        "| Gateway plugin | Path B BF |",
+        "| `activity-bridge serve` / `verify` | Path A blueprint |",
+        "| `activity-bridge serve` / `verify` | Path B BF |",
+    ):
+        assert row in secrets, row
+
+    assert (
+        "Selected profile env → `gateway.platforms.agent365` `extra` → "
+        "`a365.generated.config.json`"
+    ) in secrets
+    assert "Selected profile env → `extra`" in secrets
+    assert "a365.generated.config.json` only (not operator `.env`)" in secrets
+    assert "Per-agent `~/.hermes/agents/<slug>/.env`" in secrets
+
+    for needle in (
+        "0600",
+        "HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1",
+        "stale plaintext overrides newer keychain",
+        "instance create",
+        "Microsoft#408",
+        "config.yaml",
+        "not on `gateway.extra`",
+    ):
+        assert needle in secrets, needle
+    assert "instance create --apply` copies BF values" in secrets
+    assert "not blueprint" in secrets.lower()
+
+    msal_lines = [line for line in secrets.splitlines() if "MSAL token cache" in line]
+    assert len(msal_lines) == 1
+    assert "DPAPI" not in msal_lines[0]
+    blueprint_lines = [
+        line
+        for line in secrets.splitlines()
+        if line.startswith("| Blueprint client id + secret |")
+    ]
+    assert len(blueprint_lines) == 1
+    assert "DPAPI" in blueprint_lines[0]
+    assert "v1-compatibility-matrix.md" in blueprint_lines[0]
+
+    assert "references/client-secret-rotation.md" in rotation
+
+    assert "not general `register --apply`" in rotation.lower() or (
+        "not general" in rotation and "register --apply" in rotation
+    )
