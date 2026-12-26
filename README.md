@@ -592,9 +592,7 @@ To move an existing install to a newer release, see [Upgrade and semver policy](
 The canonical end-to-end walkthrough is
 [`references/live-tenant-test.md`](references/live-tenant-test.md). A shorter Path A (AI Teammate) guide is [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md). The Path B (Custom Engine Agent / Copilot Chat) guide is [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md). At a
 glance, against an **Agents > Overview > Try now** / **Billing > Licenses**-enrolled M365 tenant where you hold
-Global Admin: check the Path A template in MAC; for Microsoft 365 Frontier
-for AI Teammates / Autopilots verify enrollment under **Agents > Overview >
-Try now** and a free seat under **Billing > Licenses**; standalone
+Global Admin: check the Path A template in MAC; standalone
 `AGENT_365` trial seats alone cannot enable **Add instance**.
 
 > **Budget time before you start.** On macOS 26.x the GA `a365` CLI
