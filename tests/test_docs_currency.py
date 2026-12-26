@@ -185,6 +185,77 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
     assert "3,600" in gateway or "3600" in gateway
 
 
+def test_readme_operator_paths_and_public_helpers() -> None:
+    """S4: README quickstart, operator setup, CLI sketch, secrets-at-rest chain."""
+    text = README.read_text()
+    quick = _section(text, "## Quick start", "### Quick start — Path B")
+    path_b = _section(
+        text,
+        "### Quick start — Path B (Custom Engine Agent / Copilot Chat)",
+        "## Operator setup",
+    )
+    operator = _section(text, "## Operator setup", "## Upgrade and semver policy")
+    subcmd = _section(text, "## Subcommand reference", "## Open work")
+    secrets = _section(text, "### Secrets at rest", "### Inbound webhook accepted residuals")
+
+    assert "docs/quickstart-path-a.md" in quick
+    assert "docs/quickstart-path-b.md" in quick
+    assert "dated supplementary" in quick
+    assert "(not canonical)" in quick
+    assert "canonical end-to-end walkthrough" not in quick
+
+    assert "**Linux**" in quick and "count is 1" in quick
+    assert "Windows is not supported" in quick
+    assert "Linux / Windows" not in quick
+
+    assert "test -f a365.config.json || cp" in quick
+    assert "when absent" in quick
+
+    assert "plan:" in quick.lower() or "without --apply" in quick.lower()
+    assert "--m365 --apply" in quick
+    assert "AADSTS90094" in quick
+    assert "agentBlueprintClientSecret" in quick
+
+    assert "Path A publish" in quick
+    assert "--tenant-id \"<tenant-guid>\" --aiteammate --apply" in quick
+
+    assert re.search(r"^hermes gateway run\b", quick, flags=re.M)
+    assert "hermes gateway run --profile inbox-helper" not in quick
+    assert "gateway.standalone" in quick
+    assert "activity-bridge serve" in quick
+    assert "HERMES_BRIDGE_WEBHOOK" in quick
+    assert "debug / no Hermes harness" not in quick
+
+    assert "confirm reachability" in quick.lower() or "/healthz" in quick
+    assert quick.index("hermes gateway run") < quick.index("update-endpoint")
+
+    assert "--kinds instance,blueprint" in quick
+    assert "--confirm-legacy-binding" in quick
+
+    assert "docs/quickstart-path-b.md" in path_b
+    assert "```bash" not in path_b
+    assert "bot-service create" in path_b
+    assert "AADSTS90094" in path_b
+    assert "manifest.zip" not in path_b
+
+    assert "bridge.pid" in operator
+    assert "rendered client reply" in operator.lower()
+    assert "operator-initiated" in operator.lower() or "your own `az login`" in operator
+    assert "offline `allowlist resolve`" not in operator
+
+    assert "hermes-a365 allowlist resolve" in subcmd
+    assert "bot-service" in subcmd or "bot-service" in path_b
+    assert "--app-version" in subcmd
+    assert "--confirm-legacy-binding" in subcmd
+    assert "python -m hermes_a365.keychain" in subcmd
+    assert "reference-only" in subcmd
+    assert "internal helpers" not in subcmd.lower()
+
+    assert "Path A — profile env" in secrets
+    assert "extra.blueprint_client_secret" in secrets
+    assert "no fall-through to generated config" in secrets
+
+
 def test_readme_security_model_section_s2() -> None:
     text = README.read_text()
     section = _section(

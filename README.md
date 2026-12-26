@@ -326,7 +326,7 @@ Deliberate inbound authentication limits:
 
 ### Secrets at rest
 
-Blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). Gateway: profile env → `extra` (`blueprint_client_secret` / `bf_client_secret`) → `a365.generated.config.json`; `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; **stale plaintext beats a newer keychain value**—clear every tier. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
+Blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). **Gateway (compact chain):** Path A — profile env → `extra.blueprint_client_secret` → `a365.generated.config.json`; Path B — profile env → `extra.bf_client_secret` only (no fall-through to generated config). `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; **stale plaintext beats a newer keychain value**—clear every tier. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
 
 ### Inbound webhook accepted residuals (#86)
 
@@ -547,22 +547,17 @@ To move an existing install to a newer release, see [Upgrade and semver policy](
 
 ## Quick start
 
-The canonical end-to-end walkthrough is
-[`references/live-tenant-test.md`](references/live-tenant-test.md). A shorter Path A (AI Teammate) guide is [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md). The Path B (Custom Engine Agent / Copilot Chat) guide is [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md). At a
+Primary walkthroughs are [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
+[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B). [`references/live-tenant-test.md`](references/live-tenant-test.md) is dated supplementary validation (not canonical). At a
 glance, against an **Agents > Overview > Try now** / **Billing > Licenses**-enrolled M365 tenant where you hold
 Global Admin: check the Path A template in MAC; standalone
 `AGENT_365` trial seats alone cannot enable **Add instance**.
 
-> **Budget time before you start.** On macOS 26.x the GA `a365` CLI
-> falls back to device-code per Entra mutation, so `register --apply
-> --m365` typically hits **10–12 device-code prompts** in a row (each
-> on a fresh tab) before it returns. On Linux / Windows the prompt
-> count is 1–2. If you can run the apply path from Linux, do.
+> **Budget time before you start.** On macOS 26.x the GA `a365` CLI falls back to device-code per Entra mutation, so `register --apply --m365` typically hits **10–12 device-code prompts** in a row before it returns. On **Linux** the count is 1–2. **Windows is not supported** for v1 end-to-end setup — use macOS or Linux.
 
 ```bash
-# 0. Seed the per-tenant config from the example. The wrapper auto-fills
-#    most fields at apply time; the example documents the shape.
-cp a365.config.json.example a365.config.json
+# 0. Seed the per-tenant config from the example when absent (preserve existing).
+test -f a365.config.json || cp a365.config.json.example a365.config.json
 
 # 1. Pre-deploy diagnostic
 hermes a365 doctor --human                                # exit 0/1/2
@@ -570,71 +565,35 @@ hermes a365 doctor --human                                # exit 0/1/2
 # 2. Estimate per-user GA costs offline. Check Frontier capacity separately.
 hermes a365 license --users 12 --agents 3 --plan E5
 
-# 3. Register the blueprint + MCP/Bot permissions.
-#    --tenant-id (or A365_TENANT_ID) is required; az account show is only
-#    checked against that pin. --m365 is forwarded to setup blueprint and
-#    does not register the messaging endpoint — step 8 does that.
-#    --auto-recover-secret patches the GA CLI's macOS / Linux secret-null
-#    regression (Microsoft#408) in place.
+# 3. Register (plan: same command without --apply; confirm agentBlueprintClientSecret).
 hermes a365 register --agent-name "Inbox Helper" \
-    --tenant-id "<tenant-guid>" \
-    --m365 --apply --auto-recover-secret
+    --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
 
-# 3b. Before consent or instance create, put nonempty A365_TENANT_ID and
-#     A365_APP_ID (agentBlueprintId from a365.generated.config.json) in
-#     ~/.hermes/.env (chmod 600). register does not write the parent file.
-#     echo "A365_TENANT_ID=<tenant-guid>" >> ~/.hermes/.env
-#     echo "A365_APP_ID=<agentBlueprintId>" >> ~/.hermes/.env
-#     chmod 600 ~/.hermes/.env
-
-# 4. (Verify admin consent — usually granted automatically by setup blueprint;
-#     poll explicitly if `register` reported a deferred consent step)
+# 4. Poll consent; if register stopped on deferred consent (AADSTS90094), run:
 hermes a365 consent "Inbox Helper" --no-open
 
-# 5. Per-agent runtime config (writes ~/.hermes/agents/<slug>/.env)
 hermes a365 instance create inbox-helper \
     --owner sadiq@contoso.com --owner-aad-id <oid> --apply
 
-# 6. Package the manifest zip for admin-centre upload.
-#    --aiteammate alone:  AI Teammate manifest (Teams 1:1 "Built for your org");
-#                         upload at M365 Admin Centre, then select Add instance
-#                         to create/bind the agentic Entra user.
-#    --copilot-chat alone: Custom Engine Agent manifest (M365 Copilot Chat
-#                         agents picker); upload at Microsoft Admin Centre → Agents → Upload custom agent.
-#    --aiteammate --copilot-chat: both zips side-by-side (Copilot Chat zip
-#                         lands at <original>.copilot-chat.zip).
-hermes a365 publish --agent-name "Inbox Helper" --aiteammate --apply
+# 6–7. Path A publish (--tenant-id, --aiteammate); MAC upload → Add instance.
+hermes a365 publish --agent-name "Inbox Helper" \
+    --tenant-id "<tenant-guid>" --aiteammate --apply
 
-# 7. Operator: in M365 Admin Centre → Agents → All agents → Upload
-#    custom agent, upload the zip emitted by step 6, then confirm Frontier
-#    capacity and select Add instance for the AI Teammate.
-#    (For --copilot-chat zips, upload at Microsoft Admin Centre →
-#     Agents → Upload custom agent.)
-
-# 8. Re-point the messaging endpoint at whatever public HTTPS URL
-#    fronts your local port 3978. The skill is tunnel-agnostic —
-#    cloudflared / devtunnels / ngrok / Azure App Service / custom
-#    reverse-proxy all work. See references/exposing-the-bot-endpoint.md.
+# 8–9. Gateway; tunnel (/healthz) then MCP messaging endpoint.
+set -a; . ~/.hermes/.env; . ~/.hermes/agents/inbox-helper/.env; set +a
+hermes gateway run   # optional --profile; gateway.standalone if refused
 hermes a365 activity-bridge update-endpoint \
     --agent-name "Inbox Helper" \
     --url https://<your-public-host>/api/messages --apply
 
-# 9a. Standalone bridge (debug / no Hermes harness involved)
 HERMES_BRIDGE_WEBHOOK=https://my-responder/respond \
-    hermes a365 activity-bridge serve --slug inbox-helper
+    hermes a365 activity-bridge serve --slug inbox-helper   # secondary runtime + responder
 
-# 9b. Hermes plugin path (production: agent loop runs in the gateway)
-hermes gateway run --profile inbox-helper
-
-# 10. Status sanity (any time)
 hermes a365 status inbox-helper --human
 
-# 11. Tear down
-# First run without --apply and copy the exact Bot Service ARM id shown as
-# "confirm target". Legacy schema-v1 sidecars also require
-# --confirm-legacy-binding "Inbox Helper".
-hermes a365 cleanup --agent-name "Inbox Helper" \
-    --slug inbox-helper --apply --confirm "Inbox Helper" \
+# 11. Teardown (dry-run; Path A-only --kinds instance,blueprint; plan --confirm* / --confirm-legacy-binding).
+hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper \
+    --apply --confirm "Inbox Helper" \
     --confirm-bot-target "/subscriptions/<sub>/resourceGroups/<rg>/providers/Microsoft.BotService/botServices/<bot>"
 ```
 
@@ -645,48 +604,11 @@ hermes a365 cleanup --agent-name "Inbox Helper" \
 
 ### Quick start — Path B (Custom Engine Agent / Copilot Chat)
 
-Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre activation. The compressed bash below is a reminder only; canonical detail is the quickstart and
+Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094**, BF app, tunnel-before-`bot-service create`, publish, MAC reply).
 [`references/live-tenant-test.md`](references/live-tenant-test.md) §11
 (CEA contract in §11.0).
 
-```bash
-# 1. Path B Entra app + BF secret in ~/.hermes/.env (portal or az).
-hermes a365 instance create <slug> \
-    --owner <email> --owner-aad-id <oid> --apply
-#    (--apply required so A365_BF_* copy into ~/.hermes/agents/<slug>/.env)
-
-# 2. Azure Bot Service bound to the BF app (not the blueprint app id).
-hermes a365 bot-service create \
-    --agent-name "Inbox Helper" \
-    --resource-group hermes-a365-bots \
-    --endpoint https://<tunnel-host>/api/messages \
-    --appid <bf-app-id> \
-    --apply
-
-# 3. MCP Platform messaging endpoint (independent of register --m365).
-#    Runs a365 setup blueprint --m365 --update-endpoint (consent/secret risk;
-#    on "already exists" may cleanup blueprint --endpoint-only — see §11.0).
-hermes a365 activity-bridge update-endpoint \
-    --agent-name "Inbox Helper" \
-    --tenant-id "<tenant-guid>" \
-    --url https://<tunnel-host>/api/messages --apply
-
-# 4. CEA zip — bots.botId MUST be the BF app id registered in step 2.
-hermes a365 publish --agent-name "Inbox Helper" \
-    --tenant-id "<tenant-guid>" \
-    --copilot-chat --bot-id <bf-app-id> --apply
-# Upload <cwd>/manifest/manifest.zip at MAC → Agents → Upload custom agent.
-# Re-uploads: MAC → agent → Update in store (no assignment step).
-# copilot-chat-publish.json (per tenant + profile via publish --profile or
-# HERMES_PROFILE, matching gateway --profile) tracks manifest.id +
-# lastAppVersion. No matching record → pass --app-version above MAC.
-# Reserve --manifest-id auto for combined A+B; Path-B updates omit auto.
-
-# 5. Gateway (see §9d.3 if --profile is refused: gateway.standalone: true)
-hermes gateway run --profile inbox-helper
-```
-
-Skipping step 2 (`bot-service create`) while still passing
+Skipping `bot-service create` while still passing
 `--bot-id <bf-app-id>` registers a BF app id that was never provisioned in
 Azure. Omitting `--bot-id` leaves `bots.botId` on the blueprint app and
 surfaces **"Invalid bot"** in Teams (#117).
@@ -731,8 +653,9 @@ set +a
 hermes gateway run
 ```
 
-`hermes a365 status <slug>` should now show the `activity_bridge` row
-as `ok`.
+`hermes a365 status <slug> --human` probes `bridge.pid` (`ok` = alive PID,
+`missing` / `error` = not running or stale). That is local diagnostics only —
+confirm a **rendered client reply** in Teams or Copilot Chat for delivery proof.
 
 > **Hand-edit fallback.** If you need to script the setup non-interactively
 > (CI seed scripts, configuration management), the resulting
@@ -779,7 +702,8 @@ as `ok`.
 > (application, admin consent), the documented least-privileged permission
 > for this lookup; without it they match no Path B sender by object ID.
 > If the app was granted only User.ReadBasic.All (application), grant
-> User.Read.All or use the offline `allowlist resolve` instead.
+> User.Read.All or run operator-initiated `hermes-a365 allowlist resolve`
+> after your own `az login` instead.
 > Runtime resolution is a cache: each entry is looked up once per 3600 s after
 > a success. A failed lookup resolves no object ID and becomes eligible for a
 > retry 300 s later when Graph answers 400, 401, 403 or 404, or 60 s later for
@@ -872,12 +796,15 @@ hermes a365 register --agent-name "<display>" [--m365] \
     [--no-endpoint] [--auto-recover-secret] [--apply]
 hermes a365 consent "<agent-name>" [--no-open] [--timeout 60]
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> [--apply]
-hermes a365 publish --agent-name "<display>" [--aiteammate] [--copilot-chat] \
-    [--bot-id <guid>] [--apply]
+hermes a365 publish --agent-name "<display>" [--tenant-id <guid>] [--aiteammate] \
+    [--copilot-chat] [--bot-id <guid>] [--manifest-id <id>|auto] [--app-version <X.Y.Z>] \
+    [--profile <name>] [--apply]
 hermes a365 cleanup --agent-name "<display>" [--slug <slug>] [--kinds=...] \
     [--purge-orphans] [--orphan-instance-id <guid>] [--orphan-user-id <guid>] \
     [--confirm-orphan <guid>] [--confirm-orphan-user <guid>] \
-    [--confirm-bot-target <arm-id>] --apply --confirm "<display>"
+    [--confirm-bot-target <arm-id>] [--confirm-legacy-binding "<display>"] \
+    --apply --confirm "<display>"
+hermes-a365 allowlist resolve   # stdin UPN/email after az login
 
 # === Activity bridge ===
 hermes a365 activity-bridge verify --slug <slug>
@@ -886,11 +813,9 @@ hermes a365 activity-bridge update-endpoint --agent-name "<display>" \
     --url <https://...> [--apply]
 ```
 
-The internal helpers (`emit_card`, `keychain`, `reconcile_app`,
-`reconcile_blueprint`, `render_instance_env`, `hermes_responder`) are
-not surfaced as `hermes a365 <verb>` subcommands; they're libraries
-the orchestrators import. Run them as `python -m hermes_a365.<x>` if
-you need to.
+`emit_card`, `reconcile_app`, `reconcile_blueprint`, and `render_instance_env` are
+library-only (`python -m hermes_a365.keychain` is public per [`docs/SURFACE.md`](docs/SURFACE.md);
+`hermes_responder` is **reference-only**). Dry-run destructive verbs; copy plan `--confirm*`.
 
 > **macOS note for the keychain shim.** First write to the login
 > keychain pops a UI dialog. Click "Always Allow" to avoid further
