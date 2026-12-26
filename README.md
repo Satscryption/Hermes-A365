@@ -157,15 +157,24 @@ are documented limits and known issues for this release, not regressions.
   reopened. Later replies in the same conversation were not affected in
   our testing. Default delivery is unchanged. Tracked in
   [#290](../../issues/290).
-- **Combined dashboard and bridge install.** The optional
-  `hermes-agent[web]` extra (and `[all]`) pins `fastapi==0.133.1`, below
-  this package's `fastapi>=0.141.1` floor, so selecting it together with
-  `hermes-a365[bridge]` in one environment does not resolve on its own.
-  Core-only Hermes installs are not affected. Install with
-  `overrides.txt` (`fastapi>=0.143`) as described under
-  [Install](#install), or install core Hermes only. Fixing this needs an
-  upstream change to the pin; the latest Hermes Agent release at the time
-  of writing (v1.0.0) still has it. Tracked in [#220](../../issues/220).
+- **Combined dashboard and bridge install (#220).** Four cases matter for
+  Hermes Agent **v1.1.1** (Python 3.14); full resolver evidence is in
+  [`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md):
+  **(a)** Hermes **core only** plus `hermes-a365[bridge]` resolves without
+  overrides (for example `fastapi==0.168.5` on v1.1.1).
+  **(b)** The plugin catalog base pin `hermes-agent[all]` together with
+  `hermes-a365==1.0.1` **without** `[bridge]` is compatible (upstream web pin
+  only affects bridge extras).
+  **(c)** `hermes-agent[web]` or `[all]` together with `hermes-a365[bridge]`
+  **without** an override stays unsatisfiable: upstream pins
+  `fastapi==0.133.1` while bridge requires `fastapi>=0.141.1`.
+  **(d)** Joint dashboard + bridge installs must use **`uv pip install
+  --override overrides.txt`** with an **editable** Hermes checkout (`-e`);
+  `pip install -r overrides.txt` cannot replace upstream exact pins and fails
+  with `ResolutionImpossible`. Non-editable `git+https` Hermes installs are
+  not supported (wheel build refused). Live concurrent `hermes gateway run`
+  and `hermes dashboard` on one resolver outcome remains open under
+  [#220](../../issues/220).
 - **Sender allowlist on Path B.** Path B activities carry the sender's
   Entra object ID, so list object IDs (`hermes-a365 allowlist resolve`
   prints them). Details are under [Operator setup](#operator-setup).
@@ -540,9 +549,12 @@ pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
 `0.19.0`, which pins `PyJWT[crypto]==2.13.0` and
 `cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
 installer / `hermes update`, not `pip install hermes-agent==0.22.5`.
-Re-checked 8 December 2026: Hermes Agent **v1.0.0** (current latest
-GitHub release; previously **v0.23.6**, 3 December) still pins `fastapi==0.133.1` in `hermes-agent[web]`
-(and `[all]`), below our `fastapi>=0.141.1` floor — refs
+Re-checked 8 December 2026: Hermes Agent **v1.0.0** (previously **v0.23.6**,
+3 December) still pins `fastapi==0.133.1` in `hermes-agent[web]` (and
+`[all]`), below our `fastapi>=0.141.1` floor. **v1.1.1** (December 2026) keeps
+the same `web` / `[all]` pin; use `uv pip install --override overrides.txt`
+with an editable Hermes checkout when you need the dashboard and
+`hermes-a365[bridge]` together — refs
 [#220](https://github.com/Satscryption/Hermes-A365/issues/220) and
 [#148](https://github.com/Satscryption/Hermes-A365/issues/148).
 

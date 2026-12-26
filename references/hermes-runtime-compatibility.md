@@ -1,6 +1,6 @@
 # Hermes runtime compatibility
 
-Snapshot date: 2026-10-25. Re-checked 2026-12-08 (Hermes v1.0.0 [web] FastAPI pin; previously v0.23.6, 2026-12-03).
+Snapshot date: 2026-10-25. Re-checked 2026-12-08 (Hermes v1.0.0 [web] FastAPI pin; previously v0.23.6, 2026-12-03). Hermes Agent **v1.1.1** resolver matrix verified 2026-12-26 (issue [#220](https://github.com/Satscryption/Hermes-A365/issues/220)).
 
 This note is the installation contract for running Hermes Agent and
 `hermes-a365[bridge]` in one environment. v0.9.0+ ships against Hermes'
@@ -84,6 +84,62 @@ gateway plugin does not need that extra; the Hermes dashboard does. On
 [NousResearch/hermes-agent#134394](https://github.com/NousResearch/hermes-agent/issues/134394)
 landed the PyJWT bump (closed 2026-10-22). It is not the FastAPI exit and did
 not mention the `web` extra.
+
+## Hermes Agent v1.1.1 install matrix (empirical, #220)
+
+Evidence tag **v1.1.1** (`4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`; wheel
+metadata reports dist version `1.0.6`). Resolver host: Python **3.14.8**, **uv**
+`0.13.8`, **pip** `26.3.1`. Joint installs that select `hermes-agent[web]` or
+`[all]` must use an **editable checkout** (`-e`): a bare
+`git+https://github.com/NousResearch/hermes-agent@v1.1.1` request fails with
+`RuntimeError: Building wheels or sdists for hermes-agent is not supported.`
+
+After `git fetch --depth 1 origin tag v1.1.1 && git checkout 4f198968`, from
+this repository root (so `overrides.txt` resolves):
+
+**Core + bridge (no `overrides.txt`):**
+
+```bash
+uv pip install -e ./hermes-agent-checkout 'hermes-a365[bridge]==1.0.1'
+```
+
+Verified: `fastapi==0.168.5`, `starlette==1.11.2`, `uvicorn==0.58.0`,
+`python-multipart==0.0.37`; `pip check` and `uv pip check` exit 0.
+
+**Catalog-style `[all]` base without bridge** (plugin catalog omits `[bridge]`):
+
+```bash
+uv pip install -e './hermes-agent-checkout[all]' 'hermes-a365==1.0.1'
+```
+
+Verified: `fastapi==0.133.1`, `starlette==1.10.0`.
+
+**Dashboard + bridge with `uv --override`** (canonical joint commands for
+#220 tests):
+
+```bash
+uv pip install --override overrides.txt -e './hermes-agent-checkout[web]' 'hermes-a365[bridge]==1.0.1'
+```
+
+```bash
+uv pip install --override overrides.txt -e './hermes-agent-checkout[all]' 'hermes-a365[bridge]==1.0.1'
+```
+
+Verified for both lines: `fastapi==0.168.5`, `starlette==1.10.0`,
+`uvicorn==0.54.0`, `python-multipart==0.0.34`, `PyJWT==2.15.1`,
+`cryptography==50.0.2`; `pip check` and `uv pip check` exit 0.
+
+**Negative controls:** `uv pip install -e './hermes-agent-checkout[web]'
+'hermes-a365[bridge]==1.0.1'` (no override) fails resolver conflict on
+`fastapi`. `pip install -r overrides.txt` against the same environment fails
+with `ResolutionImpossible` because pip cannot override upstream exact pins.
+
+**Override caveats:** `fastapi>=0.143` in `overrides.txt` can lift Hermes core
+metadata's `<1` upper bound during resolve — operators should treat the
+effective constraint as `fastapi>=0.143,<1` and verify `PyJWT==2.15.1` does
+not drift after upgrades. **Runtime verification** of concurrent
+`hermes gateway run` and `hermes dashboard` on one resolver outcome is still
+open under [#220](https://github.com/Satscryption/Hermes-A365/issues/220).
 
 ## `overrides.txt` (older Hermes and `[web]` / `[all]`)
 
