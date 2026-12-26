@@ -163,16 +163,20 @@ are documented limits and known issues for this release, not regressions.
   **(a)** Hermes **core only** plus `hermes-a365[bridge]` resolves without
   overrides (for example `fastapi==0.168.5` on v1.1.1).
   **(b)** The plugin catalog base pin `hermes-agent[all]` together with
-  `hermes-a365==1.0.1` **without** `[bridge]` is compatible (upstream web pin
-  only affects bridge extras).
+  `hermes-a365==1.0.1` **without** `[bridge]` is compatible: upstream
+  `[web]`/`[all]` pins `fastapi==0.133.1`, which does not conflict with the
+  catalog pin that omits bridge extras.
   **(c)** `hermes-agent[web]` or `[all]` together with `hermes-a365[bridge]`
   **without** an override stays unsatisfiable: upstream pins
   `fastapi==0.133.1` while bridge requires `fastapi>=0.141.1`.
   **(d)** Joint dashboard + bridge installs must use **`uv pip install
   --override overrides.txt`** with an **editable** Hermes checkout (`-e`);
   `pip install -r overrides.txt` cannot replace upstream exact pins and fails
-  with `ResolutionImpossible`. Non-editable `git+https` Hermes installs are
-  not supported (wheel build refused). Live concurrent `hermes gateway run`
+  with `ResolutionImpossible`. **Any** Hermes Agent **v1.1.1** git checkout
+  (core, bridge, `[web]`, `[all]`, etc.) must be installed editable (`-e`);
+  non-editable wheels or `git+https` installs fail with
+  `RuntimeError: Building wheels or sdists for hermes-agent is not supported.`
+  Live concurrent `hermes gateway run`
   and `hermes dashboard` on one resolver outcome remains open under
   [#220](../../issues/220).
 - **Sender allowlist on Path B.** Path B activities carry the sender's

@@ -23,6 +23,7 @@ jobs:
             https://github.com/NousResearch/hermes-agent \
             4f19896848cf7d09d934ec99c12f1c2e6c7de6ec
           git -C /tmp/hermes-agent checkout -q --detach FETCH_HEAD
+          test "$(git -C /tmp/hermes-agent rev-parse HEAD)" = 4f19896848cf7d09d934ec99c12f1c2e6c7de6ec
 
       - uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
         with:
@@ -36,12 +37,12 @@ jobs:
           HERMES_RUN_ISSUE220_MATRIX: "1"
           HERMES_AGENT_CHECKOUT: /tmp/hermes-agent
         run: >
-          uv run --python 3.14 pytest --timeout=1200 -q
-          tests/test_issue220_install.py -k "Issue220Live"
+          uv run --python 3.14 pytest --timeout=1200 -v
+          tests/test_issue220_install.py
 
       - name: Upload sanitized resolver evidence
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: issue-220-resolver-evidence
           path: issue-220-evidence/

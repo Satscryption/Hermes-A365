@@ -109,6 +109,13 @@ def hermes_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
     if preset:
         path = Path(preset)
         if path.is_dir():
+            head = subprocess.run(
+                ["git", "-C", str(path), "rev-parse", "HEAD"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout.strip()
+            assert head == HERMES_COMMIT
             return path
     dest = tmp_path_factory.mktemp("hermes-agent")
     subprocess.run(
@@ -136,12 +143,19 @@ def hermes_checkout(tmp_path_factory: pytest.TempPathFactory) -> Path:
         check=True,
         capture_output=True,
     )
+    head = subprocess.run(
+        ["git", "-C", str(dest), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    assert head == HERMES_COMMIT
     return dest
 
 
 def _venv_python(tmp_path: Path) -> Path:
     venv = tmp_path / "venv"
-    subprocess.run(["uv", "venv", str(venv), "--python", "3.14"], check=True)
+    subprocess.run(["uv", "venv", str(venv), "--python", "3.14", "--seed"], check=True)
     return venv / "bin" / "python"
 
 
@@ -217,8 +231,15 @@ class TestIssue220LiveOverrideMatrix:
             "hermes-a365[bridge]==1.0.1",
         )
         assert proc.returncode != 0
-        combined = (proc.stdout + proc.stderr).lower()
-        assert "fastapi" in combined or "conflict" in combined or "resolution" in combined
+        combined = proc.stdout + proc.stderr
+        lower = combined.lower()
+        assert "fastapi" in lower
+        assert (
+            "0.133.1" in combined
+            or "0.141.1" in combined
+            or "incompatible" in lower
+            or ">=0.141" in combined
+        )
 
 
 def test_issue220_live_pip_requirements_override_fails(
@@ -244,7 +265,10 @@ def test_issue220_live_pip_requirements_override_fails(
     assert "ResolutionImpossible" in proc.stdout + proc.stderr
 
 
-def test_documented_uv_dashboard_bridge_install(hermes_checkout: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("extra", ["web", "all"], ids=lambda e: f"dashboard-{e}")
+def test_documented_uv_dashboard_bridge_install(
+    hermes_checkout: Path, tmp_path: Path, extra: str
+) -> None:
     """Revert-failing: installed versions must match the documented override row."""
     python = _venv_python(tmp_path)
     proc = _uv_pip(
@@ -252,18 +276,49 @@ def test_documented_uv_dashboard_bridge_install(hermes_checkout: Path, tmp_path:
         "--override",
         "overrides.txt",
         "-e",
-        f"{hermes_checkout}[web]",
+        f"{hermes_checkout}[{extra}]",
         "hermes-a365[bridge]==1.0.1",
     )
     assert proc.returncode == 0, proc.stderr
     fastapi_v = Version(_pip_show_version(python, "fastapi"))
     assert fastapi_v in SpecifierSet(">=0.143,<1")
     assert Version(_pip_show_version(python, "starlette")) == Version("1.10.0")
+    assert Version(_pip_show_version(python, "uvicorn")) == Version("0.54.0")
+    assert Version(_pip_show_version(python, "python-multipart")) == Version("0.0.34")
     assert Version(_pip_show_version(python, "PyJWT")) == Version("2.15.1")
     assert Version(_pip_show_version(python, "cryptography")) == Version("50.0.2")
     _checks_clean(python)
-    if os.environ.get("GITHUB_ACTIONS") == "true":
+    if os.environ.get("GITHUB_ACTIONS") == "true" and extra == "web":
         evidence_dir = ROOT / "issue-220-evidence"
         evidence_dir.mkdir(exist_ok=True)
         (evidence_dir / "fastapi.txt").write_text(str(fastapi_v))
         (evidence_dir / "starlette.txt").write_text(_pip_show_version(python, "starlette"))
+
+
+def test_issue220_live_core_plus_bridge_install(hermes_checkout: Path, tmp_path: Path) -> None:
+    python = _venv_python(tmp_path)
+    proc = _uv_pip(python, "-e", str(hermes_checkout), "hermes-a365[bridge]==1.0.1")
+    assert proc.returncode == 0, proc.stderr
+    assert Version(_pip_show_version(python, "fastapi")) in SpecifierSet(">=0.141.1,<1")
+    assert Version(_pip_show_version(python, "starlette")) >= Version("1.3.1")
+    assert Version(_pip_show_version(python, "uvicorn")) >= Version("0.31.0")
+    assert Version(_pip_show_version(python, "python-multipart")) >= Version("0.0.9")
+    assert Version(_pip_show_version(python, "PyJWT")) == Version("2.15.1")
+    assert Version(_pip_show_version(python, "cryptography")) == Version("50.0.2")
+    _checks_clean(python)
+
+
+def test_issue220_live_catalog_all_without_bridge(hermes_checkout: Path, tmp_path: Path) -> None:
+    python = _venv_python(tmp_path)
+    proc = _uv_pip(
+        python,
+        "-e",
+        f"{hermes_checkout}[all]",
+        "hermes-a365==1.0.1",
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert Version(_pip_show_version(python, "fastapi")) == Version("0.133.1")
+    assert Version(_pip_show_version(python, "starlette")) == Version("1.10.0")
+    assert Version(_pip_show_version(python, "PyJWT")) == Version("2.15.1")
+    assert Version(_pip_show_version(python, "cryptography")) == Version("50.0.2")
+    _checks_clean(python)

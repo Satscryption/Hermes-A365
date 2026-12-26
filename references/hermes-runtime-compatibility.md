@@ -89,8 +89,9 @@ not mention the `web` extra.
 
 Evidence tag **v1.1.1** (`4f19896848cf7d09d934ec99c12f1c2e6c7de6ec`; wheel
 metadata reports dist version `1.0.6`). Resolver host: Python **3.14.8**, **uv**
-`0.13.8`, **pip** `26.3.1`. Joint installs that select `hermes-agent[web]` or
-`[all]` must use an **editable checkout** (`-e`): a bare
+`0.13.8`, **pip** `26.3.1`. **Any** Hermes Agent **v1.1.1** git checkout (core,
+bridge, `[web]`, `[all]`, etc.) must be installed **editable** (`-e`); Hermes
+v1.1.1 refuses non-editable wheel builds. A bare
 `git+https://github.com/NousResearch/hermes-agent@v1.1.1` request fails with
 `RuntimeError: Building wheels or sdists for hermes-agent is not supported.`
 
