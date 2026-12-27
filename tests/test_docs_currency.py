@@ -465,8 +465,12 @@ def test_skill_s5_idempotency_and_doctor_inventory() -> None:
         "client-secret expiry",
         "--no-network",
         "agent-instance",
+        "signed in",
     ):
         assert needle in doctor_lower, needle
+    assert "network probe is omitted" in doctor_lower or "network probe" in doctor_lower
+    assert "skipped; --no-network" in doctor
+    assert "stop after local sidecar" in doctor_lower or "local sidecar" in doctor_lower
 
 
 def test_skill_s5_publish_status_and_verification() -> None:
@@ -477,6 +481,12 @@ def test_skill_s5_publish_status_and_verification() -> None:
 
     for flag in ("--manifest-id", "--app-version", "copilot-chat-publish.json", ".zip"):
         assert flag in publish, flag
+    publish_lower = publish.lower()
+    assert "no matching local" in publish_lower or "no copilot chat publish record" in publish_lower
+    assert "required" in publish_lower
+    assert "auto-bump" in publish_lower or "auto-bumps" in publish_lower
+    assert "strictly greater" in publish_lower
+    assert "lastappversion" in publish_lower.replace("_", "") or "lastAppVersion" in publish
     assert "Four components only" not in status
     for row in (
         "bot_service",
@@ -508,7 +518,7 @@ def test_skill_s5_bridge_bot_service_attachments_recipes() -> None:
 
     assert "enable-channel" in bridge
     assert "one non-streaming `send_reply`" not in bridge
-    assert "informative-stream" in bridge.lower() or "streaming" in bridge.lower()
+    assert "informative-stream" in bridge
     assert "--directline-probe" in bridge
 
     assert "fileConsent/invoke" in text
@@ -523,3 +533,30 @@ def test_skill_s5_bridge_bot_service_attachments_recipes() -> None:
     assert "--confirm-orphan" in recipes
     assert "re-uploads the zip" not in recipes.lower()
     assert "copilot-chat" in recipes.lower() or "--aiteammate" in recipes
+
+    bootstrap = recipes.split("### Bootstrap a single agent on a clean tenant", 1)[1]
+    bootstrap = bootstrap.split("### Re-target", 1)[0]
+    bootstrap_block = bootstrap.split("```", 2)[1]
+    assert "agentBlueprintId" in bootstrap_block
+    assert "chmod 600" in bootstrap_block
+    assert bootstrap_block.index("hermes gateway run") < bootstrap_block.index(
+        "activity-bridge update-endpoint"
+    )
+    assert "Add instance" in bootstrap_block
+    aad_resume = re.search(
+        r"^#\s*.*consent.*register\b.*--m365 --apply",
+        bootstrap_block,
+        flags=re.M | re.I,
+    )
+    assert aad_resume is not None, (
+        "AADSTS90094 resume must be a commented consent+register sequence"
+    )
+    assert re.search(r"^hermes a365 consent\b", bootstrap_block, flags=re.M) is None
+
+    retarget = recipes.split("### Re-target an existing OpenClaw-on-A365 agent at Hermes", 1)[1]
+    retarget = retarget.split("### Decommission", 1)[0]
+    assert "gateway" in retarget.lower()
+    assert "bot-service update-endpoint" in retarget
+    assert "create --agent-name" in bridge
+    assert "--resource-group" in bridge
+    assert "without `--human`" in bridge

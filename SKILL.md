@@ -154,11 +154,14 @@ ownership and permission-step markers; `publish` can advance Copilot Chat
 ### `hermes a365 doctor`
 
 Read-only environment probe. Exit 0/1/2. Probes: Python, host OS, `a365`
-(Microsoft#408 warn), .NET runtime, `az`, `pwsh`, `Agent 365 CLI` Entra
-app, network + agent-instance allowlist (omitted with `--no-network`),
-keychain, `~/.hermes` config, file-transfer posture, Path B Bot Service
-diagnostics, Hermes harness, client-secret expiry (`--no-network` skips
-network-class reads). Frontier Preview enrollment is not auto-verifiable.
+(Microsoft#408 warn), .NET runtime, `az` (signed in), `pwsh`, `Agent 365
+CLI` Entra app, network reachability, agent-instance allowlist, keychain,
+`~/.hermes` config, file-transfer posture, Path B Bot Service diagnostics,
+Hermes harness, client-secret expiry. With `--no-network`, the network probe
+is omitted; agent-instance allowlist and client-secret expiry report
+`ok` / `skipped; --no-network`; Bot Service probes stop after local sidecar
+checks (config + MSA app id), skipping Azure subscription/resource/channel
+and runtime auth probes. Frontier Preview enrollment is not auto-verifiable.
 
 ### `hermes a365 license --users <n> --agents <n> --plan <E3|E5|E7> [--bundled-security]`
 
@@ -304,10 +307,12 @@ follows the M365-ecosystem path:
   last).
 - **No surface flag** — blueprint-only Graph instance registration (no zip).
 
-Copilot Chat: first publish per `--manifest-id` may omit `--app-version`;
-later publishes need `--app-version` above `copilot-chat-publish.json`
-(same tenant, profile, manifest.id). Combined surfaces default
-`--manifest-id auto`; Path-B-only in-place MAC updates keep the zip's id.
+Copilot Chat `--app-version`: required when there is no matching local
+`copilot-chat-publish.json` record (same tenant, profile, catalog
+`manifest.id`), including a Path-B-only first Hermes publish that keeps the
+zip's catalog id. When a record exists, omitting `--app-version`
+auto-bumps the patch; an explicit `--app-version` must be strictly greater
+than `lastAppVersion`. Combined surfaces default `--manifest-id auto`.
 Prints each `.zip` path plus upload URL hints. Channel deployment is
 **operator-side**.
 
@@ -388,9 +393,11 @@ operator-side network exposure options:
   let operators manage the registry without restarting.
 - **Path B (Custom Engine Agent) Copilot Chat** — live since
   v0.6.0 (#16 / #34 / #36 closed). Provisioned with the
-  `bot-service` verbs (`create`, `enable-channel`, `verify` +
-  `--directline-probe`, `update-endpoint`, `cleanup`; slice 20) on a
-  separate BF app (`A365_BF_APP_ID`). Reply delivery: Teams personal BF
+  `bot-service` verbs (`create --agent-name "<display>" --resource-group <rg>
+  --endpoint <https://...>`, `enable-channel`, `update-endpoint
+  --agent-name "<display>" --url <https://...>`, `verify` without `--human`
+  plus optional `--directline-probe`, `cleanup`; slice 20) on a separate BF
+  app (`A365_BF_APP_ID`). Reply delivery: Teams personal BF
   streaming; Copilot `groupChat` buffers to informative-stream finals with
   documented fallbacks. See
   [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md)
@@ -471,13 +478,16 @@ hermes a365 doctor                                                     # health 
 hermes a365 license --users <n> --agents <n> --plan E5                 # decide license
 hermes a365 register --agent-name "<Display Name>" [--m365]            # plan
 hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
-# Set A365_TENANT_ID + A365_APP_ID in ~/.hermes/.env before consent; AADSTS90094 → consent then register --apply.
-hermes a365 consent "<Display Name>"
+printf 'A365_TENANT_ID=%s\nA365_APP_ID=%s\n' "<tenant-guid>" "<agentBlueprintId>" >> ~/.hermes/.env
+chmod 600 ~/.hermes/.env
+# AADSTS90094 only: hermes a365 consent "<Display Name>" && hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --m365 --apply
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
 hermes a365 publish --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --aiteammate --apply
-# Upload printed zip; tunnel + activity-bridge update-endpoint; Path B sender allowlist + hermes gateway run --profile <slug>
+# MAC upload printed zip → Add instance (Path A)
+set -a; . ~/.hermes/.env; . ~/.hermes/agents/<slug>/.env; set +a
+hermes gateway run --profile <slug>                                         # /healthz, then tunnel
+hermes a365 activity-bridge update-endpoint --agent-name "<Display Name>" --url <https://...> --apply
 hermes a365 activity-bridge verify --slug <slug>
-hermes gateway run --profile <slug>
 hermes a365 status <slug>
 ```
 
@@ -488,7 +498,8 @@ config change:
 
 ```
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
-# Endpoint: activity-bridge update-endpoint and/or bot-service update-endpoint.
+# Start gateway (+ tunnel /healthz), then activity-bridge update-endpoint and/or
+# bot-service update-endpoint --agent-name "<display>" --url <https://...>.
 # New zip only when needed: publish --aiteammate or --copilot-chat [--app-version …].
 ```
 
