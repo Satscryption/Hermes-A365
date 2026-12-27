@@ -171,8 +171,9 @@ are documented limits and known issues for this release, not regressions.
   (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Framework S2S —
   the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). This
   is a setup requirement, not a gap: Path B is GA and live-validated
-  since v0.6.0. See the §11 runbook in
-  [`references/live-tenant-test.md`](references/live-tenant-test.md).
+  since v0.6.0. See Path B in
+  [`docs/live-tenant.md`](docs/live-tenant.md) (dated §11 walk:
+  [`references/live-tenant-test.md`](references/live-tenant-test.md)).
 - **Invoke activities (Path B).** The frozen invoke wire names this release
   handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
   names** (`task/fetch`, `handoff/action`, `message/fetchTask`,
@@ -404,6 +405,7 @@ archived at
 ├── pyproject.toml           # Python 3.11+ (Hermes gateway runtime: 3.14); uv-managed; optional [bridge] extras
 ├── a365.config.json.example # Seed copy for new tenant setup
 ├── docs/
+│   ├── live-tenant.md       # Current live-validation runbook (Path A/B)
 │   ├── historical/          # Archived design drafts (e.g. SPEC-v0.1-draft.md)
 │   └── submissions/         # Archived drafts of upstream issues we've filed
 ├── references/              # Dated snapshots + operator runbooks
@@ -413,7 +415,7 @@ archived at
 │   ├── error-codes.md
 │   ├── exposing-the-bot-endpoint.md # Tunnel/reverse-proxy options (non-prescriptive)
 │   ├── license-cost-table.md
-│   ├── live-tenant-test.md          # End-to-end runbook (operator-side)
+│   ├── live-tenant-test.md          # Dated historical E2E evidence (see docs/live-tenant.md)
 │   ├── releasing.md                 # PyPI + GitHub Release operator flow
 │   ├── m365-surface-coverage.md     # Surface matrix per slice 19t
 │   ├── opentelemetry-config.md

@@ -44,6 +44,8 @@ _PATH_B_MILESTONES = (
 _MILESTONE_IN_RUNBOOK = re.compile(r"^\d+\.\s+\*\*([a-z0-9-]+)\*\*", re.MULTILINE)
 _ATX_HEADING = re.compile(r"^#{1,6}\s+.+$", re.MULTILINE)
 
+_H2_SECTION = re.compile(r"^## (.+)$", re.MULTILINE)
+
 _SYNTH_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _SYNTH_APP_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 _SYNTH_OWNER_OID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
@@ -804,71 +806,117 @@ def _milestones_from_live_path_section(text: str, heading: str) -> list[str]:
     return found
 
 
+def _h2_sections_in_order(text: str) -> list[tuple[str, str]]:
+    matches = list(_H2_SECTION.finditer(text))
+    sections: list[tuple[str, str]] = []
+    for idx, match in enumerate(matches):
+        title = match.group(1).strip()
+        start = match.end()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+        sections.append((title, text[start:end]))
+    return sections
+
+
+def _append_section_markers(
+    order: list[str],
+    body: str,
+    markers: tuple[tuple[str, str], ...],
+    *,
+    section: str,
+) -> None:
+    positions: list[tuple[int, str]] = []
+    for needle, milestone in markers:
+        pos = body.find(needle)
+        assert pos >= 0, f"Section {section!r} missing {needle!r} for milestone {milestone!r}"
+        positions.append((pos, milestone))
+    positions.sort(key=lambda pair: pair[0])
+    for _, milestone in positions:
+        if milestone not in order:
+            order.append(milestone)
+
+
 def _milestones_from_quickstart_path_a(text: str) -> list[str]:
     order: list[str] = []
-    if "## Register blueprint and grant consent" not in text:
-        raise AssertionError("Path A quickstart missing Register section")
-    order.append("shared-registration")
-    inst = text.split("## Create local instance and configure runtime", 1)
-    assert len(inst) > 1, "Path A quickstart missing Create local instance section"
-    inst_body = inst[1].split("## Publish AI Teammate", 1)[0]
-    order.append("instance-create")
-    assert "hermes gateway setup --platform agent365" in inst_body
-    order.append("gateway-sender-policy")
-    assert "hermes a365 doctor --human" in inst_body
-    order.append("doctor-credential-check")
-    pub = text.split("## Publish AI Teammate", 1)[1].split("## Start gateway", 1)[0]
-    assert "--aiteammate" in pub
-    order.append("publish-aiteammate")
-    assert "Upload custom agent" in pub
-    order.append("mac-upload-capacity")
-    gw = text.split("## Start gateway, tunnel, and messaging endpoint", 1)[1]
-    gw = gw.split("## Verify Teams", 1)[0]
-    assert "/healthz" in gw
-    order.append("gateway-tunnel-health")
-    assert "activity-bridge update-endpoint" in gw
-    order.append("activity-bridge-update-endpoint")
-    verify = text.split("## Verify Teams 1:1 reply", 1)[1]
-    verify = verify.split("## Stop, optional cleanup", 1)[0]
-    assert "follow-up" in verify.lower() and "restart" in verify.lower()
-    order.append("verify-teams-reply")
-    order.append("stop-cleanup-plan")
+    for title, body in _h2_sections_in_order(text):
+        if title.startswith("Register blueprint and grant consent"):
+            order.append("shared-registration")
+        elif title.startswith("Create local instance and configure runtime"):
+            _append_section_markers(
+                order,
+                body,
+                (
+                    ("hermes a365 instance create", "instance-create"),
+                    ("hermes gateway setup --platform agent365", "gateway-sender-policy"),
+                    ("hermes a365 doctor --human", "doctor-credential-check"),
+                ),
+                section=title,
+            )
+        elif title.startswith("Publish AI Teammate package"):
+            assert "hermes a365 publish" in body and "--aiteammate" in body
+            order.append("publish-aiteammate")
+            assert "Add instance" in body
+            order.append("mac-upload-capacity")
+        elif title.startswith("Start gateway, tunnel, and messaging endpoint"):
+            _append_section_markers(
+                order,
+                body,
+                (
+                    ('"ok": true', "gateway-tunnel-health"),
+                    (
+                        "hermes a365 activity-bridge update-endpoint",
+                        "activity-bridge-update-endpoint",
+                    ),
+                ),
+                section=title,
+            )
+        elif title.startswith("Verify Teams 1:1 reply"):
+            assert "follow-up" in body.lower() and "restart" in body.lower()
+            order.append("verify-teams-reply")
+        elif title.startswith("Stop, optional cleanup"):
+            assert "hermes a365 cleanup" in body
+            order.append("stop-cleanup-plan")
     return order
 
 
 def _milestones_from_quickstart_path_b(text: str) -> list[str]:
-    prereq = text.split("## Register shared blueprint", 1)[0]
-    assert "Microsoft.BotService" in prereq and "Contributor" in prereq
-    order = ["path-b-environment"]
-    reg = text.split("## Register shared blueprint", 1)[1]
-    reg = reg.split("## Register Path B Bot Framework identity", 1)[0]
-    assert "AADSTS90094" in reg
-    order.append("shared-registration-consent")
-    bf = text.split("## Register Path B Bot Framework identity", 1)[1]
-    bf = bf.split("## Configure gateway and establish tunnel", 1)[0]
-    assert "A365_BF_APP_ID" in bf and "instance create" in bf
-    order.extend(["bf-app-identity", "instance-sender-doctor"])
-    tunnel = text.split("## Configure gateway and establish tunnel", 1)[1]
-    tunnel = tunnel.split("## Provision Bot Service", 1)[0]
-    assert "Do **not** run `bot-service create` until" in tunnel
-    order.append("gateway-tunnel-before-bot")
-    bot = text.split("## Provision Bot Service using the established endpoint", 1)[1]
-    bot = bot.split("## Publish CEA package", 1)[0]
-    assert "bot-service create" in bot
-    order.append("bot-service-create")
-    assert "PUT" in bot and "enableCalling: false" in bot
-    assert "PATCH" in bot and "omitting `enableCalling`" in bot
-    order.append("arm-teams-reconciliation")
-    pub = text.split("## Publish CEA package", 1)[1].split("## Upload in MAC", 1)[0]
-    assert "--copilot-chat" in pub
-    order.append("publish-copilot-chat")
-    mac = text.split("## Upload in MAC and verify Copilot Chat", 1)[1]
-    mac = mac.split("## Endpoint changes", 1)[0]
-    assert "visible assistant reply" in mac.lower() or "visible" in mac.lower()
-    order.append("mac-copilot-verify")
-    tail = text.split("## Endpoint changes; stop or clean up", 1)[1]
-    assert "bot-service cleanup" in tail or "bot-service update-endpoint" in tail
-    order.append("endpoint-rotate-cleanup")
+    order: list[str] = []
+    for title, body in _h2_sections_in_order(text):
+        if title.startswith("Prerequisites and operator inputs"):
+            assert "Contributor" in body
+            assert "`Microsoft.BotService` resource provider registered" in body
+            order.append("path-b-environment")
+        elif title.startswith("Register shared blueprint and grant consent"):
+            assert "AADSTS90094" in text
+            order.append("shared-registration-consent")
+        elif title.startswith("Register Path B Bot Framework identity"):
+            assert "hermes a365 instance create" in body
+            _append_section_markers(
+                order,
+                body,
+                (
+                    ("A365_BF_APP_ID=<bf-app-id>", "bf-app-identity"),
+                    ("allowlist resolve", "instance-sender-doctor"),
+                ),
+                section=title,
+            )
+        elif title.startswith("Configure gateway and establish tunnel"):
+            assert "Do **not** run `bot-service create` until" in body
+            order.append("gateway-tunnel-before-bot")
+        elif title.startswith("Provision Bot Service using the established endpoint"):
+            assert "hermes a365 bot-service create" in body
+            order.append("bot-service-create")
+            assert "enableCalling: false" in body
+            assert "PATCH" in body and "omitting `enableCalling`" in body
+            order.append("arm-teams-reconciliation")
+        elif title.startswith("Publish CEA package"):
+            assert "--copilot-chat" in body
+            order.append("publish-copilot-chat")
+        elif title.startswith("Upload in MAC and verify Copilot Chat"):
+            assert "visible assistant reply" in body.lower()
+            order.append("mac-copilot-verify")
+        elif title.startswith("Endpoint changes"):
+            assert "hermes a365 bot-service update-endpoint" in body
+            order.append("endpoint-rotate-cleanup")
     return order
 
 
@@ -895,6 +943,13 @@ def _assert_live_runbook_invariants(text: str) -> None:
     assert "--confirm-legacy-binding" in text
     assert "follow-up" in lower and "restart" in lower
     assert "visible reply" in lower or "visible rendered reply" in lower
+    assert "add instance" in lower
+    assert "hermes a365 cleanup" in text
+    assert "--confirm-orphan" in text
+    assert "--confirm-orphan-user" in text
+    assert "hermes a365 bot-service update-endpoint" in text
+    assert "--agent-name" in text
+    assert "activity-bridge verify" in text
 
 
 def _assert_readme_and_skill_link_live_runbook(
@@ -907,11 +962,24 @@ def _assert_readme_and_skill_link_live_runbook(
     assert "docs/live-tenant.md" in skill
 
 
-def _assert_path_orders_match_live(text: str) -> None:
+def _assert_path_orders_match_live(
+    text: str,
+    *,
+    path_a_quickstart: str | None = None,
+    path_b_quickstart: str | None = None,
+) -> None:
     path_a_live = _milestones_from_live_path_section(text, "## Path A —")
     path_b_live = _milestones_from_live_path_section(text, "## Path B —")
-    path_a_qs = _milestones_from_quickstart_path_a(PATH_A_QUICKSTART.read_text(encoding="utf-8"))
-    path_b_qs = _milestones_from_quickstart_path_b(PATH_B_QUICKSTART.read_text(encoding="utf-8"))
+    path_a_qs = _milestones_from_quickstart_path_a(
+        path_a_quickstart
+        if path_a_quickstart is not None
+        else PATH_A_QUICKSTART.read_text(encoding="utf-8")
+    )
+    path_b_qs = _milestones_from_quickstart_path_b(
+        path_b_quickstart
+        if path_b_quickstart is not None
+        else PATH_B_QUICKSTART.read_text(encoding="utf-8")
+    )
     assert path_a_live == list(_PATH_A_MILESTONES)
     assert path_b_live == list(_PATH_B_MILESTONES)
     assert path_a_qs == list(_PATH_A_MILESTONES)
@@ -954,6 +1022,24 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
     missing_step_a = text.replace("\n2. **instance-create**", "", 1)
     with pytest.raises(AssertionError):
         _assert_path_orders_match_live(missing_step_a)
+
+    no_add_instance = text.replace("**Add instance**", "**Upload only**")
+    with pytest.raises(AssertionError):
+        _assert_live_runbook_invariants(no_add_instance)
+
+    qs_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
+    reordered_qs_a = qs_a.replace(
+        "## Publish AI Teammate package",
+        "## TEMP publish",
+    ).replace(
+        "## Start gateway, tunnel, and messaging endpoint",
+        "## Publish AI Teammate package",
+    ).replace(
+        "## TEMP publish",
+        "## Start gateway, tunnel, and messaging endpoint",
+    )
+    with pytest.raises(AssertionError):
+        _assert_path_orders_match_live(text, path_a_quickstart=reordered_qs_a)
 
     readme_text = README.read_text()
     with pytest.raises(AssertionError):
