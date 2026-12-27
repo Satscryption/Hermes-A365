@@ -74,8 +74,9 @@ and per-release notes in [CHANGELOG.md](CHANGELOG.md). Review
 Operator quickstarts:
 [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
 [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B).
-[`references/live-tenant-test.md`](references/live-tenant-test.md) is dated
-end-to-end validation evidence (§11 for Path B); feature explanations below
+Current live-validation procedure:
+[`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) is
+dated end-to-end validation evidence (§11 for Path B); feature explanations below
 still cite the historical version tags and walks that proved each behaviour.
 
 ### Compatibility floors and gateway modes
@@ -170,8 +171,9 @@ are documented limits and known issues for this release, not regressions.
   (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Bot Framework S2S —
   the blueprint/agentic app can't mint BF tokens (`AADSTS82001`). This
   is a setup requirement, not a gap: Path B is GA and live-validated
-  since v0.6.0. See the §11 runbook in
-  [`references/live-tenant-test.md`](references/live-tenant-test.md).
+  since v0.6.0. See Path B in
+  [`docs/live-tenant.md`](docs/live-tenant.md) (dated §11 walk:
+  [`references/live-tenant-test.md`](references/live-tenant-test.md)).
 - **Invoke activities (Path B).** The frozen invoke wire names this release
   handles are listed in [`docs/SURFACE.md`](docs/SURFACE.md) under **Invoke wire
   names** (`task/fetch`, `handoff/action`, `message/fetchTask`,
@@ -403,6 +405,7 @@ archived at
 ├── pyproject.toml           # Python 3.11+ (Hermes gateway runtime: 3.14); uv-managed; optional [bridge] extras
 ├── a365.config.json.example # Seed copy for new tenant setup
 ├── docs/
+│   ├── live-tenant.md       # Current live-validation runbook (Path A/B)
 │   ├── historical/          # Archived design drafts (e.g. SPEC-v0.1-draft.md)
 │   └── submissions/         # Archived drafts of upstream issues we've filed
 ├── references/              # Dated snapshots + operator runbooks
@@ -412,7 +415,7 @@ archived at
 │   ├── error-codes.md
 │   ├── exposing-the-bot-endpoint.md # Tunnel/reverse-proxy options (non-prescriptive)
 │   ├── license-cost-table.md
-│   ├── live-tenant-test.md          # End-to-end runbook (operator-side)
+│   ├── live-tenant-test.md          # Dated historical E2E evidence (see docs/live-tenant.md)
 │   ├── releasing.md                 # PyPI + GitHub Release operator flow
 │   ├── m365-surface-coverage.md     # Surface matrix per slice 19t
 │   ├── opentelemetry-config.md
@@ -548,7 +551,8 @@ To move an existing install to a newer release, see [Upgrade and semver policy](
 ## Quick start
 
 Primary walkthroughs are [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
-[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B). [`references/live-tenant-test.md`](references/live-tenant-test.md) is dated supplementary validation (not canonical). At a
+[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B). Current live validation:
+[`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) is dated supplementary validation (not canonical). At a
 glance, against an **Agents > Overview > Try now** / **Billing > Licenses**-enrolled M365 tenant where you hold
 Global Admin: check the Path A template in MAC; standalone
 `AGENT_365` trial seats alone cannot enable **Add instance**.
@@ -607,9 +611,7 @@ hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper --kinds inst
 
 ### Quick start — Path B (Custom Engine Agent / Copilot Chat)
 
-Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094** — if `register --apply` stops there, run `hermes a365 consent` then re-run `register --apply`; BF app, tunnel-before-`bot-service create`, publish, MAC reply).
-[`references/live-tenant-test.md`](references/live-tenant-test.md) §11
-(CEA contract in §11.0).
+Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094** — if `register --apply` stops there, run `hermes a365 consent` then re-run `register --apply`; BF app, tunnel-before-`bot-service create`, publish, MAC reply). Current live validation: [`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) §11 is dated historical CEA evidence (contract in §11.0).
 
 Skipping `bot-service create` while still passing
 `--bot-id <bf-app-id>` registers a BF app id that was never provisioned in
