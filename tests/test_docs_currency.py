@@ -1,4 +1,4 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, S1 + S2 + S3)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1-S4)."""
 
 from __future__ import annotations
 
@@ -185,6 +185,139 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
     assert "3,600" in gateway or "3600" in gateway
 
 
+def test_readme_operator_paths_and_public_helpers() -> None:
+    """S4: README quickstart, operator setup, CLI sketch, secrets-at-rest chain."""
+    text = README.read_text()
+    quick = _section(text, "## Quick start", "### Quick start — Path B")
+    path_b = _section(
+        text,
+        "### Quick start — Path B (Custom Engine Agent / Copilot Chat)",
+        "## Operator setup",
+    )
+    operator = _section(text, "## Operator setup", "## Upgrade and semver policy")
+    subcmd = _section(text, "## Subcommand reference", "## Open work")
+    secrets = _section(text, "### Secrets at rest", "### Inbound webhook accepted residuals")
+
+    assert "docs/quickstart-path-a.md" in quick
+    assert "docs/quickstart-path-b.md" in quick
+    assert "dated supplementary" in quick
+    assert "(not canonical)" in quick
+    assert "canonical end-to-end walkthrough" not in quick
+
+    assert "**Linux**" in quick and "count is 1" in quick
+    assert "Windows is not supported" in quick
+    assert "Linux / Windows" not in quick
+
+    assert "test -f a365.config.json || cp" in quick
+    assert "when absent" in quick
+
+    assert "plan:" in quick.lower() or "without --apply" in quick.lower()
+    assert "--m365 --apply" in quick
+    assert "AADSTS90094" in quick
+    assert "agentBlueprintClientSecret" in quick
+
+    assert "Path A publish" in quick
+    assert '--tenant-id "<tenant-guid>" --aiteammate --apply' in quick
+
+    assert re.search(r"^hermes gateway run\b", quick, flags=re.M)
+    assert "hermes gateway run --profile inbox-helper" not in quick
+    assert "gateway.standalone" in quick
+    assert "activity-bridge serve" in quick
+    assert "HERMES_BRIDGE_WEBHOOK" in quick
+    assert "debug / no Hermes harness" not in quick
+    assert "alternative" in quick.lower()
+    assert re.search(r"^hermes a365 activity-bridge serve", quick, flags=re.M) is None, (
+        "activity-bridge serve must be commented alternative, not a sequential runnable step"
+    )
+
+    assert "confirm reachability" in quick.lower() or "/healthz" in quick
+    assert quick.index("hermes gateway run") < quick.index("update-endpoint")
+
+    path_a_bash = quick.split("```bash", 1)[1].split("```", 1)[0]
+    assert "A365_TENANT_ID" in path_a_bash and "A365_APP_ID" in path_a_bash
+    assert path_a_bash.index("A365_TENANT_ID") < path_a_bash.index("hermes a365 consent")
+    assert path_a_bash.index("A365_APP_ID") < path_a_bash.index("hermes a365 instance create")
+    assert "a365.generated.config.json" in path_a_bash
+    assert "agentBlueprintId" in path_a_bash
+
+    aad_resume = re.search(
+        r"^#\s*hermes a365 consent\b.*register\b.*--m365 --apply",
+        path_a_bash,
+        flags=re.M,
+    )
+    assert aad_resume is not None, (
+        "AADSTS90094 resume must be commented with consent before register --apply"
+    )
+    after_aad = path_a_bash[path_a_bash.index("AADSTS90094") :]
+    assert after_aad.index("consent") < after_aad.index("--m365 --apply")
+    assert re.search(r"^hermes a365 consent\b", path_a_bash, flags=re.M) is None, (
+        "consent must not be an unconditional runnable step"
+    )
+
+    assert "--kinds instance,blueprint" in quick
+    path_a_cleanup_lines = [
+        line.strip()
+        for line in path_a_bash.splitlines()
+        if line.strip().startswith("hermes a365 cleanup")
+    ]
+    assert len(path_a_cleanup_lines) == 1
+    cleanup_cmd = path_a_cleanup_lines[0].replace("\\", "").strip()
+    assert "--kinds instance,blueprint" in cleanup_cmd
+    assert "--apply" not in cleanup_cmd
+    assert "--confirm-bot-target" not in cleanup_cmd
+    assert "--confirm-legacy-binding" in quick
+
+    assert "docs/quickstart-path-b.md" in path_b
+    assert "```bash" not in path_b
+    assert "bot-service create" in path_b
+    assert "AADSTS90094" in path_b
+    assert "hermes a365 consent` then re-run `register --apply`" in path_b
+    assert "manifest.zip" not in path_b
+
+    assert "bridge.pid" in operator
+    assert "rendered client reply" in operator.lower()
+    assert "operator-initiated" in operator.lower() or "your own `az login`" in operator
+    assert "offline `allowlist resolve`" not in operator
+
+    assert "hermes-a365 allowlist resolve" in subcmd
+    for verb in ("create", "enable-channel", "update-endpoint", "cleanup", "verify"):
+        assert f"bot-service {verb}" in subcmd, f"missing bot-service {verb} in CLI sketch"
+    assert "--app-version" in subcmd
+    assert "--confirm-legacy-binding" in subcmd
+    assert "python -m hermes_a365.keychain" in subcmd
+    assert "reference-only" in subcmd
+    assert "internal helpers" not in subcmd.lower()
+
+    assert "Path A — profile env" in secrets
+    assert "extra.blueprint_client_secret" in secrets
+    assert "no fall-through to generated config" in secrets
+
+
+def test_readme_bot_service_cli_create_and_verify_flags() -> None:
+    """README bot-service create/verify CLI sketch matches bot_service.build_parser()."""
+    text = README.read_text()
+    subcmd = _section(text, "## Subcommand reference", "## Open work")
+
+    create_lines = [
+        line.strip()
+        for line in subcmd.splitlines()
+        if line.strip().startswith("hermes a365 bot-service create")
+    ]
+    assert len(create_lines) == 1, create_lines
+    create_line = create_lines[0]
+    assert "--resource-group" in create_line
+    assert "--endpoint" in create_line
+
+    verify_lines = [
+        line.strip()
+        for line in subcmd.splitlines()
+        if line.strip().startswith("hermes a365 bot-service verify")
+    ]
+    assert len(verify_lines) == 1, verify_lines
+    assert "--human" not in verify_lines[0]
+    assert "--directline-probe" in verify_lines[0]
+
+
 def test_readme_security_model_section_s2() -> None:
     text = README.read_text()
     section = _section(
@@ -268,8 +401,7 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
         assert row in secrets, row
 
     assert (
-        "Selected profile env → `gateway.platforms.agent365` `extra` → "
-        "`a365.generated.config.json`"
+        "Selected profile env → `gateway.platforms.agent365` `extra` → `a365.generated.config.json`"
     ) in secrets
     assert "Selected profile env → `extra`" in secrets
     assert "a365.generated.config.json` only (not operator `.env`)" in secrets
@@ -292,9 +424,7 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
     assert len(msal_lines) == 1
     assert "DPAPI" not in msal_lines[0]
     blueprint_lines = [
-        line
-        for line in secrets.splitlines()
-        if line.startswith("| Blueprint client id + secret |")
+        line for line in secrets.splitlines() if line.startswith("| Blueprint client id + secret |")
     ]
     assert len(blueprint_lines) == 1
     assert "DPAPI" in blueprint_lines[0]
