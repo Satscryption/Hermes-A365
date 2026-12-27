@@ -1323,6 +1323,10 @@ def _assert_protocol_transport_and_error_recovery(
     assert ", not Adaptive Cards" in protocol_text
     assert "send_image" in protocol_text
     assert "_action_submit_card" in protocol_text
+    assert "emit_card.py` templates ship **1.6**." in protocol_text
+    assert "Frozen `task/fetch` placeholder: **1.5**" in protocol_text
+    assert "(`send_image`) at **1.6**" in protocol_text
+    assert "(`_action_submit_card`) at **1.5**" in protocol_text
     assert "handoff/action" in protocol_text and "200" in protocol_text and "{}" in protocol_text
     assert "file-consent / handoff cards may use" not in protocol_text
 
@@ -1336,6 +1340,7 @@ def _assert_protocol_transport_and_error_recovery(
     )
     hits = [s for s in stale_protocol if s in protocol_text]
     assert not hits, f"stale protocol transport/TTL claims: {hits!r}"
+    assert "~24 h" not in protocol_text
 
     assert "hermes_a365.mutator.AADSTSError" in error_text
     assert "hermes_a365.register::AADSTSError" not in error_text
@@ -1377,6 +1382,49 @@ def test_protocol_transport_and_error_recovery() -> None:
     with pytest.raises(AssertionError):
         _assert_protocol_transport_and_error_recovery(
             protocol + "\nws_supported: true\n",
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "emit_card.py` templates ship **1.6**.",
+                "emit_card.py` templates ship **1.5**.",
+            ),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace("(`send_image`) at **1.6**", "(`send_image`) at **1.5**"),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "(`_action_submit_card`) at **1.5**",
+                "(`_action_submit_card`) at **1.6**",
+            ),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "Frozen `task/fetch` placeholder: **1.5**",
+                "Frozen `task/fetch` placeholder: **1.6**",
+            ),
+            errors,
+        )
+    swapped_card_versions = protocol.replace(
+        "(`send_image`) at **1.6**",
+        "(`send_image`) at **1.5**",
+    ).replace(
+        "(`_action_submit_card`) at **1.5**",
+        "(`_action_submit_card`) at **1.6**",
+    )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(swapped_card_versions, errors)
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol + "\nOperator note: conversation idle ~24 h before purge.\n",
             errors,
         )
     with pytest.raises(AssertionError):
