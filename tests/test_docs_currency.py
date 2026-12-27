@@ -49,6 +49,12 @@ _H2_SECTION = re.compile(r"^## (.+)$", re.MULTILINE)
 _SYNTH_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 _SYNTH_APP_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 _SYNTH_OWNER_OID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+_SYNTH_SUBSCRIPTION = "dddddddd-dddd-dddd-dddd-dddddddddddd"
+_SYNTH_ARM_BOT = (
+    f"/subscriptions/{_SYNTH_SUBSCRIPTION}/resourceGroups/rg-test/providers/"
+    "Microsoft.BotService/botServices/test-bot"
+)
+_INLINE_HERMES_A365 = re.compile(r"`(hermes a365 [^`]+)`")
 
 _BASH_FENCE = re.compile(r"^[ \t]*```bash\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
 _ANY_FENCE = re.compile(r"^[ \t]*```[\w-]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
@@ -639,13 +645,63 @@ def _substitute_path_a_placeholders(command: str) -> str:
         command.replace("<display-name>", "Test Agent")
         .replace("<tenant-id>", _SYNTH_TENANT)
         .replace("<tenant-guid>", _SYNTH_TENANT)
+        .replace("<subscription-id>", _SYNTH_SUBSCRIPTION)
         .replace("<slug>", "inbox-helper")
         .replace("<owner-email>", "owner@contoso.com")
         .replace("<owner-aad-id>", _SYNTH_OWNER_OID)
         .replace("<tunnel-host>", "tunnel.example.com")
+        .replace("<new-tunnel>", "tunnel.example.com")
+        .replace("<tunnel>", "tunnel.example.com")
+        .replace("<rg>", "rg-test")
+        .replace("<bf-app-id>", _SYNTH_APP_ID)
+        .replace("<azure-bot-name>", "test-bot")
+        .replace("<arm-resource-id>", _SYNTH_ARM_BOT)
+        .replace("<X.Y.Z>", "1.0.0")
         .replace("<agentBlueprintId-from-generated-config>", _SYNTH_APP_ID)
         .replace("<n>", "3")
     )
+
+
+def _extract_inline_hermes_a365_commands(text: str) -> list[str]:
+    return _INLINE_HERMES_A365.findall(text)
+
+
+def _assert_path_b_inline_command_flags(text: str) -> None:
+    inline = _extract_inline_hermes_a365_commands(text)
+    create_cmds = [c for c in inline if " bot-service create " in f" {c} "]
+    assert len(create_cmds) == 1, create_cmds
+    create = create_cmds[0]
+    for flag in (
+        "--agent-name",
+        "--resource-group",
+        "--endpoint",
+        "--tenant-id",
+        "--subscription-id",
+        "--appid",
+        "--bot-name",
+        "--apply",
+    ):
+        assert flag in create, f"missing {flag!r} in backticked create command"
+
+    enable_cmds = [c for c in inline if " bot-service enable-channel " in f" {c} "]
+    assert len(enable_cmds) == 1, enable_cmds
+    enable = enable_cmds[0]
+    for flag in ("--agent-name", "--confirm-bot-target", "--apply"):
+        assert flag in enable, f"missing {flag!r} in backticked enable-channel command"
+
+    publish_cmds = [
+        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
+    ]
+    assert len(publish_cmds) == 1, publish_cmds
+    publish = publish_cmds[0]
+    for flag in (
+        "--agent-name",
+        "--bot-id",
+        "--tenant-id",
+        "--app-version",
+        "--apply",
+    ):
+        assert flag in publish, f"missing {flag!r} in backticked copilot-chat publish command"
 
 
 def _build_plugin_parent_parser() -> argparse.ArgumentParser:
@@ -948,16 +1004,10 @@ def _assert_live_runbook_invariants(text: str) -> None:
     assert "--confirm-orphan" in text
     assert "--confirm-orphan-user" in text
     assert "hermes a365 bot-service update-endpoint" in text
-    assert "--agent-name" in text
     assert "activity-bridge verify" in text
-    assert "bot-service create" in text and "--resource-group" in text and "--endpoint" in text
-    assert "bot-service enable-channel" in text
-    assert "--copilot-chat" in text
-    publish_copilot = re.search(
-        r"publish[^\n]*--copilot-chat[^\n]*--apply",
-        text,
-    )
-    assert publish_copilot is not None
+    _assert_path_b_inline_command_flags(text)
+    for command in _extract_inline_hermes_a365_commands(text):
+        _parse_hermes_a365_argv(command)
 
 
 def _assert_readme_and_skill_link_live_runbook(
@@ -968,6 +1018,14 @@ def _assert_readme_and_skill_link_live_runbook(
     skill = skill_text if skill_text is not None else SKILL.read_text(encoding="utf-8")
     assert "docs/live-tenant.md" in readme
     assert "docs/live-tenant.md" in skill
+    path_b_quickstart = readme.split("### Quick start — Path B", 1)
+    assert len(path_b_quickstart) > 1, "README missing Path B quick start section"
+    path_b_body = path_b_quickstart[1].split("\n### ", 1)[0]
+    assert "docs/live-tenant.md" in path_b_body
+    assert "references/live-tenant-test.md" in path_b_body
+    lower_path_b = path_b_body.lower()
+    assert "dated" in lower_path_b or "historical" in lower_path_b
+    assert "§11" in path_b_body
 
 
 def _assert_path_orders_match_live(
@@ -1053,4 +1111,40 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
     with pytest.raises(AssertionError):
         _assert_readme_and_skill_link_live_runbook(
             readme_text=readme_text.replace("docs/live-tenant.md", ""),
+        )
+
+    inline = _extract_inline_hermes_a365_commands(text)
+    create_cmd = next(c for c in inline if " bot-service create " in f" {c} ")
+    enable_cmd = next(c for c in inline if " bot-service enable-channel " in f" {c} ")
+    publish_cmd = next(
+        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
+    )
+
+    def _strip_flag_from_backticked(doc: str, cmd: str, flag: str) -> str:
+        replacements = {
+            "--tenant-id": ' --tenant-id "<tenant-id>"',
+            "--apply": " --apply",
+            "--agent-name": ' --agent-name "<display-name>"',
+            "--confirm-bot-target": " --confirm-bot-target <arm-resource-id>",
+        }
+        token = replacements.get(flag, f" {flag}")
+        stripped = cmd.replace(token, "", 1)
+        return doc.replace(f"`{cmd}`", f"`{stripped}`", 1)
+
+    for flag in ("--apply", "--tenant-id"):
+        with pytest.raises(AssertionError):
+            _assert_live_runbook_invariants(_strip_flag_from_backticked(text, create_cmd, flag))
+
+    for flag in ("--agent-name", "--confirm-bot-target", "--apply"):
+        with pytest.raises(AssertionError):
+            _assert_live_runbook_invariants(_strip_flag_from_backticked(text, enable_cmd, flag))
+
+    for flag in ("--apply", "--tenant-id"):
+        with pytest.raises(AssertionError):
+            _assert_live_runbook_invariants(_strip_flag_from_backticked(text, publish_cmd, flag))
+
+    path_b_readme = readme_text.split("### Quick start — Path B", 1)[1].split("\n### ", 1)[0]
+    with pytest.raises(AssertionError):
+        _assert_readme_and_skill_link_live_runbook(
+            readme_text=readme_text.replace(path_b_readme, path_b_readme.replace("§11", "")),
         )
