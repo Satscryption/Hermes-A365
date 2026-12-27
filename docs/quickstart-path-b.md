@@ -79,9 +79,9 @@ hermes a365 register \
   --m365
 ```
 
-**Blueprint client secret (required):** After successful `a365 setup blueprint`, copy `agentBlueprintClientSecret` into `A365_BLUEPRINT_CLIENT_SECRET` in the selected profile's `~/.hermes/.env` **before** `setup permissions mcp` / `bot` (D24). Follow [`README.md`](../README.md) → **Security model** (`README.md:228–236`) (through the `setup permissions` clobber note) and [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** (through the copy-before-permissions warning).
+**Blueprint client secret (required):** After successful `a365 setup blueprint`, copy `agentBlueprintClientSecret` into `A365_BLUEPRINT_CLIENT_SECRET` in the selected profile's `~/.hermes/.env` **before** `setup permissions mcp` / `bot` (D24). Follow [README.md](../README.md#security-model) (Security model — through the `setup permissions` clobber note) and [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** (through the copy-before-permissions warning).
 
-`register --apply` runs blueprint and permission steps together with **no documented pause** for that intervening copy ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → composite apply). On a fresh composite run, if the generated credential is missing or empty, complete the documented recovery, then copy the **nonempty** resulting value into the profile env **before continuing** — a recovery flag, generated-file presence, or keychain-only storage does **not** satisfy the profile-env handoff. Verify saved `A365_BLUEPRINT_CLIENT_SECRET` at the checkpoint below (including after consent-deferred registration resumes). See [`README.md`](../README.md) → **Security model** (`README.md:228–236`) and runbook **§3**.
+`register --apply` runs blueprint and permission steps together with **no documented pause** for that intervening copy ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → composite apply). On a fresh composite run, if the generated credential is missing or empty, complete the documented recovery, then copy the **nonempty** resulting value into the profile env **before continuing** — a recovery flag, generated-file presence, or keychain-only storage does **not** satisfy the profile-env handoff. Verify saved `A365_BLUEPRINT_CLIENT_SECRET` at the checkpoint below (including after consent-deferred registration resumes). See [README.md](../README.md#security-model) and runbook **§3**.
 
 **Apply:** pin the tenant before `--apply`; forward `--m365`; keep `--auto-recover-secret` on live tenants while the GA CLI secret-persistence gap is open ([`SKILL.md`](../SKILL.md) → **`hermes a365 register`**).
 
@@ -107,13 +107,25 @@ chmod 600 ~/.hermes/.env
 
 Complete this checkpoint **before** consent below; keep both parent identifiers and the blueprint secret above available **before** the BF steps and `instance create`.
 
-If `register` reports **deferred admin consent**, run:
+If `hermes a365 register ... --apply` exits **`1`** reporting **deferred admin consent** (`AADSTS90094`), the MCP/Bot permission steps paused until an administrator grants consent. Before resuming, ensure parent `~/.hermes/.env` has nonempty `A365_TENANT_ID` (same tenant pin) and `A365_APP_ID` (`agentBlueprintId` from `a365.generated.config.json`), with file mode `0600`. Then run consent and confirm it exits `0`:
 
 ```bash
 hermes a365 consent "<display-name>"
+# or: hermes a365 consent "<display-name>" --no-open
 ```
 
-…or `hermes a365 consent "<display-name>" --no-open` ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; runbook **§4**).
+([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; runbook **§4**.)
+
+Rerun **`register --apply`** so the deferred permission steps complete and the profile env receives the blueprint secret:
+
+```bash
+hermes a365 register \
+  --agent-name "<display-name>" \
+  --tenant-id "<tenant-id>" \
+  --m365 \
+  --auto-recover-secret \
+  --apply
+```
 
 **Checkpoint:** `register --apply` completes the blueprint + permission plan, `a365.generated.config.json` exists (gitignored), `A365_BLUEPRINT_CLIENT_SECRET` is saved in the profile `~/.hermes/.env`, and `consent` exits `0` once scopes are granted — checkboxes in runbook **§3** and **§4**. You have **not** run Path A `publish --aiteammate` or **Add instance**; those are out of scope for Path B.
 
@@ -124,12 +136,16 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 **Operator summary:**
 
 1. **Entra portal → App registrations → New registration** — single-tenant service identity (no redirect URI). Example display name: `<display-name> Path B Identity`.
-2. **Certificates & secrets → New client secret** — copy the secret **value** (placeholder `<secret-value>` below) into `~/.hermes/.env`:
+2. **Certificates & secrets → New client secret** — restrict `~/.hermes/.env` before writing credentials; record the app id; write the secret **value** without passing it on the command line or leaving it in shell history (use a protected editor or a non-echoed prompt):
 
    ```bash
-   echo "A365_BF_APP_ID=<bf-app-id>" >> ~/.hermes/.env
-   echo "A365_BF_CLIENT_SECRET=<secret-value>" >> ~/.hermes/.env
+   umask 077
+   touch ~/.hermes/.env
    chmod 600 ~/.hermes/.env
+   echo "A365_BF_APP_ID=<bf-app-id>" >> ~/.hermes/.env
+   read -r -s BF_SECRET
+   printf 'A365_BF_CLIENT_SECRET=%s\n' "$BF_SECRET" >> ~/.hermes/.env
+   unset BF_SECRET
    ```
 
 3. **Outbound token mint** — the separate non-agentic app's client id and client secret authenticate to the per-tenant v2 token endpoint with `grant_type=client_credentials` and `scope=https://api.botframework.com/.default`. No `Bot.Connector` application permission or admin consent is required for this mint ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§11.2.5** step 3).
@@ -147,7 +163,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 5. **Configure gateway sender policy** before C2.2 exposes `/api/messages`: run **`hermes gateway setup --platform agent365`**, then set `A365_ALLOW_ALL_USERS=true` or `A365_ALLOWED_USERS=<csv>` in `~/.hermes/.env` ([`README.md`](../README.md) → **Operator setup**). For single-agent Path B, use **standalone** operation (leave `gateway.multiplex_profiles` unset).
    Path B senders are matched by Entra object ID (`aadObjectId`). Recommended (no Graph application permission): convert UPN/email entries once with your own `az login`: `printf '%s\n' <entries> | hermes-a365 allowlist resolve`, then paste the printed `A365_ALLOWED_USERS=` line.
    Optional runtime resolution: UPN/email entries left in `A365_ALLOWED_USERS` are resolved through Graph only when the app minting the Path B Graph token (`A365_BF_APP_ID` when set, else the blueprint) has User.Read.All (application, admin consent), the documented least-privileged permission for this lookup; without it they match no Path B sender by object ID.
-   If the app was granted only User.ReadBasic.All (application), grant User.Read.All or use the offline `allowlist resolve` instead.
+   If the app was granted only User.ReadBasic.All (application), grant User.Read.All or use the operator-side `allowlist resolve` command under your own `az login` instead (no Graph application permission on the bot app).
    Successful lookups are cached for 3600 s. A failed lookup resolves no object ID for that entry and becomes eligible for a retry 300 s later when Graph answers 400, 401, 403 or 404, or 60 s later for other failures. Eligible entries are retried only during qualifying inbound traffic, and an eligible entry may wait for a later pass. A 429 or 503 halts the pass: the throttled entry and the due entries it skipped share one backoff, set by a numeric-seconds Retry-After (at least 60 s and at most 3600 s) or 60 s without one, while entries already looked up in that pass keep their own retry times. Due entries are looked up least recently tried first. Path B keeps an expired id for at most 15 s while a refresh runs. The resolved object ID of a renamed or deleted user stops matching at the next refresh, and a reassigned UPN admits its new owner; object IDs do not follow reassignment. Edits to the list need a restart. Runtime lookup is by UPN only, so an email that is not the UPN is not resolved to an object ID; `allowlist resolve` also tries `mail`. An unresolved UPN or email entry stays in the list and can still match the activity's `userPrincipalName` or `email` fields.
 
 **C2.1 exit criteria:** blueprint + consent green; separate non-agentic BF app registered with `A365_BF_*` ready for `https://api.botframework.com/.default` client-credentials mint; live check is the first authenticated Path B turn producing a rendered outbound reply; `A365_BLUEPRINT_CLIENT_SECRET` and both parent identifiers in profile env; `A365_BF_*` in operator and per-agent env; instance `.env` present; doctor shows no errors (warnings reviewed).
@@ -156,10 +172,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 
 Tunnel-first ordering is frozen: record a working **public HTTPS** URL for `/api/messages` **before** `bot-service create`. Reuse the same mode/floor/ownership rules as [Gateway mode, Hermes floors, and profile ownership](#gateway-mode-hermes-floors-and-profile-ownership). HTTPS and reachability constraints: [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **What Microsoft requires** and **Options** (quick-tunnel examples in the runbook).
 
-**Operator notes (optional inbound files and multi-profile `agent365`):** To download inbound Teams file attachments (not just skip them), add the tenant's SharePoint personal-site host `<tenant>-my.sharepoint.com` to `A365_FILE_HOST_ALLOWLIST` or `gateway.platforms.agent365.extra.file_host_allowlist` — precedence is documented in [`src/hermes_a365/plugin/README.md`](../src/hermes_a365/plugin/README.md). Each profile's `agent365` adapter listens on one local port (default `3978`); it does not use Hermes `/p/<profile>/` ingress. For `1.0.0`, use standalone single-profile operation (a single default profile);
-multi-profile port and reverse-proxy path stripping are in
-[`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md),
-with dispatch caveats in [#409](https://github.com/satscryption/Hermes-A365/issues/409).
+**Operator notes (optional inbound files and multi-profile `agent365`):** To download inbound Teams file attachments (not just skip them), add the tenant's SharePoint personal-site host `<tenant>-my.sharepoint.com` to `A365_FILE_HOST_ALLOWLIST` or `gateway.platforms.agent365.extra.file_host_allowlist` — precedence is documented in [`src/hermes_a365/plugin/README.md`](../src/hermes_a365/plugin/README.md). Each profile's `agent365` adapter listens on one local port (default `3978`); it does not use Hermes `/p/<profile>/` ingress. For Path B on a single-agent host, use **standalone** operation with the default profile (`hermes gateway run`) or a named profile (`hermes gateway run --profile <slug>`), leaving `gateway.multiplex_profiles` unset. Multi-profile `agent365` still needs separate local ports and reverse-proxy path stripping — see [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) and Hermes multiplex limits ([#414](https://github.com/satscryption/Hermes-A365/issues/414)).
 
 **Typical layout (two terminals):**
 

@@ -38,7 +38,9 @@ PINNED_ACTIVITY_BRIDGE_COMMAND = (
 )
 
 FENCE_PATTERN = re.compile(r"^```[\w-]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
-BASH_FENCE_PATTERN = re.compile(r"^```bash\n(.*?)^```", re.MULTILINE | re.DOTALL)
+BASH_FENCE_PATTERN = re.compile(
+    r"^[ \t]*```bash\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL
+)
 
 
 def read_quickstart() -> str:
@@ -445,3 +447,166 @@ def test_teams_repair_docs_require_bound_target_and_commercial_arm_readback(
     runner.calls.clear()
     assert run_bot_service(build_parser().parse_args(legacy_argv)) == 1
     assert runner.calls == []
+
+
+_ATX_HEADING = re.compile(r"^(#{2,6})\s+(.+)$", re.MULTILINE)
+
+
+def _position_inside_fence(markdown: str, position: int) -> bool:
+    for match in FENCE_PATTERN.finditer(markdown):
+        if match.start() <= position < match.end():
+            return True
+    return False
+
+
+def _atx_sections(markdown: str) -> list[tuple[str, int, int]]:
+    headings: list[tuple[int, int, str]] = []
+    for match in _ATX_HEADING.finditer(markdown):
+        if _position_inside_fence(markdown, match.start()):
+            continue
+        level = len(match.group(1))
+        title = match.group(2).strip()
+        headings.append((level, match.start(), title))
+    sections: list[tuple[str, int, int]] = []
+    for index, (level, start, title) in enumerate(headings):
+        if level != 2:
+            continue
+        end = len(markdown)
+        for next_level, next_start, _ in headings[index + 1 :]:
+            if next_level <= level:
+                end = next_start
+                break
+        sections.append((title, start, end))
+    return sections
+
+
+def _section_titled(sections: list[tuple[str, int, int]], needle: str) -> tuple[str, int, int]:
+    for title, start, end in sections:
+        if needle in title:
+            return title, start, end
+    raise AssertionError(f"Missing ## section containing {needle!r}")
+
+
+def _assert_path_b_quickstart_currency(markdown: str) -> None:
+    assert "../README.md#security-model" in markdown
+    assert "README.md:228" not in markdown
+
+    lower = markdown.lower()
+    assert "aadsts90094" in lower
+    assert "deferred admin consent" in lower
+    commands = parse_complete_commands(markdown)
+    consent_cmds = [
+        c
+        for c in commands
+        if shlex.split(c)[:3] == ["hermes", "a365", "consent"]
+    ]
+    assert consent_cmds, "consent command missing in fenced bash"
+    assert any("--no-open" in c for c in consent_cmds) or "--no-open" in markdown
+    register_reruns = [
+        c
+        for c in commands
+        if "--apply" in c
+        and shlex.split(c)[:2] == ["hermes", "a365"]
+        and "register" in shlex.split(c)
+    ]
+    assert len(register_reruns) >= 2, (
+        "register --apply must appear for initial apply and post-consent rerun"
+    )
+    assert any("--auto-recover-secret" in c for c in register_reruns)
+
+    for fence in _bash_fences(markdown):
+        for line in fence.splitlines():
+            stripped = line.strip()
+            if "echo" in stripped.lower() and "A365_BF_CLIENT_SECRET=" in stripped:
+                raise AssertionError(
+                    "BF client secret must not be written via echo with a literal value"
+                )
+    assert "chmod 600" in markdown or "0600" in markdown
+    assert "umask 077" in markdown or "umask" in markdown
+    assert "read -r -s" in markdown or "protected editor" in markdown.lower()
+
+    assert "offline `allowlist resolve`" not in markdown
+    assert "use the offline" not in lower
+
+    assert "For 1.0.0" not in markdown
+    assert "#409" not in markdown
+    assert "gateway.multiplex_profiles" in markdown and "unset" in lower
+    assert "hermes gateway run --profile" in markdown
+
+    sections = _atx_sections(markdown)
+    _, bf_start, bf_end = _section_titled(sections, "Register Path B Bot Framework identity")
+    _, tunnel_start, tunnel_end = _section_titled(
+        sections, "Configure gateway and establish tunnel"
+    )
+    _, bot_start, _ = _section_titled(sections, "Provision Bot Service")
+    assert bf_start < tunnel_start < bot_start
+    assert "instance create" in markdown[bf_start:bf_end]
+    tunnel_body = markdown[tunnel_start:tunnel_end]
+    assert "Do **not** run `bot-service create` until" in tunnel_body
+    assert tunnel_end <= bot_start
+
+    create_cmd = find_apply_command(commands, "hermes", "a365", "bot-service", "create")
+    publish_cmd = find_apply_command(commands, "hermes", "a365", "publish")
+    assert create_cmd is not None and publish_cmd is not None
+    assert option_values(create_cmd).get("--appid") == ["<bf-app-id>"]
+    assert option_values(publish_cmd).get("--bot-id") == ["<bf-app-id>"]
+    assert "--app-version" in markdown and "<X.Y.Z>" in markdown
+    assert "visible assistant reply" in lower or "visible rendered" in lower
+
+
+def test_path_b_reconciles_identity_before_tunnel_and_publish() -> None:
+    _assert_path_b_quickstart_currency(read_quickstart())
+
+
+def test_path_b_currency_fails_on_stale_readme_line_number() -> None:
+    md = read_quickstart()
+    mutated = md.replace("../README.md#security-model", "README.md:228-236", 1)
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
+
+
+def test_path_b_currency_fails_without_register_rerun_after_consent() -> None:
+    md = read_quickstart()
+    mutated = re.sub(
+        r"Rerun \*\*`register --apply`\*\*.*?```\n\n\*\*Checkpoint:\*\*",
+        "**Checkpoint:**",
+        md,
+        count=1,
+        flags=re.DOTALL,
+    )
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
+
+
+def test_path_b_currency_fails_on_echo_bf_secret() -> None:
+    md = read_quickstart()
+    mutated = md.replace(
+        '   echo "A365_BF_APP_ID=<bf-app-id>" >> ~/.hermes/.env\n',
+        '   echo "A365_BF_APP_ID=<bf-app-id>" >> ~/.hermes/.env\n'
+        '   echo "A365_BF_CLIENT_SECRET=leak" >> ~/.hermes/.env\n',
+        1,
+    )
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
+
+
+def test_path_b_currency_fails_on_offline_allowlist_wording() -> None:
+    md = read_quickstart()
+    mutated = md.replace(
+        "operator-side `allowlist resolve`",
+        "offline `allowlist resolve`",
+        1,
+    )
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
+
+
+def test_path_b_currency_fails_on_stale_409_dispatch_caveat() -> None:
+    md = read_quickstart()
+    mutated = md.replace(
+        "Hermes multiplex limits ([#414]",
+        "dispatch caveats ([#409]",
+        1,
+    )
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
