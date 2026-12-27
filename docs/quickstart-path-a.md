@@ -76,7 +76,7 @@ hermes a365 register \
 
 **Existing blueprint / composite behaviour (D24).** Composite `hermes a365 register --apply` runs `setup blueprint` and the MCP/Bot permission steps **without an intervening pause** for manual copy-paste between them (staged `a365` CLI use is separate). After completion or when resuming a deferred run, verify `a365.generated.config.json` and that a **nonempty** blueprint client credential is persisted (check presence only — **do not print secret values**). Copy or confirm the profile `A365_BLUEPRINT_CLIENT_SECRET` **only after** apply completes — not mid-run. Handoff and post-apply credential verification: [`README.md`](../README.md) → **Secrets at rest** and [`SKILL.md`](../SKILL.md) → **`hermes a365 register`**.
 
-**Reconcile before publication** using the ownership anchor at `~/.hermes/agents/<slug>/.env` (written on successful `register --apply`; Path A `<slug>` must equal `slugify(<display-name>)`):
+**Reconcile before publication** using the ownership anchor at `~/.hermes/agents/<slug>/.env` (`register --apply` may record this after blueprint bind even when a deferred `AADSTS90094` step then exits `1`; Path A `<slug>` must equal `slugify(<display-name>)`):
 
 | Situation | Action |
 | --- | --- |
@@ -94,7 +94,15 @@ echo "A365_TENANT_ID=<tenant-id>" >> ~/.hermes/.env
 echo "A365_APP_ID=<agentBlueprintId-from-generated-config>" >> ~/.hermes/.env
 ```
 
-If `register --apply` stops with **deferred admin consent** (`AADSTS90094`, exit `1`), do **not** invent an app id: if deferral happened **before** `agentBlueprintId` was written, stop and resolve identification and ownership first — parent `A365_APP_ID` must not be empty. Once `agentBlueprintId` is available and the anchor is consistent:
+**Verify consent on the happy path** (even when `setup blueprint` already granted consent during `register --apply`):
+
+```bash
+hermes a365 consent "<display-name>"
+```
+
+Confirm the **complete** Microsoft Graph delegated grant ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **4. consent**). Add `--no-open` when a browser cannot be launched locally.
+
+**Deferred admin consent (`AADSTS90094`).** If `register --apply` stops with deferred admin consent (exit `1`), do **not** invent an app id: if deferral happened **before** `agentBlueprintId` was written, stop and resolve identification and ownership first — parent `A365_APP_ID` must not be empty. Once `agentBlueprintId` is available and the anchor is consistent:
 
 ```bash
 hermes a365 consent "<display-name>"
@@ -206,7 +214,7 @@ Send a **follow-up** in the same thread, then **restart** the gateway and repeat
 
 **Stop runtime only** (keep tenant registrations): stop gateway and tunnel separately ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.7 — Tear down**).
 
-**Full tenant cleanup:** dry-run first, review **each cleanup target** and resolved local slug, then apply with explicit confirmation gates — **`--confirm "<display-name>"`** and per-orphan **`--confirm-orphan`** when prompted; **`--purge-orphans` alone does not clear every leftover** (AI Teammate agentRegistry and store-managed deletes need manual follow-up per runbook §10).
+**Full tenant cleanup:** dry-run first, review **each cleanup target** and resolved local slug, then apply with explicit confirmation gates — **`--confirm "<display-name>"`**, per-orphan **`--confirm-orphan`** for surfaced orphan instances, and **`--confirm-orphan-user`** for agentic-user orphans when prompted; **`--purge-orphans` alone does not clear every leftover** (AI Teammate agentRegistry and store-managed deletes need manual follow-up per runbook §10).
 
 ```bash
 hermes a365 cleanup \

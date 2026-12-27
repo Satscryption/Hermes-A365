@@ -671,6 +671,21 @@ def test_path_a_reconciles_deferred_registration_before_publish() -> None:
     )
     assert env_block.index("chmod 600") < env_block.index("A365_TENANT_ID")
 
+    recovery_heading = "**Deferred admin consent (`AADSTS90094`).**"
+    assert recovery_heading in register_section
+    recovery_pos = register_section.index(recovery_heading)
+    pre_recovery = register_section[:recovery_pos]
+    happy_consent_cmds = [
+        c for c in _parse_complete_commands(pre_recovery) if c.startswith("hermes a365 consent")
+    ]
+    assert happy_consent_cmds, (
+        "expected fenced hermes a365 consent in happy-path C1.1 flow "
+        "(after parent ~/.hermes/.env, before AADSTS90094 recovery)"
+    )
+    for command in happy_consent_cmds:
+        _parse_hermes_a365_argv(command)
+    assert pre_recovery.index("```bash") < recovery_pos
+
     assert "AADSTS90094" in text
     assert "re-run the same tenant-pinned" in lower or "same tenant-pinned" in lower
     recovery_section = register_section[register_section.index("AADSTS90094") :]
@@ -716,6 +731,7 @@ def test_path_a_reconciles_deferred_registration_before_publish() -> None:
 
     assert "cleanup target" in lower or "each cleanup target" in lower
     assert "--confirm" in text
+    assert "--confirm-orphan-user" in text
     assert "--purge-orphans" in text and "does not clear" in lower
 
     hermes_cmds = [c for c in _parse_complete_commands(text) if c.startswith("hermes a365")]
