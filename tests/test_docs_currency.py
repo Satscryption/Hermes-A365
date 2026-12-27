@@ -999,7 +999,9 @@ def _assert_unconditional_parent_env_in_shared(shared: str) -> None:
         assert needle in pre_aad, f"{needle!r} must appear before deferred-consent step"
     assert "0600" in pre_aad or "protected" in pre_aad.lower()
     assert "immediately" in lower or "completed immediately" in lower
-    assert "consent" in pre_aad.lower() or "instance create" in pre_aad.lower()
+    assert "hermes a365 consent" in pre_aad
+    assert "even when" in lower and "succeeded immediately" in lower
+    assert "instance create" in pre_aad.lower()
     deferred = shared[aad_pos:]
     assert "consent" in deferred and "register --apply" in deferred
     assert "populate" not in deferred.split("consent", 1)[0].lower() or (
@@ -1029,8 +1031,15 @@ def _assert_live_runbook_invariants(text: str) -> None:
     assert "--confirm-bot-target" in text
     shared = _shared_registration_section(text)
     _assert_unconditional_parent_env_in_shared(shared)
+    path_a_step_1 = _live_path_step_line(text, "## Path A —", 1)
+    assert "consent" in path_a_step_1.lower()
+    assert "deferred" in path_a_step_1.lower() or "aadsts" in path_a_step_1.lower()
+    path_b_step_2 = _live_path_step_line(text, "## Path B —", 2)
+    assert "consent" in path_b_step_2.lower()
+    assert "deferred" in path_b_step_2.lower() or "happy-path" in path_b_step_2.lower()
     path_a_step_10 = _live_path_step_line(text, "## Path A —", 10)
     assert "--apply" in path_a_step_10
+    assert "--kinds instance,blueprint" in path_a_step_10
     path_b_step_4 = _live_path_step_line(text, "## Path B —", 4)
     assert "hermes gateway setup --platform agent365" in path_b_step_4
     path_b_step_10 = _live_path_step_line(text, "## Path B —", 10)
@@ -1138,13 +1147,31 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         "nonempty `A365_TENANT_ID` (same tenant pin) and `A365_APP_ID` (from "
         "`agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; "
         "`register --apply` does not write those parent keys.\n"
-        "4. **`AADSTS90094` / exit 1 deferred admin consent:** with parent env populated "
-        "per step 3 when a blueprint ID exists, run",
+        "4. **Happy-path consent verification:** with parent env populated per step 3, run "
+        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
+        "immediately — before `instance create`.\n"
+        "5. **`AADSTS90094` / exit 1 deferred admin consent (consent-resume):** with parent "
+        "env populated per step 3 when a blueprint ID exists, run",
         "3. **`AADSTS90094` / exit 1 deferred admin consent:** populate protected (`0600`) "
         "parent `~/.hermes/.env` (`A365_TENANT_ID`, `A365_APP_ID` from `agentBlueprintId`), run",
-    ).replace("5. Verify nonempty", "4. Verify nonempty")
+    ).replace("6. Verify nonempty", "4. Verify nonempty")
     with pytest.raises(AssertionError):
         _assert_live_runbook_invariants(gated_parent_only_on_aad)
+
+    no_happy_consent = text.replace(
+        "4. **Happy-path consent verification:** with parent env populated per step 3, run "
+        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
+        "immediately — before `instance create`.\n",
+        "",
+    )
+    with pytest.raises(AssertionError):
+        _assert_live_runbook_invariants(no_happy_consent)
+
+    no_cleanup_kinds = text.replace("--kinds instance,blueprint", "")
+    with pytest.raises(AssertionError):
+        _assert_live_runbook_invariants(no_cleanup_kinds)
 
     qs_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
     reordered_qs_a = qs_a.replace(
@@ -1178,6 +1205,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
             "--tenant-id": ' --tenant-id "<tenant-id>"',
             "--apply": " --apply",
             "--agent-name": ' --agent-name "<display-name>"',
+            "--channel": " --channel msteams",
             "--confirm-bot-target": " --confirm-bot-target <arm-resource-id>",
         }
         token = replacements.get(flag, f" {flag}")
@@ -1188,7 +1216,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         with pytest.raises(AssertionError):
             _assert_live_runbook_invariants(_strip_flag_from_backticked(text, create_cmd, flag))
 
-    for flag in ("--agent-name", "--confirm-bot-target", "--apply"):
+    for flag in ("--agent-name", "--channel", "--confirm-bot-target", "--apply"):
         with pytest.raises(AssertionError):
             _assert_live_runbook_invariants(_strip_flag_from_backticked(text, enable_cmd, flag))
 

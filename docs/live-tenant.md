@@ -20,14 +20,15 @@ Applies to **both** paths before path-specific steps.
 1. Pin tenant (`--tenant-id`): dry-run `hermes a365 register --agent-name "<display-name>" --tenant-id "<tenant-id>" --m365` (no `--apply`), then apply with the same pins plus `--auto-recover-secret`, `--apply`.
 2. **Failure branches:** existing app without a matching per-agent ownership anchor, or ambiguous/mismatched app → **stop** and resolve ownership first. Use `--update-permissions` only for intentional reconciliation of an **owned** blueprint.
 3. **Parent `~/.hermes/.env` (unconditional):** once `agentBlueprintId` is in `a365.generated.config.json` — whether `register --apply` completed immediately or paused on deferred consent — protect parent `~/.hermes/.env` (`0600`) with nonempty `A365_TENANT_ID` (same tenant pin) and `A365_APP_ID` (from `agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; `register --apply` does not write those parent keys.
-4. **`AADSTS90094` / exit 1 deferred admin consent:** with parent env populated per step 3 when a blueprint ID exists, run `hermes a365 consent "<display-name>"` (verify complete delegated Graph grant), then rerun the same tenant-pinned `register --apply`. If deferral happened **before** a blueprint ID was available, **stop** — do not invent an app ID or proceed with an empty parent field.
-5. Verify nonempty `A365_BLUEPRINT_CLIENT_SECRET` in protected `~/.hermes/.env` **without printing** the secret (`register --apply` does not write the profile env key; D24 copy/confirm).
+4. **Happy-path consent verification:** with parent env populated per step 3, run `hermes a365 consent "<display-name>"` (exit **0** and verify the **complete** Microsoft Graph delegated grant) **even when** `register --apply` succeeded immediately — before `instance create`.
+5. **`AADSTS90094` / exit 1 deferred admin consent (consent-resume):** with parent env populated per step 3 when a blueprint ID exists, run `hermes a365 consent "<display-name>"` (verify complete delegated Graph grant), then rerun the same tenant-pinned `register --apply`. If deferral happened **before** a blueprint ID was available, **stop** — do not invent an app ID or proceed with an empty parent field.
+6. Verify nonempty `A365_BLUEPRINT_CLIENT_SECRET` in protected `~/.hermes/.env` **without printing** the secret (`register --apply` does not write the profile env key; D24 copy/confirm).
 
 ## Path A — AI Teammate (Teams)
 
 Ordered procedure (matches [`docs/quickstart-path-a.md`](quickstart-path-a.md)):
 
-1. **shared-registration** — shared registration, deferred-consent reconciliation, parent `~/.hermes/.env` (`0600`), blueprint secret check (above).
+1. **shared-registration** — shared registration (above): unconditional parent `~/.hermes/.env` (`0600`), happy-path `consent` verification, deferred-consent resume when needed, blueprint secret check.
 2. **instance-create** — `hermes a365 instance create <slug> --owner "<owner-email>" --owner-aad-id "<owner-aad-id>" --apply`; confirm `AA_INSTANCE_ID` in `~/.hermes/agents/<slug>/.env`.
 3. **gateway-sender-policy** — `hermes gateway setup --platform agent365` and restrictive sender policy (`A365_ALLOWED_USERS` / `A365_ALLOW_ALL_USERS`).
 4. **doctor-credential-check** — `hermes a365 doctor --human`, status / **credential-source** check; `hermes a365 activity-bridge verify --slug <slug>` before exposing a public `/api/messages` gateway or tunnel.
@@ -36,14 +37,14 @@ Ordered procedure (matches [`docs/quickstart-path-a.md`](quickstart-path-a.md)):
 7. **gateway-tunnel-health** — start gateway profile; `http://127.0.0.1:3978/healthz` returns `{"ok": true}`; establish public HTTPS tunnel.
 8. **activity-bridge-update-endpoint** — plan and apply `hermes a365 activity-bridge update-endpoint --agent-name "<display-name>" --tenant-id "<tenant-id>" --url "https://<tunnel>/api/messages" --apply` (MCP Platform messaging endpoint); recheck credential source after CLI mutations.
 9. **verify-teams-reply** — Teams 1:1 distinctive prompt: record receipt, transport, and **visible reply** separately; confirm **follow-up** and repeat after **restart** (mark unavailable capacity/client evidence **unverified**).
-10. **stop-cleanup-plan** — stop local services separately from tenant teardown; dry-run `hermes a365 cleanup --agent-name "<display-name>" --tenant-id "<tenant-id>" --slug <slug>`, review each cleanup target, then apply with **`--apply`**, **`--confirm "<display-name>"`**, per-orphan **`--confirm-orphan`**, and **`--confirm-orphan-user`** when prompted (`--purge-orphans` alone does not clear all leftovers).
+10. **stop-cleanup-plan** — stop local services separately from tenant teardown; dry-run `hermes a365 cleanup --agent-name "<display-name>" --tenant-id "<tenant-id>" --slug <slug> --kinds instance,blueprint`, review each cleanup target, then apply with **`--apply`**, **`--confirm "<display-name>"`**, **`--kinds instance,blueprint`**, per-orphan **`--confirm-orphan`**, and **`--confirm-orphan-user`** when prompted (`--purge-orphans` alone does not clear all leftovers).
 
 ## Path B — Custom Engine Agent (M365 Copilot Chat)
 
 Ordered procedure (matches [`docs/quickstart-path-b.md`](quickstart-path-b.md)):
 
 1. **path-b-environment** — supported environment; same Entra tenant + Azure subscription; **Contributor** (working assumption); `Microsoft.BotService` provider registered.
-2. **shared-registration-consent** — shared blueprint registration, protected credential handoff, consent-resume (skip Path A `publish --aiteammate` and cloud activation).
+2. **shared-registration-consent** — shared registration (above): parent env handoff, happy-path `consent` verification, deferred-consent resume when needed (skip Path A `publish --aiteammate` and cloud activation).
 3. **bf-app-identity** — separate non-agentic BF app (`A365_BF_APP_ID`, protected `A365_BF_CLIENT_SECRET` via `0600` non-echoed write; `https://api.botframework.com/.default` client-credentials mint).
 4. **instance-sender-doctor** — `hermes a365 instance create "<slug>" --owner "<owner-email>" --owner-aad-id "<owner-aad-id>" --apply` (confirm `AA_INSTANCE_ID` and BF propagation without printing secrets); `hermes gateway setup --platform agent365`, restrictive sender policy including operator-side `allowlist resolve` under `az login`, and `hermes a365 doctor --human` (review warnings).
 5. **gateway-tunnel-before-bot** — start gateway; `{"ok": true}` health; public HTTPS tunnel; record `/api/messages` URL **before** Bot Service creation.
