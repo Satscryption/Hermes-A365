@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 SKILL = ROOT / "SKILL.md"
 REFERENCES_README = ROOT / "references" / "README.md"
+PROTOCOL_SHAPES = ROOT / "references" / "activity-protocol-shapes.md"
+ERROR_CODES = ROOT / "references" / "error-codes.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
 PATH_A_QUICKSTART = ROOT / "docs" / "quickstart-path-a.md"
 PATH_B_QUICKSTART = ROOT / "docs" / "quickstart-path-b.md"
@@ -690,9 +692,7 @@ def _assert_path_b_inline_command_flags(text: str) -> None:
     for flag in ("--agent-name", "--channel", "--confirm-bot-target", "--apply"):
         assert flag in enable, f"missing {flag!r} in backticked enable-channel command"
 
-    publish_cmds = [
-        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
-    ]
+    publish_cmds = [c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c]
     assert len(publish_cmds) == 1, publish_cmds
     publish = publish_cmds[0]
     for flag in (
@@ -1149,7 +1149,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         "`agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; "
         "`register --apply` does not write those parent keys.\n"
         "4. **Happy-path consent verification:** with parent env populated per step 3, run "
-        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        '`hermes a365 consent "<display-name>"` (exit **0** and verify the **complete** '
         "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
         "immediately — before `instance create`.\n"
         "5. **`AADSTS90094` / exit 1 deferred admin consent (consent-resume):** with parent "
@@ -1162,7 +1162,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
 
     no_happy_consent = text.replace(
         "4. **Happy-path consent verification:** with parent env populated per step 3, run "
-        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        '`hermes a365 consent "<display-name>"` (exit **0** and verify the **complete** '
         "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
         "immediately — before `instance create`.\n",
         "",
@@ -1175,15 +1175,19 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         _assert_live_runbook_invariants(no_cleanup_kinds)
 
     qs_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
-    reordered_qs_a = qs_a.replace(
-        "## Publish AI Teammate package",
-        "## TEMP publish",
-    ).replace(
-        "## Start gateway, tunnel, and messaging endpoint",
-        "## Publish AI Teammate package",
-    ).replace(
-        "## TEMP publish",
-        "## Start gateway, tunnel, and messaging endpoint",
+    reordered_qs_a = (
+        qs_a.replace(
+            "## Publish AI Teammate package",
+            "## TEMP publish",
+        )
+        .replace(
+            "## Start gateway, tunnel, and messaging endpoint",
+            "## Publish AI Teammate package",
+        )
+        .replace(
+            "## TEMP publish",
+            "## Start gateway, tunnel, and messaging endpoint",
+        )
     )
     with pytest.raises(AssertionError):
         _assert_path_orders_match_live(text, path_a_quickstart=reordered_qs_a)
@@ -1197,9 +1201,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
     inline = _extract_inline_hermes_a365_commands(text)
     create_cmd = next(c for c in inline if " bot-service create " in f" {c} ")
     enable_cmd = next(c for c in inline if " bot-service enable-channel " in f" {c} ")
-    publish_cmd = next(
-        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
-    )
+    publish_cmd = next(c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c)
 
     def _strip_flag_from_backticked(doc: str, cmd: str, flag: str) -> str:
         replacements = {
@@ -1294,6 +1296,157 @@ def _assert_cli_snapshot_errata_and_reference_navigation(
 
 _CORRECTIONS_ANCHOR = "references/README.md#current-cli-guidance-and-snapshot-corrections"
 _CLI_SNAPSHOT_LINK = "references/a365-cli-reference.md"
+
+
+def _assert_protocol_transport_and_error_recovery(
+    protocol_text: str,
+    error_text: str,
+) -> None:
+    """S10: protocol + error reference claims match shipped bridge/consent code."""
+    from hermes_a365.activity_bridge import DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES
+    from hermes_a365.consent import BLUEPRINT_GRAPH_DELEGATED_SCOPES
+
+    assert "POST /api/messages" in protocol_text
+    assert "GET /healthz" in protocol_text
+    assert "invoke.INVOKE_REGISTRY" in protocol_text or "invoke registry" in protocol_text.lower()
+    assert "task/fetch" in protocol_text
+    assert "handoff/action" in protocol_text
+    assert "message/fetchTask" in protocol_text
+    assert "message/submitAction" in protocol_text
+    assert "fileConsent/invoke" in protocol_text
+    assert "501" in protocol_text
+    assert "Hermes" in protocol_text and "Request received." in protocol_text
+    assert "empty_invoke_ack" in protocol_text or "JSON ``{}``" in protocol_text
+
+    assert "FileConsentCard" in protocol_text
+    assert "FileInfoCard" in protocol_text
+    assert ", not Adaptive Cards" in protocol_text
+    assert "send_image" in protocol_text
+    assert "_action_submit_card" in protocol_text
+    assert "emit_card.py` templates ship **1.6**." in protocol_text
+    assert "Frozen `task/fetch` placeholder: **1.5**" in protocol_text
+    assert "(`send_image`) at **1.6**" in protocol_text
+    assert "(`_action_submit_card`) at **1.5**" in protocol_text
+    assert "handoff/action" in protocol_text and "200" in protocol_text and "{}" in protocol_text
+    assert "file-consent / handoff cards may use" not in protocol_text
+
+    stale_protocol = (
+        "ws_supported",
+        "query-entra --instance-channel",
+        "WebSocket",
+        "long poll",
+        "Conversation TTL of ~24 h",
+        "re-resolves `conversation.id` on `NotFound`",
+    )
+    hits = [s for s in stale_protocol if s in protocol_text]
+    assert not hits, f"stale protocol transport/TTL claims: {hits!r}"
+    assert "~24 h" not in protocol_text
+
+    assert "hermes_a365.mutator.AADSTSError" in error_text
+    assert "hermes_a365.register::AADSTSError" not in error_text
+    assert "AADSTS90094" in error_text
+    assert "consent_deferred" in error_text or "hermes a365 consent" in error_text
+    assert "re-run" in error_text.lower() or "re-runs" in error_text.lower()
+    assert "exit 1" in error_text.lower() or "exits 1" in error_text
+    assert "AADSTS82001" in error_text
+    assert "AADSTS70043" in error_text
+    assert "hermes_a365.activity_bridge.TokenAcquisitionError" in error_text
+    assert "generic `AADSTSError` via `serve`" not in error_text
+    assert "Conversation TTL of ~24 h" not in error_text
+    assert "~24 h" not in error_text
+
+    assert "a365 query-entra --scopes" not in error_text
+    assert "hermes a365 status" in error_text
+    for scope in BLUEPRINT_GRAPH_DELEGATED_SCOPES:
+        assert scope in error_text, scope
+    assert len(BLUEPRINT_GRAPH_DELEGATED_SCOPES) == 8
+
+    assert "Application permissions are explicitly unsupported" not in error_text
+    assert "401" in error_text and "403" in error_text
+    assert "DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES" in error_text
+    for suffix in DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES:
+        assert suffix in error_text, suffix
+
+
+def test_protocol_transport_and_error_recovery() -> None:
+    """S10: lock protocol transport, invoke registry, and error-catalog corrections."""
+    protocol = PROTOCOL_SHAPES.read_text(encoding="utf-8")
+    errors = ERROR_CODES.read_text(encoding="utf-8")
+    _assert_protocol_transport_and_error_recovery(protocol, errors)
+
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace("POST /api/messages", "POST /api/legacy"),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol + "\nws_supported: true\n",
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "emit_card.py` templates ship **1.6**.",
+                "emit_card.py` templates ship **1.5**.",
+            ),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace("(`send_image`) at **1.6**", "(`send_image`) at **1.5**"),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "(`_action_submit_card`) at **1.5**",
+                "(`_action_submit_card`) at **1.6**",
+            ),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace(
+                "Frozen `task/fetch` placeholder: **1.5**",
+                "Frozen `task/fetch` placeholder: **1.6**",
+            ),
+            errors,
+        )
+    swapped_card_versions = protocol.replace(
+        "(`send_image`) at **1.6**",
+        "(`send_image`) at **1.5**",
+    ).replace(
+        "(`_action_submit_card`) at **1.5**",
+        "(`_action_submit_card`) at **1.6**",
+    )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(swapped_card_versions, errors)
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol + "\nOperator note: conversation idle ~24 h before purge.\n",
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("hermes_a365.mutator.AADSTSError", "hermes_a365.register::AADSTSError"),
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("Mail.ReadWrite", ""),
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors + "\nApplication permissions are explicitly unsupported.\n",
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES", "_TRUSTED"),
+        )
 
 
 def test_cli_snapshot_errata_and_reference_navigation() -> None:
