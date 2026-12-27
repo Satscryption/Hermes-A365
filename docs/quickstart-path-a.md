@@ -102,7 +102,7 @@ hermes a365 consent "<display-name>"
 
 Confirm the **complete** Microsoft Graph delegated grant ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **4. consent**). Add `--no-open` when a browser cannot be launched locally.
 
-**Deferred admin consent (`AADSTS90094`).** If `register --apply` stops with deferred admin consent (exit `1`), do **not** invent an app id: if deferral happened **before** `agentBlueprintId` was written, stop and resolve identification and ownership first — parent `A365_APP_ID` must not be empty. Once `agentBlueprintId` is available and the anchor is consistent:
+**Deferred admin consent (`AADSTS90094`).** If `register --apply` stops with deferred admin consent (exit `1`), do **not** invent an app id: if deferral happened **before** `agentBlueprintId` was written, stop and resolve identification and ownership first — parent `A365_APP_ID` must not be empty. Once `agentBlueprintId` is available and the anchor is consistent, ensure parent `~/.hermes/.env` already holds nonempty `A365_TENANT_ID` and `A365_APP_ID` (from `agentBlueprintId`, mode `0600`) — complete **Parent `~/.hermes/.env`** above if you jumped here:
 
 ```bash
 hermes a365 consent "<display-name>"

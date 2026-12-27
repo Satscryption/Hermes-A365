@@ -675,20 +675,23 @@ def test_path_a_reconciles_deferred_registration_before_publish() -> None:
     assert recovery_heading in register_section
     recovery_pos = register_section.index(recovery_heading)
     pre_recovery = register_section[:recovery_pos]
+    parent_env_heading = "**Parent `~/.hermes/.env`"
+    assert parent_env_heading in pre_recovery
+    happy_path_slice = pre_recovery[pre_recovery.index(parent_env_heading) :]
     happy_consent_cmds = [
-        c for c in _parse_complete_commands(pre_recovery) if c.startswith("hermes a365 consent")
+        c for c in _parse_complete_commands(happy_path_slice) if c.startswith("hermes a365 consent")
     ]
     assert happy_consent_cmds, (
         "expected fenced hermes a365 consent in happy-path C1.1 flow "
         "(after parent ~/.hermes/.env, before AADSTS90094 recovery)"
     )
+    assert happy_path_slice.index("chmod 600") < happy_path_slice.index("hermes a365 consent")
     for command in happy_consent_cmds:
         _parse_hermes_a365_argv(command)
-    assert pre_recovery.index("```bash") < recovery_pos
 
     assert "AADSTS90094" in text
     assert "re-run the same tenant-pinned" in lower or "same tenant-pinned" in lower
-    recovery_section = register_section[register_section.index("AADSTS90094") :]
+    recovery_section = register_section[recovery_pos:]
     assert "agentBlueprintId" in recovery_section and "stop" in recovery_section.lower()
     recovery_cmds = [
         c for c in _parse_complete_commands(recovery_section) if c.startswith("hermes a365")
@@ -731,6 +734,7 @@ def test_path_a_reconciles_deferred_registration_before_publish() -> None:
 
     assert "cleanup target" in lower or "each cleanup target" in lower
     assert "--confirm" in text
+    assert "--confirm-orphan" in text
     assert "--confirm-orphan-user" in text
     assert "--purge-orphans" in text and "does not clear" in lower
 
