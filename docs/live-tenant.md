@@ -19,8 +19,9 @@ Applies to **both** paths before path-specific steps.
 
 1. Pin tenant (`--tenant-id`): dry-run `hermes a365 register --agent-name "<display-name>" --tenant-id "<tenant-id>" --m365` (no `--apply`), then apply with the same pins plus `--auto-recover-secret`, `--apply`.
 2. **Failure branches:** existing app without a matching per-agent ownership anchor, or ambiguous/mismatched app → **stop** and resolve ownership first. Use `--update-permissions` only for intentional reconciliation of an **owned** blueprint.
-3. **`AADSTS90094` / exit 1 deferred admin consent:** populate protected (`0600`) parent `~/.hermes/.env` (`A365_TENANT_ID`, `A365_APP_ID` from `agentBlueprintId`), run `hermes a365 consent "<display-name>"` (verify complete delegated Graph grant), then rerun the same tenant-pinned `register --apply`. If deferral happened **before** a blueprint ID was available, **stop** — do not invent an app ID or proceed with an empty parent field.
-4. Verify nonempty `A365_BLUEPRINT_CLIENT_SECRET` in protected `~/.hermes/.env` **without printing** the secret (`register --apply` does not write the profile env key; D24 copy/confirm).
+3. **Parent `~/.hermes/.env` (unconditional):** once `agentBlueprintId` is in `a365.generated.config.json` — whether `register --apply` completed immediately or paused on deferred consent — protect parent `~/.hermes/.env` (`0600`) with nonempty `A365_TENANT_ID` (same tenant pin) and `A365_APP_ID` (from `agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; `register --apply` does not write those parent keys.
+4. **`AADSTS90094` / exit 1 deferred admin consent:** with parent env populated per step 3 when a blueprint ID exists, run `hermes a365 consent "<display-name>"` (verify complete delegated Graph grant), then rerun the same tenant-pinned `register --apply`. If deferral happened **before** a blueprint ID was available, **stop** — do not invent an app ID or proceed with an empty parent field.
+5. Verify nonempty `A365_BLUEPRINT_CLIENT_SECRET` in protected `~/.hermes/.env` **without printing** the secret (`register --apply` does not write the profile env key; D24 copy/confirm).
 
 ## Path A — AI Teammate (Teams)
 

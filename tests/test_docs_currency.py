@@ -686,7 +686,7 @@ def _assert_path_b_inline_command_flags(text: str) -> None:
     enable_cmds = [c for c in inline if " bot-service enable-channel " in f" {c} "]
     assert len(enable_cmds) == 1, enable_cmds
     enable = enable_cmds[0]
-    for flag in ("--agent-name", "--confirm-bot-target", "--apply"):
+    for flag in ("--agent-name", "--channel", "--confirm-bot-target", "--apply"):
         assert flag in enable, f"missing {flag!r} in backticked enable-channel command"
 
     publish_cmds = [
@@ -976,6 +976,37 @@ def _milestones_from_quickstart_path_b(text: str) -> list[str]:
     return order
 
 
+def _shared_registration_section(text: str) -> str:
+    start = text.index("## Shared registration and consent reconciliation")
+    end = text.index("## Path A —")
+    return text[start:end]
+
+
+def _live_path_step_line(text: str, path_heading: str, step: int) -> str:
+    body = _section_by_heading(text, path_heading)
+    prefix = f"{step}. "
+    for line in body.splitlines():
+        if line.startswith(prefix):
+            return line
+    raise AssertionError(f"{path_heading} missing step {step!r}")
+
+
+def _assert_unconditional_parent_env_in_shared(shared: str) -> None:
+    lower = shared.lower()
+    aad_pos = shared.index("AADSTS90094")
+    pre_aad = shared[:aad_pos]
+    for needle in ("A365_TENANT_ID", "A365_APP_ID", "agentBlueprintId"):
+        assert needle in pre_aad, f"{needle!r} must appear before deferred-consent step"
+    assert "0600" in pre_aad or "protected" in pre_aad.lower()
+    assert "immediately" in lower or "completed immediately" in lower
+    assert "consent" in pre_aad.lower() or "instance create" in pre_aad.lower()
+    deferred = shared[aad_pos:]
+    assert "consent" in deferred and "register --apply" in deferred
+    assert "populate" not in deferred.split("consent", 1)[0].lower() or (
+        "per step 3" in deferred or "step 3" in deferred
+    )
+
+
 def _assert_live_runbook_invariants(text: str) -> None:
     lower = text.lower()
     assert "v1.0.0" in text and "path b" in lower and "path a" in lower
@@ -996,7 +1027,14 @@ def _assert_live_runbook_invariants(text: str) -> None:
     assert "PATCH" in text and "omitting" in lower
     assert "acceptedTerms" in text and "isEnabled" in text and "CommercialDeployment" in text
     assert "--confirm-bot-target" in text
-    assert "--confirm-legacy-binding" in text
+    shared = _shared_registration_section(text)
+    _assert_unconditional_parent_env_in_shared(shared)
+    path_a_step_10 = _live_path_step_line(text, "## Path A —", 10)
+    assert "--apply" in path_a_step_10
+    path_b_step_4 = _live_path_step_line(text, "## Path B —", 4)
+    assert "hermes gateway setup --platform agent365" in path_b_step_4
+    path_b_step_10 = _live_path_step_line(text, "## Path B —", 10)
+    assert "--confirm-legacy-binding" in path_b_step_10
     assert "follow-up" in lower and "restart" in lower
     assert "visible reply" in lower or "visible rendered reply" in lower
     assert "add instance" in lower
@@ -1092,6 +1130,21 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
     no_add_instance = text.replace("**Add instance**", "**Upload only**")
     with pytest.raises(AssertionError):
         _assert_live_runbook_invariants(no_add_instance)
+
+    gated_parent_only_on_aad = text.replace(
+        "3. **Parent `~/.hermes/.env` (unconditional):** once `agentBlueprintId` is in "
+        "`a365.generated.config.json` — whether `register --apply` completed immediately "
+        "or paused on deferred consent — protect parent `~/.hermes/.env` (`0600`) with "
+        "nonempty `A365_TENANT_ID` (same tenant pin) and `A365_APP_ID` (from "
+        "`agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; "
+        "`register --apply` does not write those parent keys.\n"
+        "4. **`AADSTS90094` / exit 1 deferred admin consent:** with parent env populated "
+        "per step 3 when a blueprint ID exists, run",
+        "3. **`AADSTS90094` / exit 1 deferred admin consent:** populate protected (`0600`) "
+        "parent `~/.hermes/.env` (`A365_TENANT_ID`, `A365_APP_ID` from `agentBlueprintId`), run",
+    ).replace("5. Verify nonempty", "4. Verify nonempty")
+    with pytest.raises(AssertionError):
+        _assert_live_runbook_invariants(gated_parent_only_on_aad)
 
     qs_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
     reordered_qs_a = qs_a.replace(
