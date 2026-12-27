@@ -12,6 +12,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 SKILL = ROOT / "SKILL.md"
+REFERENCES_README = ROOT / "references" / "README.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
 PATH_A_QUICKSTART = ROOT / "docs" / "quickstart-path-a.md"
 PATH_B_QUICKSTART = ROOT / "docs" / "quickstart-path-b.md"
@@ -1229,3 +1230,109 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         _assert_readme_and_skill_link_live_runbook(
             readme_text=readme_text.replace(path_b_readme, path_b_readme.replace("§11", "")),
         )
+
+
+def _assert_cli_snapshot_errata_and_reference_navigation(
+    refs_text: str,
+    skill_text: str,
+) -> None:
+    """S9: references README errata section, index labels, and SKILL link order."""
+    errata = _section(
+        refs_text,
+        "## Current CLI guidance and snapshot corrections",
+        until=None,
+    )
+    for needle in (
+        "1.1.181",
+        "1.1.214",
+        "Microsoft #408",
+        "`--m365`",
+        "setup requirements",
+        "live-tenant-test.md",
+        "query-entra blueprint-scopes",
+        "hermes a365 consent",
+        "produces a package zip",
+        "Agent 365 CLI",
+    ):
+        assert needle in errata, needle
+    assert ":127" in errata and "134" in errata
+    assert "171" in errata and "183" in errata
+    assert "86" in errata and "90" in errata and "161" in errata
+
+    assert "automatically read or cross-check every snapshot" in refs_text
+    assert "cross-check the live surface against these snapshots" not in refs_text
+    assert "is the operator runbook for end-to-end" not in refs_text
+    assert "../docs/live-tenant.md" in refs_text
+    assert "walk-v0.7.5.md" in refs_text
+
+    index = _section(
+        refs_text,
+        "## Index",
+        "## Current CLI guidance and snapshot corrections",
+    )
+    cli_row = next(line for line in index.splitlines() if "a365-cli-reference.md" in line)
+    tenant_row = next(line for line in index.splitlines() if "live-tenant-test.md" in line)
+    assert "**Historical**" in cli_row
+    assert "**Historical**" in tenant_row
+    manifest_row = next(
+        line for line in index.splitlines() if "manifest-schema-currency.md" in line
+    )
+    assert "1.27" in manifest_row
+    assert "1.21 CEA pin" not in manifest_row
+
+    v1_row = next(line for line in index.splitlines() if "v1-compatibility-matrix.md" in line)
+    assert "floor snapshot" in v1_row.lower()
+    assert "hash-preserved" in v1_row
+
+    assert skill_text.index(_CORRECTIONS_ANCHOR) < skill_text.index(_CLI_SNAPSHOT_LINK)
+    skill_cli_blurb = skill_text[
+        skill_text.index(_CORRECTIONS_ANCHOR) : skill_text.index(_CLI_SNAPSHOT_LINK)
+        + len(_CLI_SNAPSHOT_LINK)
+    ]
+    assert "historical" in skill_cli_blurb.lower()
+
+
+_CORRECTIONS_ANCHOR = "references/README.md#current-cli-guidance-and-snapshot-corrections"
+_CLI_SNAPSHOT_LINK = "references/a365-cli-reference.md"
+
+
+def test_cli_snapshot_errata_and_reference_navigation() -> None:
+    """S9: CLI snapshot errata in references README; SKILL points to corrections first."""
+    refs = REFERENCES_README.read_text(encoding="utf-8")
+    skill = SKILL.read_text(encoding="utf-8")
+    _assert_cli_snapshot_errata_and_reference_navigation(refs, skill)
+
+    with pytest.raises(AssertionError):
+        _assert_cli_snapshot_errata_and_reference_navigation(
+            refs.replace("## Current CLI guidance and snapshot corrections", ""),
+            skill,
+        )
+
+    missing_erratum = refs.replace("hermes a365 consent", "")
+    with pytest.raises(AssertionError):
+        _assert_cli_snapshot_errata_and_reference_navigation(missing_erratum, skill)
+
+    stale_doctor = refs.replace(
+        "It does **not**\nautomatically read or cross-check every snapshot file in `references/`.",
+        "cross-check the live surface against these snapshots and warn on drift.",
+    )
+    with pytest.raises(AssertionError):
+        _assert_cli_snapshot_errata_and_reference_navigation(stale_doctor, skill)
+
+    primary_runbook_claim = refs.replace(
+        "is a dated historical\nreference snapshot (preserved unchanged).",
+        "is the operator runbook for end-to-end validation.",
+    )
+    with pytest.raises(AssertionError):
+        _assert_cli_snapshot_errata_and_reference_navigation(primary_runbook_claim, skill)
+
+    corr_pos = skill.index(_CORRECTIONS_ANCHOR)
+    cli_pos = skill.index(_CLI_SNAPSHOT_LINK)
+    reordered_skill = (
+        skill[:corr_pos]
+        + skill[cli_pos : cli_pos + len(_CLI_SNAPSHOT_LINK)]
+        + skill[corr_pos:cli_pos]
+        + skill[cli_pos + len(_CLI_SNAPSHOT_LINK) :]
+    )
+    with pytest.raises(AssertionError):
+        _assert_cli_snapshot_errata_and_reference_navigation(refs, reordered_skill)

@@ -65,7 +65,11 @@ Microsoft 365 data access ("Work IQ"), and the
 channel adapters for Teams / Outlook / M365 Copilot.
 
 The wrapper is built directly on the GA `Microsoft.Agents.A365.DevTools.Cli`
-verbs documented in [`references/a365-cli-reference.md`](references/a365-cli-reference.md).
+verbs. For current operator guidance and corrections to the frozen CLI
+snapshot, see
+[`references/README.md#current-cli-guidance-and-snapshot-corrections`](references/README.md#current-cli-guidance-and-snapshot-corrections);
+the historical dated snapshot is
+[`references/a365-cli-reference.md`](references/a365-cli-reference.md).
 The skill composes them into idempotent plan/apply flows, fills the
 gaps the CLI doesn't cover (license decision, admin consent grant,
 runtime `.env` generation, Custom Engine Agent manifest transform),
