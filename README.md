@@ -611,9 +611,7 @@ hermes a365 cleanup --agent-name "Inbox Helper" --slug inbox-helper --kinds inst
 
 ### Quick start — Path B (Custom Engine Agent / Copilot Chat)
 
-Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094** — if `register --apply` stops there, run `hermes a365 consent` then re-run `register --apply`; BF app, tunnel-before-`bot-service create`, publish, MAC reply).
-[`references/live-tenant-test.md`](references/live-tenant-test.md) §11
-(CEA contract in §11.0).
+Operator entry: [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) — blueprint, separate BF identity, tunnel-first Bot Service, CEA publish, and MAC upload. Path B does **not** require Path A `publish --aiteammate` or admin-centre **Add instance**. Use that quickstart for the ordered checklist (**AADSTS90094** — if `register --apply` stops there, run `hermes a365 consent` then re-run `register --apply`; BF app, tunnel-before-`bot-service create`, publish, MAC reply). Current live validation: [`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) §11 is dated historical CEA evidence (contract in §11.0).
 
 Skipping `bot-service create` while still passing
 `--bot-id <bf-app-id>` registers a BF app id that was never provisioned in

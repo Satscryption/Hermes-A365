@@ -46,8 +46,17 @@ Ordered procedure (matches [`docs/quickstart-path-b.md`](quickstart-path-b.md)):
 3. **bf-app-identity** — separate non-agentic BF app (`A365_BF_APP_ID`, protected `A365_BF_CLIENT_SECRET` via `0600` non-echoed write; `https://api.botframework.com/.default` client-credentials mint).
 4. **instance-sender-doctor** — `hermes a365 instance create "<slug>" --owner "<owner-email>" --owner-aad-id "<owner-aad-id>" --apply` (confirm `AA_INSTANCE_ID` and BF propagation without printing secrets); sender policy including operator-side `allowlist resolve` under `az login`; review doctor warnings.
 5. **gateway-tunnel-before-bot** — start gateway; `{"ok": true}` health; public HTTPS tunnel; record `/api/messages` URL **before** Bot Service creation.
-6. **bot-service-create** — plan and apply `hermes a365 bot-service create --agent-name "<display-name>"` pinning tenant, subscription, resource group, bot name, tunnel endpoint, BF app ID (`properties.msaAppId`).
-7. **arm-teams-reconciliation** — missing sidecar → rerun `bot-service create --apply` with identical parent bindings; bound sidecar → `bot-service enable-channel` with `--confirm-bot-target` (plus `--confirm-legacy-binding "<display-name>"` for schema-v1 sidecars). Manual ARM: absent Teams child → **PUT** with `enableCalling: false`, `acceptedTerms: true`, `isEnabled: true`, `deploymentEnvironment: CommercialDeployment`; existing child → **PATCH** **omitting** `enableCalling` while setting `acceptedTerms`, `isEnabled`, and `deploymentEnvironment: CommercialDeployment`.
-8. **publish-copilot-chat** — `hermes a365 publish --agent-name "<display-name>" --copilot-chat` with same `--bot-id <bf-app-id>`, tenant pin, and `--app-version <X.Y.Z>` (stable `manifest.id` for catalog updates; printed ZIP path).
+6. **bot-service-create** — plan (no `--apply`) then apply:
+
+   `hermes a365 bot-service create --agent-name "<display-name>" --resource-group "<rg>" --endpoint "https://<tunnel>/api/messages" --tenant-id "<tenant-id>" --subscription-id "<subscription-id>" --appid "<bf-app-id>" --bot-name "<azure-bot-name>" --apply`
+
+   (Omitted `--appid`, `--tenant-id`, or `--subscription-id` read from `~/.hermes/.env` / `az` when set; binds BF app — `properties.msaAppId`.)
+
+7. **arm-teams-reconciliation** — missing sidecar → rerun step 6 with identical pins; bound sidecar → plan then:
+
+   `hermes a365 bot-service enable-channel --agent-name "<display-name>" --channel msteams --confirm-bot-target <arm-resource-id> --apply`
+
+   (schema-v1 sidecars also need `--confirm-legacy-binding "<display-name>"`.) Manual ARM: absent Teams child → **PUT** with `enableCalling: false`, `acceptedTerms: true`, `isEnabled: true`, `deploymentEnvironment: CommercialDeployment`; existing child → **PATCH** **omitting** `enableCalling` while setting `acceptedTerms`, `isEnabled`, and `deploymentEnvironment: CommercialDeployment`.
+8. **publish-copilot-chat** — `hermes a365 publish --agent-name "<display-name>" --tenant-id "<tenant-id>" --copilot-chat --bot-id "<bf-app-id>" --app-version "<X.Y.Z>" --apply` (stable `manifest.id` for catalog updates; use the ZIP path printed by `--apply`).
 9. **mac-copilot-verify** — MAC **Upload custom agent** / **Update in store**; authenticated Copilot Chat turn + **visible rendered reply**, then **follow-up** and **restart**.
-10. **endpoint-rotate-cleanup** — `hermes a365 bot-service update-endpoint --agent-name "<display-name>" --url <new-https-url>/api/messages --confirm-bot-target <arm-resource-id> --apply` (exact-match `--confirm-bot-target`; MCP `activity-bridge update-endpoint` optional for Path-B-only). Stop local services separately from Azure cleanup (`hermes a365 bot-service cleanup` requires both `--confirm "<display-name>"` and `--confirm-bot-target`).
+10. **endpoint-rotate-cleanup** — `hermes a365 bot-service update-endpoint --agent-name "<display-name>" --url "https://<new-tunnel>/api/messages" --confirm-bot-target <arm-resource-id> --apply` (exact-match `--confirm-bot-target`; MCP `activity-bridge update-endpoint` optional for Path-B-only). Stop local services separately from Azure cleanup: dry-run `hermes a365 bot-service cleanup --agent-name "<display-name>"`, then `--apply` with `--confirm "<display-name>"` and `--confirm-bot-target <arm-resource-id>` (schema-v1 sidecars also need `--confirm-legacy-binding "<display-name>"`).

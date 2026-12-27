@@ -950,6 +950,14 @@ def _assert_live_runbook_invariants(text: str) -> None:
     assert "hermes a365 bot-service update-endpoint" in text
     assert "--agent-name" in text
     assert "activity-bridge verify" in text
+    assert "bot-service create" in text and "--resource-group" in text and "--endpoint" in text
+    assert "bot-service enable-channel" in text
+    assert "--copilot-chat" in text
+    publish_copilot = re.search(
+        r"publish[^\n]*--copilot-chat[^\n]*--apply",
+        text,
+    )
+    assert publish_copilot is not None
 
 
 def _assert_readme_and_skill_link_live_runbook(
