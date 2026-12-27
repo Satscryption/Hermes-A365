@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 SKILL = ROOT / "SKILL.md"
 REFERENCES_README = ROOT / "references" / "README.md"
+PROTOCOL_SHAPES = ROOT / "references" / "activity-protocol-shapes.md"
+ERROR_CODES = ROOT / "references" / "error-codes.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
 PATH_A_QUICKSTART = ROOT / "docs" / "quickstart-path-a.md"
 PATH_B_QUICKSTART = ROOT / "docs" / "quickstart-path-b.md"
@@ -1294,6 +1296,96 @@ def _assert_cli_snapshot_errata_and_reference_navigation(
 
 _CORRECTIONS_ANCHOR = "references/README.md#current-cli-guidance-and-snapshot-corrections"
 _CLI_SNAPSHOT_LINK = "references/a365-cli-reference.md"
+
+
+def _assert_protocol_transport_and_error_recovery(
+    protocol_text: str,
+    error_text: str,
+) -> None:
+    """S10: protocol + error reference claims match shipped bridge/consent code."""
+    from hermes_a365.activity_bridge import DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES
+    from hermes_a365.consent import BLUEPRINT_GRAPH_DELEGATED_SCOPES
+
+    assert "POST /api/messages" in protocol_text
+    assert "GET /healthz" in protocol_text
+    assert "invoke.INVOKE_REGISTRY" in protocol_text or "invoke registry" in protocol_text.lower()
+    assert "task/fetch" in protocol_text
+    assert "handoff/action" in protocol_text
+    assert "message/fetchTask" in protocol_text
+    assert "message/submitAction" in protocol_text
+    assert "fileConsent/invoke" in protocol_text
+    assert "501" in protocol_text
+    assert "Hermes" in protocol_text and "Request received." in protocol_text
+    assert "empty_invoke_ack" in protocol_text or 'JSON ``{}``' in protocol_text
+
+    stale_protocol = (
+        "ws_supported",
+        "query-entra --instance-channel",
+        "WebSocket",
+        "long poll",
+        "Conversation TTL of ~24 h",
+        "re-resolves `conversation.id` on `NotFound`",
+    )
+    hits = [s for s in stale_protocol if s in protocol_text]
+    assert not hits, f"stale protocol transport/TTL claims: {hits!r}"
+
+    assert "hermes_a365.mutator.AADSTSError" in error_text
+    assert "hermes_a365.register::AADSTSError" not in error_text
+    assert "AADSTS90094" in error_text
+    assert "consent_deferred" in error_text or "hermes a365 consent" in error_text
+    assert "re-run" in error_text.lower() or "re-runs" in error_text.lower()
+    assert "exit 1" in error_text.lower() or "exits 1" in error_text
+    assert "AADSTS82001" in error_text
+
+    assert "a365 query-entra --scopes" not in error_text
+    assert "hermes a365 status" in error_text
+    for scope in BLUEPRINT_GRAPH_DELEGATED_SCOPES:
+        assert scope in error_text, scope
+    assert len(BLUEPRINT_GRAPH_DELEGATED_SCOPES) == 8
+
+    assert "Application permissions are explicitly unsupported" not in error_text
+    assert "401" in error_text and "403" in error_text
+    assert "DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES" in error_text
+    for suffix in DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES:
+        assert suffix in error_text, suffix
+
+
+def test_protocol_transport_and_error_recovery() -> None:
+    """S10: lock protocol transport, invoke registry, and error-catalog corrections."""
+    protocol = PROTOCOL_SHAPES.read_text(encoding="utf-8")
+    errors = ERROR_CODES.read_text(encoding="utf-8")
+    _assert_protocol_transport_and_error_recovery(protocol, errors)
+
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol.replace("POST /api/messages", "POST /api/legacy"),
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol + "\nws_supported: true\n",
+            errors,
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("hermes_a365.mutator.AADSTSError", "hermes_a365.register::AADSTSError"),
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("Mail.ReadWrite", ""),
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors + "\nApplication permissions are explicitly unsupported.\n",
+        )
+    with pytest.raises(AssertionError):
+        _assert_protocol_transport_and_error_recovery(
+            protocol,
+            errors.replace("DEFAULT_TRUSTED_SERVICE_URL_HOST_SUFFIXES", "_TRUSTED"),
+        )
 
 
 def test_cli_snapshot_errata_and_reference_navigation() -> None:

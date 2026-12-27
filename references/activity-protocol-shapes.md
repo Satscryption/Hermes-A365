@@ -8,31 +8,23 @@ The activity bridge has shipped — slice 19a `verify`, 19b–19c `serve`
 + reference responder, 19e outbound user-FIC chain, 19m–19o Hermes
 gateway plugin path. SPEC §10 Q1 was resolved by slice 19l (the
 plugin contract was already documented in the upstream Hermes
-harness). This file documents the Bot Framework activity shapes the
-bridge handles in production today plus the invoke-shape work
-in-flight under [#18](../../issues/18) (slice 19w).
+harness). This file documents Bot Framework activity shapes for the gateway
+plugin and secondary `serve` runtime, including `hermes_a365.invoke`.
 
-## Subscription endpoint
+## Connector endpoint (inbound)
 
-`a365 query-entra --instance-channel --instance=<id>` returns:
+- **`POST /api/messages`** — inbound activities; `invoke` replies on the same HTTP turn (body = invoke payload, status = invoke status).
+- **`GET /healthz`** — liveness (`{"ok": true}`).
 
-```json
-{
-  "subscription_url": "https://<tenant>.api.agent365.microsoft.com/instances/<id>/activities",
-  "auth": "bearer",
-  "ws_supported": true
-}
-```
-
-The bridge subscribes via WebSocket when supported, falling back to long
-poll. Long-poll TTL is 60 s; the bridge re-subscribes on disconnect.
+Bot Service / tunnel registration must reach this HTTPS listener on the gateway
+plugin or `activity-bridge serve` (no instance subscription transport).
 
 ## Inbound activity types (consumed)
 
 | Type | Source channels | Routed to | Notes |
 |---|---|---|---|
-| `message` | Teams / Outlook | Local Hermes agent (request/response) | Reply MUST be posted as `message` with the same `conversation.id`. |
-| `invoke` (`adaptiveCard/action`) | Teams (Adaptive Card actions) | Card builder (`emit_card.py`) | Reply is an Adaptive Card refresh; SPEC §6.7 example. |
+| `message` | Teams / Outlook / Copilot | Local Hermes agent (request/response) | Reply MUST be posted as `message` with the same `conversation.id`. |
+| `invoke` (per `name`) | Teams / Copilot | Gateway: `invoke.dispatch_invoke` via `invoke.INVOKE_REGISTRY` + adapter handlers; secondary `serve`: operator webhook | Synchronous HTTP turn — see *Invoke dispatch* below. |
 | `conversationUpdate` | Teams (members added/removed) | Bridge bookkeeping only | No agent invocation. |
 | `messageReaction` | Teams | #73 feedback record (optional agent turn) | Add/remove only, after JWT, serviceUrl, tenant, and replay gates. Stored when `replyToId` is a reply this bot sent. With `reactions_dispatch_agent_turn` (default off), no agent turn. When enabled, emits `reaction:added:<type>` / `reaction:removed:<type>`. Edits and deletes are #122. |
 | `messageUpdate` / `messageDelete` | Teams | Acknowledged only | Not user turns; edit/delete semantics remain #122. |
@@ -42,8 +34,8 @@ poll. Long-poll TTL is 60 s; the bridge re-subscribes on disconnect.
 
 | Type | Triggered by | Payload |
 |---|---|---|
-| `message` | `agent.responded` | Plain text or Adaptive Card. |
-| `invokeResponse` | Inbound `invoke` | Card refresh JSON; uses `templates/adaptive-cards/`. |
+| `message` | `agent.responded` | Plain text or Adaptive Card (`emit_card.py` templates). |
+| `invoke` (HTTP on same `POST`) | Inbound `invoke` | Gateway: direct HTTP status + JSON body (no nested `{"status","body"}` on the wire). Secondary `serve`: maps webhook `invokeResponse` the same way. |
 | `typing` | Long-running tool calls | Optional; emit at most every 1 s. On personal chats, suppressed while a BF stream is open and after ``streamType=final`` until turn end (#185). |
 | `message` (file consent) | Outbound ``MEDIA:`` / ``send_document`` (#76c) | FileConsentCard; on Accept/Decline the card activity is deleted and accept posts a FileInfoCard (#183). |
 
@@ -51,7 +43,7 @@ poll. Long-poll TTL is 60 s; the bridge re-subscribes on disconnect.
 
 | Channel | Quirk | Handling |
 |---|---|---|
-| Teams | Conversation TTL of ~24 h after last activity | Bridge re-resolves `conversation.id` on `NotFound`. |
+| Teams | Stored `conversationReference` can expire | Re-check `~/.hermes/agents/<slug>/conversations.json` and wait for a fresh inbound activity before proactive posts — no automatic re-resolution on `NotFound`. |
 | Teams | Agent message payload ~100 KB (~80 KB text recommended); interactive sends still capped at 4 000 in the adapter | Long non-stream replies are split or rendered as Adaptive Card; personal BF streaming uses a higher ``streaming_overflow_limit`` (#184). |
 | Outlook | `attachments` may include voice transcripts (preview) | Treat unknown attachment kinds as opaque; do not block reply. |
 | M365 Copilot | `replyToId` semantics differ — Copilot expects threaded replies | Bridge sets `replyToId` from the inbound activity. |
@@ -157,18 +149,12 @@ wedging the conversation.
 
 ## Adaptive Card targets
 
-The skill ships v1.6 templates in `templates/adaptive-cards/`. Renderer
-compatibility:
-
-| Channel | Adaptive Cards version supported |
-|---|---|
-| Teams | up to v1.6 (newer features render as no-ops) |
-| Outlook | v1.5 |
-| M365 Copilot | v1.6 (with Copilot-specific `Action.Execute` extensions) |
-
-When a target channel doesn't support a feature in the v1.6 template
-(e.g. `Refresh.action`), Adaptive Card host config gracefully degrades.
-The bridge does not currently negotiate per-channel rendering.
+Version follows the **producer**, not a single fleet-wide pin: `emit_card.py`
+templates ship **1.6**; the frozen `task/fetch` placeholder is **1.5**
+(`invoke._handle_task_fetch`, `docs/SURFACE.md` D3 — `Hermes` /
+`Request received.`); adapter file-consent / handoff cards may use **1.5** or
+**1.6** (`plugin/adapter.py`). Host renderers still cap features per channel
+(Outlook ~1.5, Teams/Copilot ~1.6, Copilot `Action.Execute` / `adaptiveCard/action`).
 
 ## Conversation reference shape
 
@@ -189,10 +175,21 @@ reaches out first) at `~/.hermes/agents/<slug>/conversations.json`,
 mode 0600. Implemented in slice 19o (`ConversationRegistry`); see
 `hermes_a365.plugin.conversations` for the schema.
 
+## Invoke dispatch
+
+Gateway: `invoke.dispatch_invoke` over `invoke.INVOKE_REGISTRY` plus adapter
+handlers (`task/fetch` → frozen **1.5** card; `handoff/action`,
+`message/fetchTask`, `message/submitAction`; `fileConsent/invoke` is
+pre-registry). Unknown names → HTTP **501** (`default_invoke_handler`); handler
+exceptions → HTTP **200** + JSON `{}` (`empty_invoke_ack`). Secondary `serve`
+forwards invokes to the operator webhook: an optional `invokeResponse` object
+is mapped to HTTP status/body without nesting another wrapper on the BF wire;
+`hermes_responder` demo acks remain distinguishable (`Action '<name>' received.`);
+deduped invokes replay `{}` (#132).
+
 ## Invoke activities — `task/fetch` (v0.8.0 walk-validated, 2026-07-01)
 
-The BF `invoke` request/response wire, validated end-to-end against the
-satscryption tenant on the v0.8.0 walk (#18 / slice 19w).
+End-to-end `task/fetch` wire evidence from the v0.8.0 walk (#18 / slice 19w).
 
 **`task/fetch` request** — triggered on **Teams 1:1** by an Adaptive Card
 `Action.Submit` carrying `data.msteams.type = "task/fetch"`:
@@ -232,8 +229,8 @@ Forward-looking documentation gaps; capture during the next live walk:
   the v0.8.0 walk) and the BF error envelope for a malformed invoke response.
 - Catalogue the actual error envelopes BF returns on bad activity
   (round-N walkthroughs have only validated happy paths).
-- Snapshot a real `query-entra --instance-channel` payload from a
-  Frontier-Preview tenant for inclusion above.
-- Remaining invoke-activity shapes (`task/submit`, `composeExtension/*`,
-  `signin/*`, `search`, `adaptiveCard/action`) are tracked under
-  [#18](../../issues/18) (slice 19w); `task/fetch` captured above.
+- Remaining invoke names (`task/submit`, `composeExtension/*`, `signin/*`,
+  `search`, Copilot-native `adaptiveCard/action`) are not registered in
+  `INVOKE_REGISTRY` today — they fall through to HTTP 501 or the operator
+  webhook on secondary `serve`. Track additional shapes under
+  [#18](../../issues/18).
