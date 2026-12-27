@@ -99,10 +99,10 @@ hermes a365 register \
 Before `hermes a365 consent` or `instance create`, the selected profile's parent `~/.hermes/.env` must include nonempty `A365_TENANT_ID` (the same tenant pin used for registration) and `A365_APP_ID` copied from **`agentBlueprintId`** in `a365.generated.config.json` — **not** the separate BF app id. Set file mode `0600`. Registration writes its ownership anchor under `agents/<slug>/.env`, not in this parent file ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **0. Local bootstrap**).
 
 ```bash
-# append or update ~/.hermes/.env (chmod 600)
+umask 077
+touch ~/.hermes/.env && chmod 600 ~/.hermes/.env
 echo "A365_TENANT_ID=<tenant-id>" >> ~/.hermes/.env
 echo "A365_APP_ID=<agentBlueprintId-from-generated-config>" >> ~/.hermes/.env
-chmod 600 ~/.hermes/.env
 ```
 
 Complete this checkpoint **before** consent below; keep both parent identifiers and the blueprint secret above available **before** the BF steps and `instance create`.
@@ -116,7 +116,7 @@ hermes a365 consent "<display-name>"
 
 ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; runbook **§4**.)
 
-Rerun **`register --apply`** so the deferred permission steps complete and the profile env receives the blueprint secret:
+Rerun **`register --apply`** so the deferred MCP and Bot permission steps complete. `register --apply` does **not** write `A365_BLUEPRINT_CLIENT_SECRET` to the profile `~/.hermes/.env`; after the rerun finishes, copy or confirm a **nonempty** `A365_BLUEPRINT_CLIENT_SECRET` in that file (check presence only — **do not print secret values**) before the checkpoint below:
 
 ```bash
 hermes a365 register \
@@ -143,7 +143,8 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
    touch ~/.hermes/.env
    chmod 600 ~/.hermes/.env
    echo "A365_BF_APP_ID=<bf-app-id>" >> ~/.hermes/.env
-   read -r -s BF_SECRET
+   read -r -s -p 'A365_BF_CLIENT_SECRET: ' BF_SECRET
+   printf '\n'
    printf 'A365_BF_CLIENT_SECRET=%s\n' "$BF_SECRET" >> ~/.hermes/.env
    unset BF_SECRET
    ```

@@ -37,7 +37,9 @@ PINNED_ACTIVITY_BRIDGE_COMMAND = (
     "  --apply"
 )
 
-FENCE_PATTERN = re.compile(r"^```[\w-]*\n(.*?)^```", re.MULTILINE | re.DOTALL)
+FENCE_PATTERN = re.compile(
+    r"^[ \t]*```[\w-]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL
+)
 BASH_FENCE_PATTERN = re.compile(
     r"^[ \t]*```bash\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL
 )
@@ -513,6 +515,41 @@ def _assert_path_b_quickstart_currency(markdown: str) -> None:
         "register --apply must appear for initial apply and post-consent rerun"
     )
     assert any("--auto-recover-secret" in c for c in register_reruns)
+
+    deferred_start = lower.find("aadsts90094")
+    assert deferred_start != -1
+    consent_pos = markdown.find("hermes a365 consent", deferred_start)
+    post_consent_register_pos = markdown.find(
+        "Rerun **`register --apply`**", deferred_start
+    )
+    assert consent_pos != -1 and post_consent_register_pos != -1
+    assert consent_pos < post_consent_register_pos, (
+        "consent command must appear before post-consent register --apply rerun"
+    )
+    post_rerun_prose = markdown[post_consent_register_pos : markdown.find(
+        "**Checkpoint:**", post_consent_register_pos
+    )]
+    post_rerun_lower = post_rerun_prose.lower()
+    assert "copy or confirm" in post_rerun_lower
+    assert "a365_blueprint_client_secret" in post_rerun_lower
+    assert "does **not** write `a365_blueprint_client_secret`" in post_rerun_lower
+    assert "profile env receives the blueprint secret" not in post_rerun_lower
+    assert "does **not** write" in post_rerun_lower
+    for line in post_rerun_prose.splitlines():
+        ll = line.lower()
+        if "register" not in ll:
+            continue
+        if "not write" in ll:
+            continue
+        assert not re.search(
+            r"(writes|populates|receives).{0,80}blueprint", ll
+        ), "post-rerun prose must not claim register writes the blueprint secret"
+
+    allowlist_idx = lower.find("allowlist resolve")
+    assert allowlist_idx != -1
+    allowlist_ctx = markdown[max(0, allowlist_idx - 200) : allowlist_idx + 400]
+    assert "az login" in allowlist_ctx
+    assert "offline `allowlist resolve`" not in markdown
 
     for fence in _bash_fences(markdown):
         for line in fence.splitlines():
