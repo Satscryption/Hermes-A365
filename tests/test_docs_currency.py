@@ -672,11 +672,25 @@ def test_path_a_reconciles_deferred_registration_before_publish() -> None:
     assert env_block.index("chmod 600") < env_block.index("A365_TENANT_ID")
 
     assert "AADSTS90094" in text
-    assert "hermes a365 consent" in text
     assert "re-run the same tenant-pinned" in lower or "same tenant-pinned" in lower
-    after_aad = text[text.index("AADSTS90094") :]
-    assert "--tenant-id" in after_aad and "--apply" in after_aad
-    assert "agentBlueprintId" in after_aad and "stop" in after_aad.lower()
+    recovery_section = register_section[register_section.index("AADSTS90094") :]
+    assert "agentBlueprintId" in recovery_section and "stop" in recovery_section.lower()
+    recovery_cmds = [
+        c for c in _parse_complete_commands(recovery_section) if c.startswith("hermes a365")
+    ]
+    consent_cmds = [c for c in recovery_cmds if " consent " in f" {c} "]
+    register_rerun_cmds = [c for c in recovery_cmds if c.startswith("hermes a365 register")]
+    assert consent_cmds, "expected fenced hermes a365 consent in AADSTS90094 recovery"
+    assert register_rerun_cmds, "expected fenced hermes a365 register rerun in recovery"
+    for command in consent_cmds + register_rerun_cmds:
+        _parse_hermes_a365_argv(command)
+    assert all("--tenant-id" in c and "--apply" in c for c in register_rerun_cmds)
+
+    assert "slugify(<display-name>)" in text
+    d24_block = register_section.split("**Reconcile before publication**", 1)[0]
+    assert "**Secrets at rest**" in d24_block
+    assert "Security model" not in d24_block
+    assert "only after" in d24_block.lower() and "apply completes" in d24_block.lower()
 
     assert "AA_INSTANCE_ID" in text
     assert "do not print secret" in lower or "without printing" in lower

@@ -18,7 +18,7 @@ Define these placeholders before you run commands (same names as the runbook tab
 | --- | --- | --- |
 | `<tenant-id>` | `<guid>` | Entra tenant id (pin for `register --apply`) |
 | `<display-name>` | `<short agent name>` | `hermes a365 register --agent-name` (CLI derives Identity/Blueprint display names) |
-| `<slug>` | `<lowercase-slug>` | Local agent directory under `~/.hermes/agents/<slug>/` |
+| `<slug>` | `slugify(<display-name>)` | Local `~/.hermes/agents/<slug>/` — Path A `<slug>` must equal `slugify(<display-name>)` so `register` and `instance create` share one anchor |
 
 ## Gateway mode, Hermes floors, and profile ownership
 
@@ -74,9 +74,9 @@ hermes a365 register \
 
 `--tenant-id` (or `A365_TENANT_ID`) is required before `--apply`; the wrapper checks `az account show` against that pin only.
 
-**Existing blueprint / composite behaviour (D24).** Composite `hermes a365 register --apply` runs `setup blueprint` and the MCP/Bot permission steps **without an intervening pause** for manual copy-paste between them (staged `a365` CLI use is separate). After completion or when resuming a deferred run, verify `a365.generated.config.json` and that a **nonempty** blueprint client credential is persisted (check presence only — **do not print secret values**). Profile-env handoff for `A365_BLUEPRINT_CLIENT_SECRET` follows [`README.md`](../README.md) → **Security model** when the gateway needs it.
+**Existing blueprint / composite behaviour (D24).** Composite `hermes a365 register --apply` runs `setup blueprint` and the MCP/Bot permission steps **without an intervening pause** for manual copy-paste between them (staged `a365` CLI use is separate). After completion or when resuming a deferred run, verify `a365.generated.config.json` and that a **nonempty** blueprint client credential is persisted (check presence only — **do not print secret values**). Copy or confirm the profile `A365_BLUEPRINT_CLIENT_SECRET` **only after** apply completes — not mid-run. Handoff and post-apply credential verification: [`README.md`](../README.md) → **Secrets at rest** and [`SKILL.md`](../SKILL.md) → **`hermes a365 register`**.
 
-**Reconcile before publication** using the ownership anchor at `~/.hermes/agents/<slug>/.env` (written on successful `register --apply`):
+**Reconcile before publication** using the ownership anchor at `~/.hermes/agents/<slug>/.env` (written on successful `register --apply`; Path A `<slug>` must equal `slugify(<display-name>)`):
 
 | Situation | Action |
 | --- | --- |
@@ -113,7 +113,7 @@ hermes a365 register \
 
 Recheck the persisted credential (without printing values) and ownership anchor after resumption.
 
-**C1.1 exit criteria:** blueprint + permission plan complete, `a365.generated.config.json` exists (gitignored), parent env carries both ids, `consent` exits `0` once scopes are granted — checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Do not publish** until registration and consent gates above are green.
+**C1.1 exit criteria:** blueprint + permission plan complete, `a365.generated.config.json` exists (gitignored), parent env carries both ids, `consent` exits `0` once scopes are granted — including verification of the complete Microsoft Graph delegated grant even when `setup blueprint` already granted consent — checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Do not publish** until registration and consent gates above are green.
 
 Round **C1.2** continues below.
 
@@ -183,6 +183,7 @@ Microsoft delivers inbound activities to a **public HTTPS** URL registered for `
    ```bash
    hermes a365 activity-bridge update-endpoint \
      --agent-name "<display-name>" \
+     --tenant-id "<tenant-id>" \
      --url "https://<tunnel-host>/api/messages" \
      --apply
    ```
