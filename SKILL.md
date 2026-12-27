@@ -146,15 +146,19 @@ tooling pins are in
 ## Core procedures
 
 State-mutating subcommands default to **dry-run**; pass `--apply` to
-execute. Repeated invocation converges to the same state.
+execute. **Idempotency is operation-specific:** `register` reconciles
+ownership and permission-step markers; `publish` can advance Copilot Chat
+`--app-version` when local publish state exists; destructive flows keep
+`--confirm` / `--confirm-*` gates.
 
 ### `hermes a365 doctor`
 
-Read-only environment probe. Exit 0/1/2. Probes: `a365`, `az` (signed
-in), `pwsh`, the `Agent 365 CLI` Entra app, network reachability
-(login.microsoftonline.com / graph.microsoft.com), keychain,
-`~/.hermes/.env`, Hermes harness. Frontier Preview enrollment is not
-auto-verifiable.
+Read-only environment probe. Exit 0/1/2. Probes: Python, host OS, `a365`
+(Microsoft#408 warn), .NET runtime, `az`, `pwsh`, `Agent 365 CLI` Entra
+app, network + agent-instance allowlist (omitted with `--no-network`),
+keychain, `~/.hermes` config, file-transfer posture, Path B Bot Service
+diagnostics, Hermes harness, client-secret expiry (`--no-network` skips
+network-class reads). Frontier Preview enrollment is not auto-verifiable.
 
 ### `hermes a365 license --users <n> --agents <n> --plan <E3|E5|E7> [--bundled-security]`
 
@@ -267,11 +271,12 @@ Inherits `A365_APP_ID` and `A365_TENANT_ID` from
 `agentBlueprintId` from `a365.generated.config.json` for `A365_APP_ID`).
 An existing `AA_INSTANCE_ID` is preserved across
 re-runs; business-hours fields from a prior run are also preserved
-unless explicitly overridden. The per-agent .env never contains the
-blueprint client secret — see pitfall #7 below for where the secret
-actually lives.
+unless explicitly overridden. The per-agent `.env` never carries the
+blueprint client secret (pitfall #7); when Path B BF credentials are
+configured, `A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET` are written into
+this protected per-agent file for runtime consumers.
 
-### `hermes a365 publish --agent-name <name> [--aiteammate] [--copilot-chat] [--bot-id <guid>] [--use-blueprint] [--tenant-id <id>]`
+### `hermes a365 publish --agent-name <name> [--aiteammate] [--copilot-chat] [--bot-id <guid>] [--manifest-id <guid|auto>] [--app-version <semver>] [--slug <slug>] [--profile <name>] [--use-blueprint] [--tenant-id <id>] [--apply]`
 
 Wraps `a365 publish` to package the agent manifest into a zip the
 operator uploads to the relevant admin surface. The output mode
@@ -297,13 +302,14 @@ follows the M365-ecosystem path:
   `webApplicationInfo.id` → `bots[0].botId` → manifest top-level
   `id` (the GA CLI 1.1.174+ AI Teammate emit only populates the
   last).
-- **No surface flag** — default `a365 publish` behaviour (registers
-  the agent instance via Graph; no zip).
+- **No surface flag** — blueprint-only Graph instance registration (no zip).
 
-The wrapper surfaces the resulting package path(s) plus the right
-admin-surface URL hint for each path. The `name.short` 30-char
-auto-truncate (slice 19r-c) applies to both flavours. Channel
-deployment is **operator-side** in all cases.
+Copilot Chat: first publish per `--manifest-id` may omit `--app-version`;
+later publishes need `--app-version` above `copilot-chat-publish.json`
+(same tenant, profile, manifest.id). Combined surfaces default
+`--manifest-id auto`; Path-B-only in-place MAC updates keep the zip's id.
+Prints each `.zip` path plus upload URL hints. Channel deployment is
+**operator-side**.
 
 > **Path B additionally requires Azure Bot Service registration**
 > bound to the **separate** `A365_BF_APP_ID` Entra app (Microsoft Teams
@@ -314,21 +320,16 @@ deployment is **operator-side** in all cases.
 
 ### `hermes a365 status [<slug>]`
 
-Per-component report against the verified `query-entra` surface. Four
-components only:
+Per-component report; missing parent `.env` short-circuits (exit `3`).
 
-- `local_config`     — parent `~/.hermes/.env` (and per-agent .env if a
-  slug is given) parseable + required keys present.
+- `local_config` — parent + per-agent `.env` (when `<slug>` given).
 - `blueprint_scopes` — `a365 query-entra blueprint-scopes` retrieval
-  heuristic for the agent's blueprint (an `ok` row reflects that CLI read,
-  not Microsoft Graph delegated-grant proof — use `hermes a365 consent` or
-  runbook §4 for grant verification).
-- `instance_scopes`  — `a365 query-entra instance-scopes` for the
-  agent's instance.
-- `activity_bridge`  — local PID-file probe (only when a slug is given
-  AND `bridge.pid` exists). When the bridge is running this row reports
-  `ok`; absent pidfile is `missing` (bridge not currently running) and
-  a stale or unreadable pidfile is `error`.
+  heuristic (an `ok` row reflects that CLI read, not Microsoft Graph delegated-grant proof — use `hermes a365 consent` or runbook §4).
+- `instance_scopes` — `a365 query-entra instance-scopes`.
+- `bot_service` — Path B Azure/sidecar probes (skipped without sidecar).
+- `activity_bridge` — slug-dependent `bridge.pid` probe (`ok` /
+  `missing` / `error`).
+- `client_secret_expiry` — blueprint and BF secret horizons.
 
 Exit codes: `0` ok, `1` partial, `2` broken, `3` skill not yet bootstrapped.
 
@@ -354,22 +355,15 @@ loads it in-process when an agent has the `agent365` platform enabled).
 
 - `verify --slug <slug>` — one-shot diagnostic (config + auth +
   reachability). Exit 0/1/2.
-- `serve --slug <slug> --port 3978` — BF webhook adapter daemon.
-  Validates inbound activities as **AAD-v2** (A365 / MCP Platform
-  issues AAD-v2 tokens directly to bot endpoints, not classic BF
-  tokens), dedupes BF retries, gates `serviceUrl` against the
-  Microsoft host suffix, and replies through the **agentic three-stage
-  user-FIC token chain** (BF S2S → agent FMI → user FIC). Outbound
-  goes via `replyToActivity` against the cached inbound `serviceUrl`.
+- `serve --slug <slug> --port 3978` — inbound JWT branch by issuer: Path A
+  AAD-v2 (`validate_inbound_jwt`) + outbound T1→T2→user-FIC; Path B BF
+  connector (`validate_inbound_jwt_bf`) + BF S2S. Gateway plugin runs
+  production turns; `hermes_responder` is reference-only.
 - `update-endpoint --agent-name <n> --url <https> [--tenant-id <id>]`
-  — with `--apply`, runs `a365 setup blueprint --m365
-  --update-endpoint <url>` (not `--endpoint-only`). That can surface
-  admin-consent prompts and may mint or rotate the blueprint client
-  secret on disk. On an "already exists" CLI error
-  ([#140](https://github.com/microsoft/Agent365-devTools/issues/140)),
-  the wrapper logs a recover path, auto-confirms the GA cleanup prompt,
-  runs `a365 cleanup blueprint --endpoint-only` (deletes the existing
-  MCP messaging endpoint), then retries the update.
+  — Path A: `a365 setup blueprint --m365 --update-endpoint` (may mint
+  secret; [#140](https://github.com/microsoft/Agent365-devTools/issues/140)
+  recovery can delete/recreate the MCP endpoint). Path B endpoint moves:
+  `bot-service update-endpoint` on the ARM bot resource.
 
 Topology: Teams (or other M365 surface) → A365 BF → `<tunnel>/api/messages`
 → bridge → Hermes agent loop → reply via `serviceUrl`. Activity-shape
@@ -394,26 +388,19 @@ operator-side network exposure options:
   let operators manage the registry without restarting.
 - **Path B (Custom Engine Agent) Copilot Chat** — live since
   v0.6.0 (#16 / #34 / #36 closed). Provisioned with the
-  `bot-service` wrapper family (`create` / `verify` /
-  `update-endpoint` / `cleanup`; slice 20), which registers an Azure
-  Bot Service against a **separate non-agentic Entra app**
-  (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) — the blueprint app
-  can't mint BF S2S tokens (`AADSTS82001`), so Path B needs its own
-  identity. Inbound uses the BF-shaped JWT validator branch (#34);
-  outbound replies go via classic BF S2S. **Reply delivery:**
-  Copilot Chat arrives as a `groupChat` and does **not** render BF
-  streaming, so non-personal turns are coalesced into one
-  non-streaming `send_reply` (#54 / #55); Teams 1:1 uses BF streaming
-  with single-stream-per-turn + a stale-stream liveness guard (#62).
-  See [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md)
+  `bot-service` verbs (`create`, `enable-channel`, `verify` +
+  `--directline-probe`, `update-endpoint`, `cleanup`; slice 20) on a
+  separate BF app (`A365_BF_APP_ID`). Reply delivery: Teams personal BF
+  streaming; Copilot `groupChat` buffers to informative-stream finals with
+  documented fallbacks. See
+  [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md)
   → *Streaming and reply delivery*; the §11 runbook in
   [`references/live-tenant-test.md`](references/live-tenant-test.md)
   is the operator provisioning walk.
 
-Sibling-plugin lane (Teams group chat / channels / threading /
-file attachments / compose-extension invokes) is **out of scope
-for Hermes-A365** — use Hermes' classic Teams adapter for
-those. See [`references/m365-surface-coverage.md`](references/m365-surface-coverage.md)
+Group/channel/threading/compose invokes use the sibling Teams adapter;
+Hermes-A365 covers **Teams personal 1:1** `fileConsent/invoke` (Path A;
+Path B personal chat only). See [`references/m365-surface-coverage.md`](references/m365-surface-coverage.md)
 for the per-surface matrix and the architectural reasoning behind
 the split.
 
@@ -464,13 +451,14 @@ the split.
 
 ## Verification checklist
 
-- [ ] `hermes a365 doctor` exits 0.
-- [ ] `hermes a365 status <slug>` shows: local_config ok,
-      blueprint_scopes ok, instance_scopes ok.
-- [ ] `a365 publish` zip uploaded via the M365 Admin Centre and
-      approved for the target DLP scope.
-- [ ] Test message in Teams (or other approved channel) returns an
-      Adaptive Card from the agent.
+- [ ] `hermes a365 doctor` exits 0 when all enabled probes are clear;
+      review exit 1 warnings and stop on exit 2.
+- [ ] `hermes a365 status <slug>`: `local_config ok`, `blueprint_scopes ok`
+      (retrieval evidence only — not full runtime readiness), plus sensible
+      `instance_scopes` / Path B rows when configured.
+- [ ] Publish zip uploaded and approved on the right admin surface.
+- [ ] Test message returns a **visible rendered answer** (plain text or a
+      supported card), not only transport success.
 - [ ] `hermes a365 cleanup --agent-name <name>` (dry-run) lists exactly
       the resources the operator expects to remove.
 
@@ -481,18 +469,16 @@ the split.
 ```
 hermes a365 doctor                                                     # health check
 hermes a365 license --users <n> --agents <n> --plan E5                 # decide license
-hermes a365 register --agent-name "<Display Name>"                     # plan
-hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --apply --auto-recover-secret
-# Put nonempty A365_TENANT_ID and A365_APP_ID (agentBlueprintId from a365.generated.config.json) in ~/.hermes/.env (chmod 600) before consent / instance create.
-hermes a365 consent "<Display Name>"                                   # in-browser grant
+hermes a365 register --agent-name "<Display Name>" [--m365]            # plan
+hermes a365 register --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --m365 --apply --auto-recover-secret
+# Set A365_TENANT_ID + A365_APP_ID in ~/.hermes/.env before consent; AADSTS90094 → consent then register --apply.
+hermes a365 consent "<Display Name>"
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
-hermes a365 publish --agent-name "<Display Name>" --aiteammate --apply # produce zip
-# Operator: upload the zip in MAC and Add instance (Frontier capacity).
-hermes a365 activity-bridge verify --slug <slug>                       # bridge preflight
-# Run the gateway with the agent365 platform configured (loads the
-# bridge in-process via the entry-point-discovered plugin):
+hermes a365 publish --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --aiteammate --apply
+# Upload printed zip; tunnel + activity-bridge update-endpoint; Path B sender allowlist + hermes gateway run --profile <slug>
+hermes a365 activity-bridge verify --slug <slug>
 hermes gateway run --profile <slug>
-hermes a365 status <slug>                                              # final verification
+hermes a365 status <slug>
 ```
 
 ### Re-target an existing OpenClaw-on-A365 agent at Hermes
@@ -502,16 +488,15 @@ config change:
 
 ```
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
-hermes a365 publish --agent-name "<Existing Display Name>" --apply
-# Operator re-uploads the zip; the activity bridge then takes over the
-# BF subscription URL the previous runtime was using.
+# Endpoint: activity-bridge update-endpoint and/or bot-service update-endpoint.
+# New zip only when needed: publish --aiteammate or --copilot-chat [--app-version …].
 ```
 
 ### Decommission an agent cleanly
 
 ```
 hermes a365 cleanup --agent-name "<Display Name>"                              # plan
-# On --apply, add the flags printed by the plan run (--confirm-bot-target, --confirm-legacy-binding, …).
+# --apply: plan --confirm* flags; --purge-orphans needs --confirm-orphan* / --orphan-*.
 hermes a365 cleanup --agent-name "<Display Name>" --apply --confirm="<Display Name>"
 ```
 

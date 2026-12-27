@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
+SKILL = ROOT / "SKILL.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
 
 
@@ -435,3 +436,90 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
     assert "not general `register --apply`" in rotation.lower() or (
         "not general" in rotation and "register --apply" in rotation
     )
+
+
+def _skill_section(heading: str, *, until: str = "### ") -> str:
+    text = SKILL.read_text(encoding="utf-8")
+    parts = text.split(heading, 1)
+    assert len(parts) > 1, f"Missing SKILL section {heading!r}"
+    body = parts[1]
+    if until in body:
+        body = body.split(until, 1)[0]
+    return body
+
+
+def test_skill_s5_idempotency_and_doctor_inventory() -> None:
+    """S5: SKILL doctor/idempotency wording matches doctor.run_all_probes()."""
+    core = _skill_section("## Core procedures", until="### `hermes a365 license")
+    doctor = _skill_section("### `hermes a365 doctor`", until="### `hermes a365 license")
+
+    assert "Repeated invocation converges to the same state" not in core
+    assert "operation-specific" in core.lower() or "permission-step markers" in core
+    assert "--app-version" in core
+
+    doctor_lower = doctor.lower()
+    for needle in (
+        ".net",
+        "file-transfer",
+        "bot service",
+        "client-secret expiry",
+        "--no-network",
+        "agent-instance",
+    ):
+        assert needle in doctor_lower, needle
+
+
+def test_skill_s5_publish_status_and_verification() -> None:
+    """S5: publish/status/verification blocks match publish.py + status.collect_status()."""
+    publish = _skill_section("### `hermes a365 publish", until="### `hermes a365 status")
+    status = _skill_section("### `hermes a365 status", until="### `hermes a365 cleanup")
+    verify = _skill_section("## Verification checklist", until="## One-shot recipes")
+
+    for flag in ("--manifest-id", "--app-version", "copilot-chat-publish.json", ".zip"):
+        assert flag in publish, flag
+    assert "Four components only" not in status
+    for row in (
+        "bot_service",
+        "client_secret_expiry",
+        "short-circuit",
+        "retrieval",
+        "heuristic",
+        "not Microsoft Graph delegated-grant proof",
+    ):
+        assert row.lower() in status.lower() or row in status, row
+
+    assert "Adaptive Card from the agent" not in verify
+    assert "visible rendered answer" in verify.lower()
+    assert "all enabled probes are clear" in verify.lower() or "exits 0 when" in verify
+    assert "blueprint_scopes ok" in verify
+
+
+def test_skill_s5_bridge_bot_service_attachments_recipes() -> None:
+    """S5: bridge auth, bot-service verbs, attachments, and operator recipes."""
+    text = SKILL.read_text(encoding="utf-8")
+    bridge = _skill_section("### `hermes a365 activity-bridge`", until="## Conflict resolution")
+    recipes = _skill_section("## One-shot recipes", until="\n---\n")
+
+    assert "Validates inbound activities as **AAD-v2**" not in bridge
+    assert "validate_inbound_jwt_bf" in bridge or "BF connector issuer" in bridge
+    assert "user-FIC" in bridge
+    assert "hermes_responder" in bridge and "reference-only" in bridge
+    assert "bot-service update-endpoint" in bridge
+
+    assert "enable-channel" in bridge
+    assert "one non-streaming `send_reply`" not in bridge
+    assert "informative-stream" in bridge.lower() or "streaming" in bridge.lower()
+    assert "--directline-probe" in bridge
+
+    assert "fileConsent/invoke" in text
+    assert "Teams personal 1:1" in text
+    assert "categorically excluded" not in text.lower()
+
+    assert "--tenant-id" in recipes and "--m365" in recipes
+    assert "AADSTS90094" in recipes
+    assert "activity-bridge update-endpoint" in recipes
+    assert "--profile" in recipes or "HERMES_PROFILE" in recipes
+    assert "--purge-orphans" in recipes
+    assert "--confirm-orphan" in recipes
+    assert "re-uploads the zip" not in recipes.lower()
+    assert "copilot-chat" in recipes.lower() or "--aiteammate" in recipes
