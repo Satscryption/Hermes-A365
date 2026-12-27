@@ -401,9 +401,9 @@ operator-side network exposure options:
   streaming; Copilot `groupChat` buffers to informative-stream finals with
   documented fallbacks. See
   [`references/activity-protocol-shapes.md`](references/activity-protocol-shapes.md)
-  → *Streaming and reply delivery*; the §11 runbook in
-  [`references/live-tenant-test.md`](references/live-tenant-test.md)
-  is the operator provisioning walk.
+  → *Streaming and reply delivery*; current live validation is
+  [`docs/live-tenant.md`](docs/live-tenant.md). Dated historical walks:
+  [`references/live-tenant-test.md`](references/live-tenant-test.md) (§11 provisioning evidence).
 
 Group/channel/threading/compose invokes use the sibling Teams adapter;
 Hermes-A365 covers **Teams personal 1:1** `fileConsent/invoke` (Path A;

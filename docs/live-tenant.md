@@ -1,0 +1,53 @@
+# Live tenant validation — Hermes-A365 1.x
+
+This procedure reconciles [`docs/quickstart-path-a.md`](quickstart-path-a.md) and [`docs/quickstart-path-b.md`](quickstart-path-b.md) against the repository’s current operator commands and contracts. Record exact package, Hermes, CLI, host, and tenant conditions for every run.
+
+[`references/live-tenant-test.md`](../references/live-tenant-test.md) is **dated** investigations and numbered historical reference — its original bootstrap and provisioning commands are historical evidence, not the current checklist. Use **this** document for a new deployment.
+
+**Evidence distinction:** the v1.0.0 walk verified fresh and upgraded Path B installations. Path A cloud activation was **unavailable** (tenant capacity/licensing). This revised procedure requires a **fresh live run** before claiming a new live pass.
+
+## Independent prerequisites and preflight
+
+- Record actual `a365` CLI build (keep the Microsoft#408 secret-persistence warning in mind). GA **.NET 8+**, `az` **≥ 2.55** signed into the target tenant, **pwsh 7+**, supported **macOS/Linux** host with OS keychain, and an Entra app named **`Agent 365 CLI`**.
+- Seed `a365.config.json` from `a365.config.json.example` **only when absent** — do not overwrite an existing file. Registration merges derived nonempty names over existing values per `src/hermes_a365/register.py`.
+- Run `hermes a365 doctor --human` — exit **0** = clear, **1** = warnings requiring review (expect the installed-CLI warning), **2** = errors. After review, run `a365 setup requirements` **interactively** (may install PowerShell modules or change the client app); do **not** use `yes y |`.
+- Single-profile operation: leave `gateway.multiplex_profiles` **unset** (default or `--profile`). **Never** disable JWT validation to make a public HTTPS tunnel work.
+
+## Shared registration and consent reconciliation
+
+Applies to **both** paths before path-specific steps.
+
+1. Pin tenant (`--tenant-id`), **plan without `--apply`**, then fresh apply with `--tenant-id`, `--m365`, `--auto-recover-secret`, `--apply`.
+2. **Failure branches:** existing app without a matching per-agent ownership anchor, or ambiguous/mismatched app → **stop** and resolve ownership first. Use `--update-permissions` only for intentional reconciliation of an **owned** blueprint.
+3. **`AADSTS90094` / exit 1 deferred admin consent:** populate protected (`0600`) parent `~/.hermes/.env` (`A365_TENANT_ID`, `A365_APP_ID` from `agentBlueprintId`), run `hermes a365 consent "<display-name>"` (verify complete delegated Graph grant), then rerun the same tenant-pinned `register --apply`. If deferral happened **before** a blueprint ID was available, **stop** — do not invent an app ID or proceed with an empty parent field.
+4. Verify nonempty `A365_BLUEPRINT_CLIENT_SECRET` in protected `~/.hermes/.env` **without printing** the secret (`register --apply` does not write the profile env key; D24 copy/confirm).
+
+## Path A — AI Teammate (Teams)
+
+Ordered procedure (matches [`docs/quickstart-path-a.md`](quickstart-path-a.md)):
+
+1. **shared-registration** — shared registration, deferred-consent reconciliation, parent `~/.hermes/.env` (`0600`), blueprint secret check (above).
+2. **instance-create** — `instance create`; confirm `AA_INSTANCE_ID` in `agents/<slug>/.env`.
+3. **gateway-sender-policy** — `hermes gateway setup --platform agent365` and restrictive sender policy (`A365_ALLOWED_USERS` / `A365_ALLOW_ALL_USERS`).
+4. **doctor-credential-check** — `hermes a365 doctor --human`, status / **credential-source** check.
+5. **publish-aiteammate** — `hermes a365 publish --aiteammate` with tenant pin; use the printed package path.
+6. **mac-upload-capacity** — MAC → **Agents** → **Upload custom agent** and capacity/licensing activation ([#418](https://github.com/Satscryption/Hermes-A365/issues/418)); set `A365_AGENT_IDENTITY_IDS` / `extra.agent_identity_ids` if needed.
+7. **gateway-tunnel-health** — start gateway profile; `http://127.0.0.1:3978/healthz` returns `{"ok": true}`; establish public HTTPS tunnel.
+8. **activity-bridge-update-endpoint** — plan and apply `hermes a365 activity-bridge update-endpoint` (MCP Platform messaging endpoint); recheck credential source after CLI mutations.
+9. **verify-teams-reply** — Teams 1:1 distinctive prompt: record receipt, transport, and **visible reply** separately; confirm **follow-up** and repeat after **restart** (mark unavailable capacity/client evidence **unverified**).
+10. **stop-cleanup-plan** — stop local services separately from tenant teardown; review ownership-verified cleanup plan with explicit per-ID confirmation (`--purge-orphans` alone does not clear all leftovers).
+
+## Path B — Custom Engine Agent (M365 Copilot Chat)
+
+Ordered procedure (matches [`docs/quickstart-path-b.md`](quickstart-path-b.md)):
+
+1. **path-b-environment** — supported environment; same Entra tenant + Azure subscription; **Contributor** (working assumption); `Microsoft.BotService` provider registered.
+2. **shared-registration-consent** — shared blueprint registration, protected credential handoff, consent-resume (skip Path A `publish --aiteammate` and cloud activation).
+3. **bf-app-identity** — separate non-agentic BF app (`A365_BF_APP_ID`, protected `A365_BF_CLIENT_SECRET` via `0600` non-echoed write; `https://api.botframework.com/.default` client-credentials mint).
+4. **instance-sender-doctor** — `instance create` (confirm `AA_INSTANCE_ID` and BF propagation without printing secrets); sender policy including operator-side `allowlist resolve` under `az login`; review doctor warnings.
+5. **gateway-tunnel-before-bot** — start gateway; `{"ok": true}` health; public HTTPS tunnel; record `/api/messages` URL **before** Bot Service creation.
+6. **bot-service-create** — plan and apply `bot-service create` pinning tenant, subscription, resource group, bot name, tunnel endpoint, BF app ID (`properties.msaAppId`).
+7. **arm-teams-reconciliation** — missing sidecar → rerun `bot-service create --apply` with identical parent bindings; bound sidecar → `bot-service enable-channel` with `--confirm-bot-target` (plus `--confirm-legacy-binding "<display-name>"` for schema-v1 sidecars). Manual ARM: absent Teams child → **PUT** with `enableCalling: false`, `acceptedTerms: true`, `isEnabled: true`, `deploymentEnvironment: CommercialDeployment`; existing child → **PATCH** **omitting** `enableCalling` while setting `acceptedTerms`, `isEnabled`, and `deploymentEnvironment: CommercialDeployment`.
+8. **publish-copilot-chat** — `publish --copilot-chat` with same `--bot-id <bf-app-id>`, tenant pin, and `--app-version <X.Y.Z>` (stable `manifest.id` for catalog updates; printed ZIP path).
+9. **mac-copilot-verify** — MAC **Upload custom agent** / **Update in store**; authenticated Copilot Chat turn + **visible rendered reply**, then **follow-up** and **restart**.
+10. **endpoint-rotate-cleanup** — rotate ARM endpoint with exact `--confirm-bot-target` (MCP `activity-bridge update-endpoint` optional for Path-B-only). Stop local services separately from Azure cleanup (`bot-service cleanup` requires both `--confirm "<display-name>"` and `--confirm-bot-target`).

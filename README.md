@@ -74,8 +74,9 @@ and per-release notes in [CHANGELOG.md](CHANGELOG.md). Review
 Operator quickstarts:
 [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
 [`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B).
-[`references/live-tenant-test.md`](references/live-tenant-test.md) is dated
-end-to-end validation evidence (§11 for Path B); feature explanations below
+Current live-validation procedure:
+[`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) is
+dated end-to-end validation evidence (§11 for Path B); feature explanations below
 still cite the historical version tags and walks that proved each behaviour.
 
 ### Compatibility floors and gateway modes
@@ -548,7 +549,8 @@ To move an existing install to a newer release, see [Upgrade and semver policy](
 ## Quick start
 
 Primary walkthroughs are [`docs/quickstart-path-a.md`](docs/quickstart-path-a.md) (Path A) and
-[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B). [`references/live-tenant-test.md`](references/live-tenant-test.md) is dated supplementary validation (not canonical). At a
+[`docs/quickstart-path-b.md`](docs/quickstart-path-b.md) (Path B). Current live validation:
+[`docs/live-tenant.md`](docs/live-tenant.md). [`references/live-tenant-test.md`](references/live-tenant-test.md) is dated supplementary validation (not canonical). At a
 glance, against an **Agents > Overview > Try now** / **Billing > Licenses**-enrolled M365 tenant where you hold
 Global Admin: check the Path A template in MAC; standalone
 `AGENT_365` trial seats alone cannot enable **Add instance**.
