@@ -14,7 +14,7 @@ explicitly.
 |---|---|---|---|
 | `AADSTS500011` | `register` (`a365 setup blueprint` + permission steps) | Resource principal `Microsoft.Agent365` not found in tenant — license has not propagated yet. | Retry up to 3× with 30 s backoff (configurable, mockable in tests). |
 | `AADSTS90094` | `register` (`permissions-mcp` / `permissions-bot`, etc.) | Admin consent not yet granted for a delegated permission the CLI configures. | `register --apply` sets `consent_deferred=True`, skips remaining steps, prints `hermes a365 consent` follow-up, **exits 1**; operator consents and re-runs the same `register … --apply`. |
-| `AADSTS70043` | `activity-bridge` runtime | Refresh token expired — user-FIC needs rotation. | No dedicated handler; generic `AADSTSError` via `serve` or the gateway plugin. |
+| `AADSTS70043` | `activity-bridge` / gateway outbound mint | Refresh token / user-FIC credential expired — rotation needed. | No dedicated handler; surfaces as `hermes_a365.activity_bridge.TokenAcquisitionError` (sync probe path) or an HTTP error from the async token POST on the user-FIC chain — not `hermes_a365.mutator.AADSTSError` (`AADSTS_TOKEN_EXPIRED` in `mutator.py` is unused here). |
 | `AADSTS65001` | Any delegated-permission call | Scope not consented or not granted. | Fatal; remediation is `hermes a365 consent` or operator-side consent. |
 | `AADSTS82001` | Path B outbound (BF S2S token mint) | Agentic application not permitted to request app-only tokens for a Bot Framework resource — the blueprint/agentic app can't mint BF S2S. | Use a **separate non-agentic Entra app** (`A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET`) for Path B; the gateway surfaces an operator-actionable error pointing at the §11.2.5 registration walk. |
 

@@ -692,9 +692,7 @@ def _assert_path_b_inline_command_flags(text: str) -> None:
     for flag in ("--agent-name", "--channel", "--confirm-bot-target", "--apply"):
         assert flag in enable, f"missing {flag!r} in backticked enable-channel command"
 
-    publish_cmds = [
-        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
-    ]
+    publish_cmds = [c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c]
     assert len(publish_cmds) == 1, publish_cmds
     publish = publish_cmds[0]
     for flag in (
@@ -1151,7 +1149,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         "`agentBlueprintId`, not a BF app id) **before** `consent` or `instance create`; "
         "`register --apply` does not write those parent keys.\n"
         "4. **Happy-path consent verification:** with parent env populated per step 3, run "
-        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        '`hermes a365 consent "<display-name>"` (exit **0** and verify the **complete** '
         "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
         "immediately — before `instance create`.\n"
         "5. **`AADSTS90094` / exit 1 deferred admin consent (consent-resume):** with parent "
@@ -1164,7 +1162,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
 
     no_happy_consent = text.replace(
         "4. **Happy-path consent verification:** with parent env populated per step 3, run "
-        "`hermes a365 consent \"<display-name>\"` (exit **0** and verify the **complete** "
+        '`hermes a365 consent "<display-name>"` (exit **0** and verify the **complete** '
         "Microsoft Graph delegated grant) **even when** `register --apply` succeeded "
         "immediately — before `instance create`.\n",
         "",
@@ -1177,15 +1175,19 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
         _assert_live_runbook_invariants(no_cleanup_kinds)
 
     qs_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
-    reordered_qs_a = qs_a.replace(
-        "## Publish AI Teammate package",
-        "## TEMP publish",
-    ).replace(
-        "## Start gateway, tunnel, and messaging endpoint",
-        "## Publish AI Teammate package",
-    ).replace(
-        "## TEMP publish",
-        "## Start gateway, tunnel, and messaging endpoint",
+    reordered_qs_a = (
+        qs_a.replace(
+            "## Publish AI Teammate package",
+            "## TEMP publish",
+        )
+        .replace(
+            "## Start gateway, tunnel, and messaging endpoint",
+            "## Publish AI Teammate package",
+        )
+        .replace(
+            "## TEMP publish",
+            "## Start gateway, tunnel, and messaging endpoint",
+        )
     )
     with pytest.raises(AssertionError):
         _assert_path_orders_match_live(text, path_a_quickstart=reordered_qs_a)
@@ -1199,9 +1201,7 @@ def test_live_runbook_matches_both_quickstart_orders() -> None:
     inline = _extract_inline_hermes_a365_commands(text)
     create_cmd = next(c for c in inline if " bot-service create " in f" {c} ")
     enable_cmd = next(c for c in inline if " bot-service enable-channel " in f" {c} ")
-    publish_cmd = next(
-        c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c
-    )
+    publish_cmd = next(c for c in inline if " publish " in f" {c} " and "--copilot-chat" in c)
 
     def _strip_flag_from_backticked(doc: str, cmd: str, flag: str) -> str:
         replacements = {
@@ -1316,7 +1316,15 @@ def _assert_protocol_transport_and_error_recovery(
     assert "fileConsent/invoke" in protocol_text
     assert "501" in protocol_text
     assert "Hermes" in protocol_text and "Request received." in protocol_text
-    assert "empty_invoke_ack" in protocol_text or 'JSON ``{}``' in protocol_text
+    assert "empty_invoke_ack" in protocol_text or "JSON ``{}``" in protocol_text
+
+    assert "FileConsentCard" in protocol_text
+    assert "FileInfoCard" in protocol_text
+    assert ", not Adaptive Cards" in protocol_text
+    assert "send_image" in protocol_text
+    assert "_action_submit_card" in protocol_text
+    assert "handoff/action" in protocol_text and "200" in protocol_text and "{}" in protocol_text
+    assert "file-consent / handoff cards may use" not in protocol_text
 
     stale_protocol = (
         "ws_supported",
@@ -1336,6 +1344,11 @@ def _assert_protocol_transport_and_error_recovery(
     assert "re-run" in error_text.lower() or "re-runs" in error_text.lower()
     assert "exit 1" in error_text.lower() or "exits 1" in error_text
     assert "AADSTS82001" in error_text
+    assert "AADSTS70043" in error_text
+    assert "hermes_a365.activity_bridge.TokenAcquisitionError" in error_text
+    assert "generic `AADSTSError` via `serve`" not in error_text
+    assert "Conversation TTL of ~24 h" not in error_text
+    assert "~24 h" not in error_text
 
     assert "a365 query-entra --scopes" not in error_text
     assert "hermes a365 status" in error_text

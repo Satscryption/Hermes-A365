@@ -149,12 +149,23 @@ wedging the conversation.
 
 ## Adaptive Card targets
 
-Version follows the **producer**, not a single fleet-wide pin: `emit_card.py`
-templates ship **1.6**; the frozen `task/fetch` placeholder is **1.5**
-(`invoke._handle_task_fetch`, `docs/SURFACE.md` D3 — `Hermes` /
-`Request received.`); adapter file-consent / handoff cards may use **1.5** or
-**1.6** (`plugin/adapter.py`). Host renderers still cap features per channel
-(Outlook ~1.5, Teams/Copilot ~1.6, Copilot `Action.Execute` / `adaptiveCard/action`).
+Version follows the **producer**, not a single fleet-wide pin:
+
+- `emit_card.py` templates ship **1.6**.
+- Frozen `task/fetch` placeholder: **1.5** (`invoke._handle_task_fetch`, D3 —
+  title `Hermes` / `Request received.`).
+- Adapter Adaptive Card producers (`plugin/adapter.py`): inline image cards
+  (`send_image`) at **1.6**; interactive `#77` cards with `Action.Submit`
+  (`_action_submit_card`) at **1.5**.
+- Outbound file transfer is **FileConsentCard** / **FileInfoCard** (Teams card
+  content types), not Adaptive Cards (#76c).
+
+`handoff/action` is not an Adaptive Card — it always returns HTTP **200** +
+JSON `{}` on the invoke turn (refusal and success alike; Teams treats non-200
+as a failed handoff).
+
+Host renderers still cap features per channel (Outlook ~1.5, Teams/Copilot
+~1.6, Copilot `Action.Execute` / `adaptiveCard/action`).
 
 ## Conversation reference shape
 
