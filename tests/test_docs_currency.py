@@ -1,14 +1,24 @@
-"""README currency guards for post-1.0 documentation sweep (issue #399, S1-S4)."""
+"""README currency guards for post-1.0 documentation sweep (issue #399, S1-S6)."""
 
 from __future__ import annotations
 
+import argparse
 import re
+import shlex
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 SKILL = ROOT / "SKILL.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
+PATH_A_QUICKSTART = ROOT / "docs" / "quickstart-path-a.md"
+
+_SYNTH_TENANT = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+_SYNTH_APP_ID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+_SYNTH_OWNER_OID = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+
+_BASH_FENCE = re.compile(r"^[ \t]*```bash\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
+_ANY_FENCE = re.compile(r"^[ \t]*```[\w-]*\n(.*?)^[ \t]*```", re.MULTILINE | re.DOTALL)
 
 
 def _section(text: str, heading: str, until: str | None = None) -> str:
@@ -560,3 +570,175 @@ def test_skill_s5_bridge_bot_service_attachments_recipes() -> None:
     assert "create --agent-name" in bridge
     assert "--resource-group" in bridge
     assert "without `--human`" in bridge
+
+
+def _is_comment_only_line(line: str) -> bool:
+    stripped = line.strip()
+    return not stripped or stripped.startswith("#")
+
+
+def _parse_complete_commands(markdown: str) -> list[str]:
+    commands: list[str] = []
+    for match in _ANY_FENCE.finditer(markdown):
+        block = match.group(1)
+        current: list[str] = []
+        for raw_line in block.splitlines():
+            line = raw_line.rstrip()
+            if _is_comment_only_line(line):
+                if current:
+                    commands.append(" ".join(current))
+                    current = []
+                continue
+            stripped = line.strip()
+            if stripped.endswith("\\"):
+                current.append(stripped[:-1].strip())
+            else:
+                current.append(stripped)
+                commands.append(" ".join(current))
+                current = []
+        if current:
+            commands.append(" ".join(current))
+    return commands
+
+
+def _substitute_path_a_placeholders(command: str) -> str:
+    return (
+        command.replace("<display-name>", "Test Agent")
+        .replace("<tenant-id>", _SYNTH_TENANT)
+        .replace("<tenant-guid>", _SYNTH_TENANT)
+        .replace("<slug>", "inbox-helper")
+        .replace("<owner-email>", "owner@contoso.com")
+        .replace("<owner-aad-id>", _SYNTH_OWNER_OID)
+        .replace("<tunnel-host>", "tunnel.example.com")
+        .replace("<agentBlueprintId-from-generated-config>", _SYNTH_APP_ID)
+        .replace("<n>", "3")
+    )
+
+
+def _build_plugin_parent_parser() -> argparse.ArgumentParser:
+    from hermes_a365.plugin import cli as plugin_cli
+
+    parent = argparse.ArgumentParser(prog="hermes")
+    subs = parent.add_subparsers(dest="cmd")
+    a365_p = subs.add_parser("a365")
+    plugin_cli.register_cli(a365_p)
+    return parent
+
+
+def _parse_hermes_a365_argv(command: str) -> argparse.Namespace:
+    parts = shlex.split(_substitute_path_a_placeholders(command))
+    assert parts[:2] == ["hermes", "a365"], command
+    return _build_plugin_parent_parser().parse_args(parts[1:])
+
+
+def test_path_a_reconciles_deferred_registration_before_publish() -> None:
+    """S6: Path A quickstart matches register/consent/publish/cleanup contracts."""
+    text = PATH_A_QUICKSTART.read_text(encoding="utf-8")
+    lower = text.lower()
+
+    assert "gateway.multiplex_profiles" in text
+    assert "unset" in lower
+    false_default_claims = (
+        "`gateway.multiplex_profiles: false` is the single-agent default",
+        "default (`false`)",
+        "unset / `false`",
+    )
+    assert not any(claim in text for claim in false_default_claims)
+
+    assert "test -f a365.config.json || cp" in text
+    assert "when absent" in lower or "preserve" in lower
+    assert "merges derived nonempty" in lower or ("merge" in lower and "a365.config.json" in text)
+    assert "yes y |" not in text
+    assert "a365 setup requirements" in text
+    assert "interactively" in lower
+
+    assert "Plan first" in text or "plan first" in lower
+    assert "without `--apply`" in text or "no `--apply`" in lower
+    register_section = text.split("## Register blueprint", 1)[1].split("## Create local", 1)[0]
+    assert register_section.index("```bash") < register_section.rindex("--apply")
+
+    assert "Before the MCP / Bot permission steps run" not in text
+    assert "without an intervening pause" in lower or "no documented pause" in lower
+
+    assert "~/.hermes/agents/<slug>/.env" in text
+    assert "--update-permissions" in text
+    assert "unowned" in lower and "stop" in lower
+
+    env_block = next(
+        block
+        for block in _BASH_FENCE.findall(text)
+        if "A365_TENANT_ID" in block and "chmod 600" in block
+    )
+    assert env_block.index("chmod 600") < env_block.index("A365_TENANT_ID")
+
+    recovery_heading = "**Deferred admin consent (`AADSTS90094`).**"
+    assert recovery_heading in register_section
+    recovery_pos = register_section.index(recovery_heading)
+    pre_recovery = register_section[:recovery_pos]
+    parent_env_heading = "**Parent `~/.hermes/.env`"
+    assert parent_env_heading in pre_recovery
+    happy_path_slice = pre_recovery[pre_recovery.index(parent_env_heading) :]
+    happy_consent_cmds = [
+        c for c in _parse_complete_commands(happy_path_slice) if c.startswith("hermes a365 consent")
+    ]
+    assert happy_consent_cmds, (
+        "expected fenced hermes a365 consent in happy-path C1.1 flow "
+        "(after parent ~/.hermes/.env, before AADSTS90094 recovery)"
+    )
+    assert happy_path_slice.index("chmod 600") < happy_path_slice.index("hermes a365 consent")
+    for command in happy_consent_cmds:
+        _parse_hermes_a365_argv(command)
+
+    assert "AADSTS90094" in text
+    assert "re-run the same tenant-pinned" in lower or "same tenant-pinned" in lower
+    recovery_section = register_section[recovery_pos:]
+    assert "agentBlueprintId" in recovery_section and "stop" in recovery_section.lower()
+    recovery_cmds = [
+        c for c in _parse_complete_commands(recovery_section) if c.startswith("hermes a365")
+    ]
+    consent_cmds = [c for c in recovery_cmds if " consent " in f" {c} "]
+    register_rerun_cmds = [c for c in recovery_cmds if c.startswith("hermes a365 register")]
+    assert consent_cmds, "expected fenced hermes a365 consent in AADSTS90094 recovery"
+    assert register_rerun_cmds, "expected fenced hermes a365 register rerun in recovery"
+    for command in consent_cmds + register_rerun_cmds:
+        _parse_hermes_a365_argv(command)
+    assert all("--tenant-id" in c and "--apply" in c for c in register_rerun_cmds)
+
+    assert "slugify(<display-name>)" in text
+    d24_block = register_section.split("**Reconcile before publication**", 1)[0]
+    assert "**Secrets at rest**" in d24_block
+    assert "Security model" not in d24_block
+    assert "only after" in d24_block.lower() and "apply completes" in d24_block.lower()
+
+    assert "AA_INSTANCE_ID" in text
+    assert "do not print secret" in lower or "without printing" in lower
+
+    publish_cmds = [
+        c for c in _parse_complete_commands(text) if c.startswith("hermes a365 publish")
+    ]
+    assert publish_cmds and all("--aiteammate" in c and "--tenant-id" in c for c in publish_cmds)
+
+    assert "upload custom agent" in lower or "upload the zip" in lower
+    assert "frontier" in lower and "add instance" in lower
+    assert "A365_AGENT_IDENTITY_IDS" in text or "agent_identity_ids" in text
+
+    assert "/healthz" in text and '"ok": true' in text
+    assert "jwt" in lower and ("never bypass" in lower or "never disable" in lower)
+
+    assert any("update-endpoint" in c and "--apply" in c for c in _parse_complete_commands(text))
+    assert "credential source" in lower
+
+    assert "receipt" in lower and "transport" in lower and "visible reply" in lower
+    assert "follow-up" in lower and "restart" in lower
+    assert "unverified" in lower
+
+    assert "cleanup target" in lower or "each cleanup target" in lower
+    assert "--confirm" in text
+    assert "--confirm-orphan" in text
+    assert "--confirm-orphan-user" in text
+    assert "--purge-orphans" in text and "does not clear" in lower
+
+    hermes_cmds = [c for c in _parse_complete_commands(text) if c.startswith("hermes a365")]
+    assert hermes_cmds, "expected hermes a365 command blocks"
+    for command in hermes_cmds:
+        _parse_hermes_a365_argv(command)

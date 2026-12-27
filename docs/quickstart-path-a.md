@@ -18,35 +18,41 @@ Define these placeholders before you run commands (same names as the runbook tab
 | --- | --- | --- |
 | `<tenant-id>` | `<guid>` | Entra tenant id (pin for `register --apply`) |
 | `<display-name>` | `<short agent name>` | `hermes a365 register --agent-name` (CLI derives Identity/Blueprint display names) |
-| `<slug>` | `<lowercase-slug>` | Local agent directory under `~/.hermes/agents/<slug>/` |
+| `<slug>` | `slugify(<display-name>)` | Local `~/.hermes/agents/<slug>/` — Path A `<slug>` must equal `slugify(<display-name>)` so `register` and `instance create` share one anchor |
 
 ## Gateway mode, Hermes floors, and profile ownership
 
 Hermes gateway reads `gateway.multiplex_profiles` from Hermes config (see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) → **Hermes Agent (gateway plugin)**):
 
-- **`gateway.multiplex_profiles: false` is the single-agent default.** A single-agent operator does **not** need to enable multiplex.
+- A **single-profile** host runs **standalone by default** — leave `gateway.multiplex_profiles` **unset** (retired `false` is treated like unset on a single-profile host; explicit `false` is unnecessary). A single-agent operator does **not** need to enable multiplex.
 - **`gateway.multiplex_profiles: true`** turns on multiplex mode. Its minimum Hermes versions are calendar tag **`v2026.6.19`** and Hermes Agent **`0.17.0`**. Keep this separate from the **plugin-only** baseline **`v2026.4.30` / `0.12.0`** on the same matrix table.
 - **Hermes owns** the profile **runtime**, **config**, **skills**, **memory**, and **secrets**. The Hermes-A365 bridge consumes the **selected** Hermes profile; profile ownership is **not** transferred to Hermes-A365.
 
-For single-agent Path A, stay on the default: **do not** set multiplex to `true` unless you are deliberately running multiplex mode and meet the multiplex floor above.
+For single-agent Path A, leave multiplex **unset**: **do not** set multiplex to `true` unless you are deliberately running multiplex mode and meet the multiplex floor above.
 
 ## Install and preflight
 
 1. **Install the package** into the active Hermes Python environment (see [`README.md`](../README.md) → **Install** — `pipx` for standalone CLI, or `uv pip install 'hermes-a365[bridge]'` for the gateway plugin).
 2. **Confirm discovery:** `hermes plugins list` should show `agent365` (entry-point discovery — [`SKILL.md`](../SKILL.md) → **Prerequisites**).
-3. **Seed operator config:** copy `a365.config.json.example` to `a365.config.json` in your working directory (`a365.config.json` fields are summarized in [`docs/SURFACE.md`](SURFACE.md) → **`A365Config` fields**).
-4. **Operator env shell:** you will need nonempty `A365_TENANT_ID` and `A365_APP_ID` in `~/.hermes/.env` before `consent` and `instance create` (see step below after register); seeding `A365_TENANT_ID` early is fine (bootstrap pattern in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **0. Local bootstrap**).
-5. Run **`hermes a365 doctor --human`** — exit `0` means OK, `1` means warnings, and `2` means errors. The installed `a365` CLI probe currently always warns, so expect exit `1` when no errors are present; review each warning before continuing and resolve errors before proceeding (probes described in [`SKILL.md`](../SKILL.md) → **`hermes a365 doctor`**).
-6. Run **`hermes a365 license --users <n> --agents <n> --plan E3|E5|E7`** for an offline per-user GA estimate; check Frontier capacity separately ([`SKILL.md`](../SKILL.md) → **`hermes a365 license`**).
-7. Run the upstream prereq check (installs PS modules / fixes client-app wiring as needed): `yes y | a365 setup requirements` — pass criteria in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **1. doctor**.
+3. **Seed operator config when absent** (preserve an existing file):
 
-This preflight is written so the **single-agent** path works with **`gateway.multiplex_profiles` left at the default (`false`)** — you do not need multiplex for the steps above.
+   ```bash
+   test -f a365.config.json || cp a365.config.json.example a365.config.json
+   ```
+
+   Field semantics: [`docs/SURFACE.md`](SURFACE.md) → **`A365Config` fields**. `register --apply` **merges derived nonempty** Identity/Blueprint display names (and tenant id when provided) **over** values already in `a365.config.json` — it does not wipe unrelated operator edits.
+4. **Operator env shell:** you will need nonempty `A365_TENANT_ID` and `A365_APP_ID` in `~/.hermes/.env` before `consent` and `instance create`; seeding `A365_TENANT_ID` early is fine ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **0. Local bootstrap**).
+5. Run **`hermes a365 doctor --human`** — exit `0` means OK, `1` means warnings, and `2` means errors. The installed `a365` CLI probe currently always warns, so expect exit `1` when no errors are present; review each warning before continuing and resolve errors before proceeding ([`SKILL.md`](../SKILL.md) → **`hermes a365 doctor`**).
+6. Run **`hermes a365 license --users <n> --agents <n> --plan E3|E5|E7`** for an offline per-user GA estimate; check Frontier capacity separately ([`SKILL.md`](../SKILL.md) → **`hermes a365 license`**).
+7. Run **`a365 setup requirements` interactively** after reviewing which PowerShell modules or client-app fixes it proposes — answer each prompt deliberately; do not pipe unconditional `yes` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **1. doctor**).
+
+This preflight is written for **single-profile** operation (leave `gateway.multiplex_profiles` **unset**) — multiplex is not required for the steps above.
 
 ## Register blueprint and grant consent
 
-Registration orchestrates `a365 setup blueprint`, then MCP and Bot permission steps — behaviour and flags in [`SKILL.md`](../SKILL.md) → **`hermes a365 register`** (see also [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register**).
+Registration orchestrates `a365 setup blueprint`, then MCP and Bot permission steps — behaviour and flags in [`SKILL.md`](../SKILL.md) → **`hermes a365 register`** ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register**).
 
-**Plan (dry-run):**
+**Always plan first** (no `--apply`) to inspect resolved identity, ownership, and the composed step list:
 
 ```bash
 hermes a365 register \
@@ -55,7 +61,7 @@ hermes a365 register \
   --m365
 ```
 
-**Apply:** `--tenant-id` (or `A365_TENANT_ID`) is required before `--apply`; the wrapper checks `az account show` against that pin only ([`SKILL.md`](../SKILL.md) → **`hermes a365 register`**). Forward `--m365` to blueprint setup; keep `--auto-recover-secret` on live tenants while the GA CLI secret-persistence gap is open — [`SKILL.md`](../SKILL.md) → **`hermes a365 register`**.
+**Fresh tenant apply** — pin the tenant, forward `--m365`, and keep `--auto-recover-secret` on live tenants while the GA CLI secret-persistence gap is open ([`SKILL.md`](../SKILL.md) → **`hermes a365 register`**):
 
 ```bash
 hermes a365 register \
@@ -66,34 +72,64 @@ hermes a365 register \
   --apply
 ```
 
-After `setup blueprint`, the CLI writes `a365.generated.config.json` (gitignored) with the blueprint **app id** and **client credential** material, and updates `a365.config.json` with derived display names. **Before** the MCP / Bot permission steps run, copy the fresh blueprint client credential into `A365_BLUEPRINT_CLIENT_SECRET` in `~/.hermes/.env` if your gateway workflow needs it — ordering and handoff in [`SKILL.md`](../SKILL.md) → **`hermes a365 register`** and checklist bullets in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register**.
+`--tenant-id` (or `A365_TENANT_ID`) is required before `--apply`; the wrapper checks `az account show` against that pin only.
 
-Before `hermes a365 consent` or `instance create`, the parent `~/.hermes/.env` must include nonempty `A365_TENANT_ID` (the same tenant pin used for registration) and `A365_APP_ID` copied from **`agentBlueprintId`** in `a365.generated.config.json` — **not** a separate Bot Framework app id. Set file mode `0600`. `register --apply` records ownership under `~/.hermes/agents/<slug>/.env`; it does **not** write those parent keys.
+**Existing blueprint / composite behaviour (D24).** Composite `hermes a365 register --apply` runs `setup blueprint` and the MCP/Bot permission steps **without an intervening pause** for manual copy-paste between them (staged `a365` CLI use is separate). After completion or when resuming a deferred run, verify `a365.generated.config.json` and that a **nonempty** blueprint client credential is persisted (check presence only — **do not print secret values**). Copy or confirm the profile `A365_BLUEPRINT_CLIENT_SECRET` **only after** apply completes — not mid-run. Handoff and post-apply credential verification: [`README.md`](../README.md) → **Secrets at rest** and [`SKILL.md`](../SKILL.md) → **`hermes a365 register`**.
+
+**Reconcile before publication** using the ownership anchor at `~/.hermes/agents/<slug>/.env` (`register --apply` may record this after blueprint bind even when a deferred `AADSTS90094` step then exits `1`; Path A `<slug>` must equal `slugify(<display-name>)`):
+
+| Situation | Action |
+| --- | --- |
+| Both MCP and Bot permission markers present for an **owned** app | No-op — proceed to parent env + consent/instance gates below. |
+| Owned app with **missing** permission markers | Re-run the same tenant-pinned `register ... --apply` (or resume after consent) — only the missing permission steps run. |
+| Unowned, ambiguous, or mismatched application vs anchor | **Stop** — register does not adopt foreign apps ([`SKILL.md`](../SKILL.md) → conflict table). |
+| Intentional permission reconciliation on an owned blueprint (including missing service principal) | Add `--update-permissions` to the owned `register --apply` command. |
+
+**Parent `~/.hermes/.env` before `consent` or `instance create`:** protect the file **before** writing identifiers (`chmod 600`), then populate nonempty `A365_TENANT_ID` (same pin as registration) and `A365_APP_ID` from **`agentBlueprintId`** in `a365.generated.config.json` — **not** a Bot Framework app id. `register --apply` records ownership in the per-agent anchor; it does **not** write those parent keys.
 
 ```bash
-# append or update ~/.hermes/.env (chmod 600)
+touch ~/.hermes/.env
+chmod 600 ~/.hermes/.env
 echo "A365_TENANT_ID=<tenant-id>" >> ~/.hermes/.env
 echo "A365_APP_ID=<agentBlueprintId-from-generated-config>" >> ~/.hermes/.env
-chmod 600 ~/.hermes/.env
 ```
 
-If `register` reports **deferred admin consent** (`AADSTS90094` path), run:
+**Verify consent on the happy path** (even when `setup blueprint` already granted consent during `register --apply`):
 
 ```bash
 hermes a365 consent "<display-name>"
 ```
 
-…or poll without opening a browser (`--no-open`) — see [`SKILL.md`](../SKILL.md) → **`hermes a365 consent`** and [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **4. consent**.
+Confirm the **complete** Microsoft Graph delegated grant ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **4. consent**). Add `--no-open` when a browser cannot be launched locally.
 
-**C1.1 exit criteria:** `register --apply` completes the blueprint + permission plan, `a365.generated.config.json` exists (and is gitignored), and `consent` exits `0` once scopes show as granted — detailed checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Next:** instance/runtime, publish, tunnel, and Teams verification are **C1.2** (same runbook file, later sections).
+**Deferred admin consent (`AADSTS90094`).** If `register --apply` stops with deferred admin consent (exit `1`), do **not** invent an app id: if deferral happened **before** `agentBlueprintId` was written, stop and resolve identification and ownership first — parent `A365_APP_ID` must not be empty. Once `agentBlueprintId` is available and the anchor is consistent, ensure parent `~/.hermes/.env` already holds nonempty `A365_TENANT_ID` and `A365_APP_ID` (from `agentBlueprintId`, mode `0600`) — complete **Parent `~/.hermes/.env`** above if you jumped here:
 
-Round **C1.2** continues this file below with those steps.
+```bash
+hermes a365 consent "<display-name>"
+```
+
+Verify the **complete** Microsoft Graph delegated grant ([`SKILL.md`](../SKILL.md) → **`hermes a365 consent`**; [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **4. consent**), then **re-run the same tenant-pinned** apply:
+
+```bash
+hermes a365 register \
+  --agent-name "<display-name>" \
+  --tenant-id "<tenant-id>" \
+  --m365 \
+  --auto-recover-secret \
+  --apply
+```
+
+Recheck the persisted credential (without printing values) and ownership anchor after resumption.
+
+**C1.1 exit criteria:** blueprint + permission plan complete, `a365.generated.config.json` exists (gitignored), parent env carries both ids, `consent` exits `0` once scopes are granted — including verification of the complete Microsoft Graph delegated grant even when `setup blueprint` already granted consent — checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Do not publish** until registration and consent gates above are green.
+
+Round **C1.2** continues below.
 
 ## Create local instance and configure runtime (C1.2)
 
-`instance create` is **local file generation only** — it writes `~/.hermes/agents/<slug>/.env` with slug, owner metadata, and inherited tenant/app ids; it does **not** create the cloud agentic user (that comes from MAC upload, Frontier capacity confirmation, and **Add instance**). Behaviour and pitfalls: [`SKILL.md`](../SKILL.md) → **`hermes a365 instance create`**, checklist: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
+`instance create` is **local file generation only** — it writes `~/.hermes/agents/<slug>/.env` with slug, owner metadata, and inherited tenant/app ids; it does **not** create the cloud agentic user (MAC upload, Frontier capacity, and **Add instance** do). Behaviour: [`SKILL.md`](../SKILL.md) → **`hermes a365 instance create`**; checklist: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
 
-**Placeholders (add to your table):** `<owner-email>` (M365 user who will own the instance) and `<owner-aad-id>` (that user's Entra object id).
+**Placeholders:** `<owner-email>` and `<owner-aad-id>` (Entra object id for the instance owner).
 
 ```bash
 hermes a365 instance create <slug> \
@@ -102,19 +138,19 @@ hermes a365 instance create <slug> \
   --apply
 ```
 
-**Expected:** `~/.hermes/agents/<slug>/.env` exists with `AA_INSTANCE_ID`; blueprint **client secret** is **not** in that file — see the grep check in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
+**Expected:** `~/.hermes/agents/<slug>/.env` includes **`AA_INSTANCE_ID`**. Confirm blueprint **client secret** keys are **absent** from that file (inspect key names only — do not print secret values) — see grep guidance in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**.
 
-Configure the gateway plugin and sender policy next (wizard + env):
+Configure the gateway plugin and sender policy:
 
-1. Run **`hermes gateway setup --platform agent365`** — patches `~/.hermes/.env` and `~/.hermes/config.yaml` (`gateway.platforms.agent365`), see [`README.md`](../README.md) → **Operator setup**.
-2. In **`~/.hermes/.env`**, set either `A365_ALLOW_ALL_USERS=true` (dev) or `A365_ALLOWED_USERS=<csv>` (restricted), matching [`README.md`](../README.md) → **Operator setup** — the profile `.env` is the sender allowlist for the gateway.
-3. Start from the default single-agent posture: leave **`gateway.multiplex_profiles` unset / `false`** unless you are deliberately on multiplex (floors in [Gateway mode, Hermes floors, and profile ownership](#gateway-mode-hermes-floors-and-profile-ownership) and [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)).
+1. Run **`hermes gateway setup --platform agent365`** — patches `~/.hermes/.env` and `~/.hermes/config.yaml` ([`README.md`](../README.md) → **Operator setup**).
+2. In **`~/.hermes/.env`**, prefer **`A365_ALLOWED_USERS=<csv>`** (Entra object IDs or resolved UPNs); treat **`A365_ALLOW_ALL_USERS=true`** as **dev-only**.
+3. Leave **`gateway.multiplex_profiles` unset** unless you deliberately run multiplex (floors in [Gateway mode](#gateway-mode-hermes-floors-and-profile-ownership)).
 
-**C1.2 checkpoint:** wizard completes, `hermes a365 doctor --human` reports no errors and each warning has been reviewed (expect exit `1` with the current installed-CLI warning; exit `2` means errors), and `hermes a365 activity-bridge verify --slug <slug>` is ready to run before you expose `/api/messages` (verify contract: [`docs/SURFACE.md`](SURFACE.md) → **CLI** / adapter docs).
+**C1.2 checkpoint:** wizard completes; `hermes a365 doctor --human` shows no errors (review warnings; expect exit `1` with the installed-CLI probe); `hermes a365 activity-bridge verify --slug <slug>` is ready before exposing `/api/messages` ([`docs/SURFACE.md`](SURFACE.md) → **CLI**). Recheck **credential source** precedence after any CLI that mutates generated config ([`README.md`](../README.md) → **Secrets at rest**).
 
 ## Publish AI Teammate package — MAC upload and Add instance (C1.2)
 
-Path A needs **`--aiteammate`** so `publish` emits the **AI Teammate** zip for M365 Admin Centre upload — not blueprint-only Graph registration (wrapper behaviour: [`SKILL.md`](../SKILL.md) → **`hermes a365 publish`**).
+Path A publish requires **`--aiteammate`** and a tenant pin ([`SKILL.md`](../SKILL.md) → **`hermes a365 publish`**):
 
 ```bash
 hermes a365 publish \
@@ -124,19 +160,19 @@ hermes a365 publish \
   --apply
 ```
 
-**Expected:** the command prints a **manifest zip path**; the file exists on disk — acceptance bullets in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **6. publish**.
+**Expected:** printed **manifest zip path**; file on disk — [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **6. publish**. Recheck credential source after `publish --apply` (GA `a365 publish` can clobber local generated fields — warning in the same section).
 
-**Operator upload and Add instance** (UI steps, not CLI): sign in to **M365 Admin Centre**, upload the zip, confirm Frontier capacity under **Billing > Licenses**, then **Add instance** so the agentic Entra user binds — checklist in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **7. Operator step — Admin Centre (AI Teammate flow only)**.
+**Operator steps (UI):** M365 Admin Centre → **Agents > Upload custom agent** with the zip → confirm **Frontier** capacity under **Billing > Licenses** → **Add instance** to bind the agentic Entra user ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **7. Operator step — Admin Centre (AI Teammate flow only)**).
 
-> **Ordering note:** if `publish --apply` runs in the same session as `register --apply`, re-check `agentBlueprintClientSecret` in `a365.generated.config.json` — GA `a365 publish` can clobber local fields (warning in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **6. publish**).
+Teams **Create-instance** flows also need outbound allowlisting: set **`A365_AGENT_IDENTITY_IDS`** (comma-separated Entra agentIdentity app ids from Add instance) or `gateway.platforms.agent365.extra.agent_identity_ids` in `config.yaml` ([`README.md`](../README.md) → **Operator setup**).
 
 ## Start gateway, tunnel, and messaging endpoint (C1.2)
 
-Microsoft delivers inbound activities to whatever **public HTTPS URL** you register for `/api/messages`. Pick any tunnel or reverse proxy that meets the HTTPS / reachability constraints in [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **What Microsoft requires** (concrete options in the same file).
+Microsoft delivers inbound activities to a **public HTTPS** URL registered for `/api/messages`. Use any tunnel/reverse proxy that keeps **live bearer JWT validation** on the gateway path — **never bypass or disable** inbound JWT checks ([`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **What Microsoft requires**).
 
 **Typical layout (two terminals):**
 
-1. **Gateway —** load profile env, then run the gateway (health + adapter connect pattern in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.3 — Start the Hermes gateway**):
+1. **Gateway:**
 
    ```bash
    set -a
@@ -144,35 +180,52 @@ Microsoft delivers inbound activities to whatever **public HTTPS URL** you regis
    . ~/.hermes/agents/<slug>/.env
    set +a
    hermes gateway run
-   # or: hermes gateway run --profile <slug>  # see runbook §9d.3 if the profile is refused
    ```
 
-   **Sanity:** `curl -fsS http://127.0.0.1:3978/healthz` returns JSON with `"ok": true` (same section).
+   **Sanity:** `curl -fsS http://127.0.0.1:3978/healthz` returns JSON `{"ok": true}` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.3**).
 
-2. **Tunnel —** publish `http://localhost:3978` (plugin port / `extra.port`) to a public `https://<tunnel-host>/…` URL using your chosen tooling — examples start at [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **Options**.
+2. **Tunnel** — publish `http://localhost:3978` to `https://<tunnel-host>/api/messages` per [`references/exposing-the-bot-endpoint.md`](../references/exposing-the-bot-endpoint.md) → **Options**; JWT validation must remain enabled end-to-end.
 
-3. **Messaging endpoint —** point MCP Platform at the tunnel URL (wrapper drives `a365 setup blueprint --m365 --update-endpoint`):
+3. **Messaging endpoint:**
 
    ```bash
    hermes a365 activity-bridge update-endpoint \
      --agent-name "<display-name>" \
+     --tenant-id "<tenant-id>" \
      --url "https://<tunnel-host>/api/messages" \
      --apply
    ```
 
-**Expected:** `update-endpoint --apply` completes; the gateway log shows the adapter **connected** and `/api/messages` receives traffic when Teams delivers an activity — extended gates in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.4** and **9d.5**.
+Recheck credential source after `update-endpoint --apply`. Expect adapter **connected** logs and `/api/messages` traffic ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.4** / **9d.5**).
 
 ## Verify Teams 1:1 reply (C1.2)
 
-In **Microsoft Teams**, open a **1:1 chat** with the agent (search for `<display-name>`), send a **distinctive test prompt**, and confirm a **visible assistant reply in the thread**.
+In **Microsoft Teams**, open a **1:1 chat** with the agent, send a **distinctive test prompt**, and record evidence separately:
 
-- Treat **UI evidence** (message bubble content) as the primary pass/fail signal.
-- Gateway / Hermes logs (for example `Agent365Adapter.handle_message` lines) are **diagnostics** — useful, but not a substitute for seeing the reply in Teams — see acceptance bullets in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.5 — Drive a Teams turn through the agent loop**.
+| Signal | What to check |
+| --- | --- |
+| **Receipt** | Gateway / adapter logs show the inbound activity handled. |
+| **Transport** | No 401/403 on `POST /api/messages`; outbound POST returns 2xx. |
+| **Visible reply** | Assistant message bubble appears in the Teams thread (primary pass/fail). |
+
+Send a **follow-up** in the same thread, then **restart** the gateway and repeat — [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.5** / **9d.6**. Record unavailable client UI or Frontier capacity as **unverified**, not a silent pass.
 
 ## Stop, optional cleanup, further reading (C1.2)
 
-**Stop runtime only (leave tenant registrations for another pass):** [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.7 — Tear down** (stop gateway, stop tunnel, optional local artefact cleanup).
+**Stop runtime only** (keep tenant registrations): stop gateway and tunnel separately ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.7 — Tear down**).
 
-**Full tenant cleanup (includes `cleanup` plans and confirmation gates):** [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **10. cleanup** — read the dry-run plan before **`--apply`**.
+**Full tenant cleanup:** dry-run first, review **each cleanup target** and resolved local slug, then apply with explicit confirmation gates — **`--confirm "<display-name>"`**, per-orphan **`--confirm-orphan`** for surfaced orphan instances, and **`--confirm-orphan-user`** for agentic-user orphans when prompted; **`--purge-orphans` alone does not clear every leftover** (AI Teammate agentRegistry and store-managed deletes need manual follow-up per runbook §10).
+
+```bash
+hermes a365 cleanup \
+  --agent-name "<display-name>" \
+  --tenant-id "<tenant-id>" \
+  --slug <slug> \
+  --kinds instance,blueprint
+# After reviewing the printed plan:
+# hermes a365 cleanup ... --apply --confirm "<display-name>" [--purge-orphans ...]
+```
+
+Details: [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **10. cleanup**.
 
 **Migration / support contract pointer (hand-edited surfaces):** [`docs/SURFACE.md`](SURFACE.md) → **Sidecars** (D6 additive auto-stamps; read-only in this round).
