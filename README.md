@@ -93,7 +93,7 @@ floors (a separate Copilot-to-Teams session-pin **safety** floor vs
 
 | Floor | Calendar tag | Semver (typical `hermes --version`) |
 |---|---|---|
-| Plugin baseline | `v2026.4.30` | `0.12.0` |
+| Plugin baseline | `v2026.6.19` | `0.17.0` |
 | Multiplex / named-profile dispatch | `v2026.6.19` | `0.17.0` |
 | Copilot→Teams session-pin resolution | `v2026.9.7` | `0.21.1` |
 
@@ -465,9 +465,16 @@ archived at
 
 ## Install
 
+**Live Hermes gateway plugin floors:** calendar tag **`v2026.6.19`** /
+Hermes Agent **`0.17.0+`** — see [Compatibility floors and gateway modes](#compatibility-floors-and-gateway-modes)
+and
+[`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md).
+
 **v1 support matrix:** supported Python versions, host OSes (macOS and
 Linux; Windows is explicitly unsupported for end-to-end flows), Hermes
-gateway floors, and Microsoft tooling pins are documented in
+gateway floors, and Microsoft tooling pins for the **v1.0** release are
+recorded in the historical snapshot (gateway plugin baseline **`v2026.4.30`**
+/ **`0.12.0`**) in
 [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md).
 
 From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/SURFACE.md. A 1.x release does not remove or retarget a frozen CLI verb, flag, exit code, public env key, HTTP route, or sidecar shape. 1.x keeps the sidecar migration promise in docs/SURFACE.md and does not widen it. Breaking changes are major-only. Security fixes after 1.0 follow SECURITY.md: the latest 1.x minor only.
@@ -493,8 +500,8 @@ directory required:
 `pyjwt[crypto]>=2.15.0` and does not lower that floor. Hermes tags **>= v0.22.3**
 (including **v0.22.5**, recommended) pin `PyJWT[crypto]==2.15.1` on Python 3.14
 ([NousResearch/hermes-agent#134394](https://github.com/NousResearch/hermes-agent/issues/134394)).
-Older supported Hermes refs (through **v0.22.2** and the v1 matrix floors) still
-pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
+Older supported Hermes refs (through **v0.22.2**) still pin `2.13.0` (historical **v1.0** gateway snapshot **`v2026.4.30`** / **`0.12.0`** in [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md); live plugin floor **`v2026.6.19`** / **`0.17.0+`** in [`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md)).
+PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
 `0.19.0`, which pins `PyJWT[crypto]==2.13.0` and
 `cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
 installer / `hermes update`, not `pip install hermes-agent==0.22.5`.

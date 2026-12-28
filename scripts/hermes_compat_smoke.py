@@ -119,6 +119,30 @@ def _check_ref(ref: str, work: Path) -> list[str]:
     plugin_entry = checkout / "hermes_cli" / "plugins.py"
     if not plugin_entry.is_file():
         errors.append(f"{ref}: missing hermes_cli/plugins.py (entry-point loader)")
+
+    secret_scope_py = checkout / "agent" / "secret_scope.py"
+    if not secret_scope_py.is_file():
+        errors.append(f"{ref}: missing agent/secret_scope.py (credential SDK)")
+    else:
+        scope_text = secret_scope_py.read_text(encoding="utf-8", errors="replace")
+        try:
+            scope_tree = ast.parse(scope_text)
+        except SyntaxError as exc:
+            errors.append(f"{ref}: agent/secret_scope.py syntax error: {exc}")
+        else:
+            scope_defs = {
+                node.name
+                for node in scope_tree.body
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+            }
+            for symbol in (
+                "get_secret",
+                "UnscopedSecretError",
+                "build_profile_secret_scope",
+                "is_multiplex_active",
+            ):
+                if symbol not in scope_defs:
+                    errors.append(f"{ref}: agent/secret_scope.py missing {symbol}")
     return errors
 
 

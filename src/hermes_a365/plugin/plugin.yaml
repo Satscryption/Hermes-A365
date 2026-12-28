@@ -10,7 +10,16 @@ description: >
   and Microsoft 365 Copilot Chat, with Outlook and other surfaces
   extensible via the `agents` channel.
 author: Satscryption
-requires_hermes: ">=0.12.0"
+requires_hermes: ">=0.17.0"
+config_schema:
+  blueprint_client_secret:
+    type: secret
+    env: A365_BLUEPRINT_CLIENT_SECRET
+    label: Agent 365 blueprint client secret
+  bf_client_secret:
+    type: secret
+    env: A365_BF_CLIENT_SECRET
+    label: Bot Framework client secret
 # Omit [bridge]: catalog pm resolves against hermes-agent[all] (fastapi==0.133.1),
 # which conflicts with hermes-a365[bridge]'s fastapi>=0.141.1; Hermes runtime ships web deps.
 python_dependencies:

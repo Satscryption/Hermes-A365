@@ -108,10 +108,7 @@ Don't use when:
 
 ## Prerequisites
 
-Supported Python versions, host OSes (macOS and Linux; Windows is not
-supported for end-to-end v1 flows), Hermes gateway floors, and Microsoft
-tooling pins are in
-[`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md).
+Live Hermes gateway floors (`v2026.6.19` / `0.17.0+`): [`README.md`](README.md) → **Compatibility floors and gateway modes** and [`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md) (Python, host OSes, Microsoft tooling there). [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md) is the **v1.0** snapshot (`v2026.4.30` / `0.12.0`).
 
 - A Microsoft 365 tenant where the operator has **Global Administrator**
   or **Agent Administrator** role. Path A: verify Microsoft 365 Frontier

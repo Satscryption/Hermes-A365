@@ -1,8 +1,9 @@
 """v1.0 support matrix constants and Hermes version parsing (#126).
 
-The authoritative operator-facing table lives in
-``references/v1-compatibility-matrix.md``. This module is what ``doctor``
-and packaging metadata align against.
+Live Hermes gateway floors are documented in ``README.md`` and
+``references/hermes-runtime-compatibility.md``. ``references/v1-compatibility-matrix.md``
+is the frozen **v1.0** snapshot. This module is what ``doctor`` and packaging
+metadata align against.
 """
 
 from __future__ import annotations
@@ -28,21 +29,21 @@ WINDOWS_KEYCHAIN_SUPPORTED: Final[bool] = False
 # --- Hermes Agent (gateway plugin) -------------------------------------------
 
 # Calendar-tag floors (``vYYYY.M.D``) documented in references.
-# Plugin baseline aligns with Hermes Agent 0.12.0+ / the Teams adapter ship tag
-# ``v2026.4.30`` (not a separate agent365 import break).
-HERMES_PLUGIN_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 4, 30)
+# Plugin baseline aligns with Hermes Agent 0.17.0+ and ``agent.secret_scope``
+# (calendar tag ``v2026.6.19``; credential SDK contract for Agent365).
+HERMES_PLUGIN_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 6, 19)
 HERMES_MULTIPLEX_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 6, 19)
 HERMES_SESSION_PIN_RESOLUTION_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 9, 7)
 
 # Equivalent PyPI-style versions observed on those tags (for ``hermes --version``).
-HERMES_PLUGIN_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 12, 0)
+HERMES_PLUGIN_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 17, 0)
 HERMES_MULTIPLEX_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 17, 0)
 HERMES_SESSION_PIN_RESOLUTION_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 21, 1)
 
 # Integration smoke refs in CI (git tags on NousResearch/hermes-agent).
 HERMES_INTEGRATION_SMOKE_REFS: Final[tuple[str, ...]] = ("v2026.6.19", "v0.22.5")
 
-# Plugin-floor evidence (calendar tag only; below the multiplex floor).
+# Plugin-floor evidence (calendar tag only).
 HERMES_PLUGIN_FLOOR_SMOKE_REF: Final[str] = (
     f"v{HERMES_PLUGIN_MIN_CALENDAR[0]}."
     f"{HERMES_PLUGIN_MIN_CALENDAR[1]}."

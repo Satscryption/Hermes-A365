@@ -109,8 +109,6 @@ def test_readme_compatibility_floors_and_gateway_modes() -> None:
     compat = _section(text, "### Compatibility floors and gateway modes", "## What works today")
 
     for needle in (
-        "v2026.4.30",
-        "0.12.0",
         "v2026.6.19",
         "0.17.0",
         "v2026.9.7",
@@ -130,6 +128,98 @@ def test_readme_compatibility_floors_and_gateway_modes() -> None:
     assert "3978" in compat
     assert "hermes gateway setup --platform agent365" in compat
     assert "does not move the listener" in compat
+
+
+def _gateway_mode_multiplex_bullet(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("- **`gateway.multiplex_profiles: true`**"):
+            return line
+    raise AssertionError("missing gateway.multiplex_profiles: true bullet")
+
+
+def _gateway_mode_intro_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("Hermes gateway reads `gateway.multiplex_profiles`"):
+            return line
+    raise AssertionError("missing gateway.multiplex_profiles intro line")
+
+
+def _quickstart_prerequisites_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("Supported Python, OS"):
+            return line
+    raise AssertionError("missing Prerequisites gateway-floors line")
+
+
+_LIVE_FLOOR_NEEDLES = (
+    "v2026.6.19",
+    "0.17.0",
+    "hermes-runtime-compatibility.md",
+    "v2026.4.30",
+    "0.12.0",
+)
+
+
+def _assert_live_vs_v1_snapshot(block: str, *, historical_label: bool) -> None:
+    for needle in _LIVE_FLOOR_NEEDLES:
+        assert needle in block, f"missing {needle!r} in {block[:80]!r}..."
+    if historical_label:
+        assert "historical **v1.0**" in block and "snapshot" in block
+    else:
+        assert "**v1.0** snapshot" in block
+
+
+def test_live_floor_docs_distinguish_matrix_snapshot() -> None:
+    """Live gateway floors vs historical v1.0 matrix snapshot (README, quickstarts, SKILL)."""
+    readme = README.read_text()
+    install = _section(readme, "## Install", "From 1.0.0")
+    assert "Live Hermes gateway plugin floors" in install
+    for needle in (
+        "v2026.6.19",
+        "0.17.0",
+        "hermes-runtime-compatibility.md",
+        "historical snapshot",
+        "v2026.4.30",
+        "0.12.0",
+        "v1.0",
+    ):
+        assert needle in install, f"README Install missing {needle!r}"
+
+    install_gateway = _section(readme, "## Install", "## Quick start")
+    older_idx = install_gateway.index("Older supported Hermes refs")
+    older_para = install_gateway[older_idx : install_gateway.find("\n\n", older_idx)]
+    assert "and the v1 matrix floors" not in older_para
+    _assert_live_vs_v1_snapshot(older_para, historical_label=True)
+
+    path_a = PATH_A_QUICKSTART.read_text()
+    path_b = PATH_B_QUICKSTART.read_text()
+    skill = SKILL.read_text()
+
+    for label, doc in (("Path A", path_a), ("Path B", path_b)):
+        _assert_live_vs_v1_snapshot(
+            _quickstart_prerequisites_line(doc),
+            historical_label=False,
+        )
+        _assert_live_vs_v1_snapshot(
+            _gateway_mode_intro_line(doc),
+            historical_label=True,
+        )
+
+        bullet = _gateway_mode_multiplex_bullet(doc)
+        assert "v2026.6.19" in bullet
+        assert "0.17.0" in bullet
+        assert "hermes-runtime-compatibility.md" in bullet
+        assert "historical **v1.0** snapshot" in bullet
+        assert "plugin-only baseline" not in bullet.lower(), label
+        assert "snapshot" in bullet
+
+    prereq_line = next(
+        line for line in skill.splitlines() if line.startswith("Live Hermes gateway floors")
+    )
+    assert "v2026.6.19" in prereq_line
+    assert "0.17.0" in prereq_line
+    assert "**v1.0** snapshot" in prereq_line
+    assert "0.12.0" in prereq_line
 
 
 def test_readme_what_works_file_consent() -> None:

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ast
+import contextlib
 import importlib
 import re
 import sys
 import types
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -107,6 +109,38 @@ def install_gateway_stubs() -> None:
     sys.modules["gateway.session"] = session
 
 
+@contextlib.contextmanager
+def _offline_secret_scope_stub() -> Iterator[None]:
+    """Deterministic empty ``agent.secret_scope`` for offline adapter imports."""
+    prior_agent = sys.modules.get("agent")
+    prior_scope = sys.modules.get("agent.secret_scope")
+    secret_scope = types.ModuleType("agent.secret_scope")
+
+    class _UnscopedSecretError(RuntimeError):
+        pass
+
+    secret_scope.UnscopedSecretError = _UnscopedSecretError
+    secret_scope.get_secret = lambda _name, default=None: default
+    secret_scope.is_multiplex_active = lambda: False
+    secret_scope.build_profile_secret_scope = lambda _home: {}
+    agent_pkg = types.ModuleType("agent")
+    agent_pkg.__path__ = []  # type: ignore[attr-defined]
+    agent_pkg.secret_scope = secret_scope
+    sys.modules["agent"] = agent_pkg
+    sys.modules["agent.secret_scope"] = secret_scope
+    try:
+        yield
+    finally:
+        if prior_scope is None:
+            sys.modules.pop("agent.secret_scope", None)
+        else:
+            sys.modules["agent.secret_scope"] = prior_scope
+        if prior_agent is None:
+            sys.modules.pop("agent", None)
+        else:
+            sys.modules["agent"] = prior_agent
+
+
 def _serialize_action(action: Any) -> dict[str, Any] | None:
     import argparse
 
@@ -160,7 +194,8 @@ def collect_adapter_public_members() -> set[str]:
     import inspect
 
     install_gateway_stubs()
-    adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
+    with _offline_secret_scope_stub():
+        adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
     cls = adapter_mod.Agent365Adapter
     live: set[str] = set()
     for name, member in cls.__dict__.items():
@@ -188,7 +223,8 @@ def collect_product_http_routes() -> list[dict[str, str]]:
     from hermes_a365.activity_bridge import BridgeConfig, make_app
 
     install_gateway_stubs()
-    adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
+    with _offline_secret_scope_stub():
+        adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
 
     cfg = BridgeConfig(
         slug="surface-test",
@@ -205,7 +241,8 @@ def collect_product_http_routes() -> list[dict[str, str]]:
         for r in make_app(cfg).routes
         if hasattr(r, "methods")
     )
-    adapter = adapter_mod.Agent365Adapter(MagicMock(extra={}))
+    with _offline_secret_scope_stub():
+        adapter = adapter_mod.Agent365Adapter(MagicMock(extra={}))
     gateway_routes = sorted(
         (frozenset(r.methods - {"HEAD", "OPTIONS"}), r.path)
         for r in adapter.build_app().routes
@@ -380,7 +417,8 @@ def collect_invoke_adapter_handler_names() -> tuple[str, ...]:
     from hermes_a365 import invoke as invoke_mod
 
     install_gateway_stubs()
-    adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
-    adapter = adapter_mod.Agent365Adapter(MagicMock(extra={}))
+    with _offline_secret_scope_stub():
+        adapter_mod = importlib.import_module("hermes_a365.plugin.adapter")
+        adapter = adapter_mod.Agent365Adapter(MagicMock(extra={}))
     names = sorted(k for k in adapter._invoke_registry if k not in invoke_mod.INVOKE_REGISTRY)
     return tuple(names)

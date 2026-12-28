@@ -9,6 +9,9 @@ golden fixtures.
 from __future__ import annotations
 
 import logging
+import os
+import sys
+import types
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
@@ -60,6 +63,47 @@ def _isolate_hermes_home(tmp_path_factory, monkeypatch):  # type: ignore[no-unty
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
     monkeypatch.chdir(work)
+
+
+def _host_credential_env_keys() -> list[str]:
+    keys: list[str] = []
+    for key in os.environ:
+        if key.startswith("A365_") or key in (
+            "HERMES_BRIDGE_PORT",
+            "AGENT_IDENTITY",
+            "AA_INSTANCE_ID",
+        ):
+            keys.append(key)
+    return keys
+
+
+@pytest.fixture(autouse=True)
+def _install_agent_secret_scope(monkeypatch):  # type: ignore[no-untyped-def]
+    """Hermetic ``agent.secret_scope`` stand-in; never reads the operator host env.
+
+    Tests that need scoped values install their own ``agent.secret_scope`` module
+    via ``monkeypatch.setitem(sys.modules, ...)``, which wins over this fixture.
+    """
+    stashed = {k: os.environ.pop(k) for k in _host_credential_env_keys()}
+
+    class UnscopedSecretError(RuntimeError):
+        pass
+
+    secret_scope = types.ModuleType("agent.secret_scope")
+    secret_scope.UnscopedSecretError = UnscopedSecretError
+    secret_scope.get_secret = lambda name, default=None: os.environ.get(name, default)
+    secret_scope.is_multiplex_active = lambda: False
+    secret_scope.build_profile_secret_scope = lambda _home: {}
+    agent_pkg = types.ModuleType("agent")
+    agent_pkg.__path__ = []  # type: ignore[attr-defined]
+    agent_pkg.secret_scope = secret_scope
+    monkeypatch.setitem(sys.modules, "agent", agent_pkg)
+    monkeypatch.setitem(sys.modules, "agent.secret_scope", secret_scope)
+    try:
+        yield secret_scope
+    finally:
+        for key, value in stashed.items():
+            os.environ[key] = value
 
 
 @pytest.fixture(autouse=True)
