@@ -137,6 +137,38 @@ def _gateway_mode_multiplex_bullet(text: str) -> str:
     raise AssertionError("missing gateway.multiplex_profiles: true bullet")
 
 
+def _gateway_mode_intro_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("Hermes gateway reads `gateway.multiplex_profiles`"):
+            return line
+    raise AssertionError("missing gateway.multiplex_profiles intro line")
+
+
+def _quickstart_prerequisites_line(text: str) -> str:
+    for line in text.splitlines():
+        if line.startswith("Supported Python, OS"):
+            return line
+    raise AssertionError("missing Prerequisites gateway-floors line")
+
+
+_LIVE_FLOOR_NEEDLES = (
+    "v2026.6.19",
+    "0.17.0",
+    "hermes-runtime-compatibility.md",
+    "v2026.4.30",
+    "0.12.0",
+)
+
+
+def _assert_live_vs_v1_snapshot(block: str, *, historical_label: bool) -> None:
+    for needle in _LIVE_FLOOR_NEEDLES:
+        assert needle in block, f"missing {needle!r} in {block[:80]!r}..."
+    if historical_label:
+        assert "historical **v1.0**" in block and "snapshot" in block
+    else:
+        assert "**v1.0** snapshot" in block
+
+
 def test_live_floor_docs_distinguish_matrix_snapshot() -> None:
     """Live gateway floors vs historical v1.0 matrix snapshot (README, quickstarts, SKILL)."""
     readme = README.read_text()
@@ -153,11 +185,26 @@ def test_live_floor_docs_distinguish_matrix_snapshot() -> None:
     ):
         assert needle in install, f"README Install missing {needle!r}"
 
+    install_gateway = _section(readme, "## Install", "## Quick start")
+    older_idx = install_gateway.index("Older supported Hermes refs")
+    older_para = install_gateway[older_idx : install_gateway.find("\n\n", older_idx)]
+    assert "and the v1 matrix floors" not in older_para
+    _assert_live_vs_v1_snapshot(older_para, historical_label=True)
+
     path_a = PATH_A_QUICKSTART.read_text()
     path_b = PATH_B_QUICKSTART.read_text()
     skill = SKILL.read_text()
 
     for label, doc in (("Path A", path_a), ("Path B", path_b)):
+        _assert_live_vs_v1_snapshot(
+            _quickstart_prerequisites_line(doc),
+            historical_label=False,
+        )
+        _assert_live_vs_v1_snapshot(
+            _gateway_mode_intro_line(doc),
+            historical_label=True,
+        )
+
         bullet = _gateway_mode_multiplex_bullet(doc)
         assert "v2026.6.19" in bullet
         assert "0.17.0" in bullet

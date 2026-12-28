@@ -500,8 +500,8 @@ directory required:
 `pyjwt[crypto]>=2.15.0` and does not lower that floor. Hermes tags **>= v0.22.3**
 (including **v0.22.5**, recommended) pin `PyJWT[crypto]==2.15.1` on Python 3.14
 ([NousResearch/hermes-agent#134394](https://github.com/NousResearch/hermes-agent/issues/134394)).
-Older supported Hermes refs (through **v0.22.2** and the v1 matrix floors) still
-pin `2.13.0`. PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
+Older supported Hermes refs (through **v0.22.2**) still pin `2.13.0` (historical **v1.0** gateway snapshot **`v2026.4.30`** / **`0.12.0`** in [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md); live plugin floor **`v2026.6.19`** / **`0.17.0+`** in [`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md)).
+PyPI **`hermes-agent` has no 0.22.x or 0.23.x release** (latest is
 `0.19.0`, which pins `PyJWT[crypto]==2.13.0` and
 `cryptography==46.0.7`). Install Hermes from the git tag or the Hermes
 installer / `hermes update`, not `pip install hermes-agent==0.22.5`.

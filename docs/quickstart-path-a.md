@@ -22,7 +22,7 @@ Define these placeholders before you run commands (same names as the runbook tab
 
 ## Gateway mode, Hermes floors, and profile ownership
 
-Hermes gateway reads `gateway.multiplex_profiles` from Hermes config (see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) → **Hermes Agent (gateway plugin)**):
+Hermes gateway reads `gateway.multiplex_profiles` from Hermes config — live gateway plugin floors **`v2026.6.19`** / **`0.17.0+`** in [`README.md`](../README.md) and [`references/hermes-runtime-compatibility.md`](../references/hermes-runtime-compatibility.md); historical **v1.0** snapshot **`v2026.4.30`** / **`0.12.0`** in [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) → **Hermes Agent (gateway plugin)**):
 
 - A **single-profile** host runs **standalone by default** — leave `gateway.multiplex_profiles` **unset** (retired `false` is treated like unset on a single-profile host; explicit `false` is unnecessary). A single-agent operator does **not** need to enable multiplex.
 - **`gateway.multiplex_profiles: true`** turns on multiplex mode. **Live gateway plugin** and multiplex floors are calendar tag **`v2026.6.19`** / Hermes Agent **`0.17.0+`** — see [`README.md`](../README.md) → **Compatibility floors and gateway modes** and [`references/hermes-runtime-compatibility.md`](../references/hermes-runtime-compatibility.md). [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) is the historical **v1.0** snapshot (plugin baseline **`v2026.4.30`** / **`0.12.0`** there). Standalone CLI may still run on older hosts.
