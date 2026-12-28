@@ -60,8 +60,8 @@ Operator-verified 2026-10-25 on Python 3.14 with tag `v0.22.5`: selected
 `PyJWT==2.15.1` and `fastapi==0.162.0` (not merely the `>=0.141.1` floor).
 
 Every **older supported** Hermes ref still pins `PyJWT[crypto]==2.13.0` on
-Python 3.14, including **v0.22.2**, plugin floor **0.12.0** / `v2026.4.30`,
-multiplex floor **0.17.0** / `v2026.6.19`, and session-pin floor **0.21.1** /
+Python 3.14, including **v0.22.2**, plugin floor **0.17.0** / `v2026.6.19`
+(including `agent.secret_scope`), multiplex floor **0.17.0** / `v2026.6.19`, and session-pin floor **0.21.1** /
 `v2026.9.7`. Use `overrides.txt` for those installs (see below).
 
 Re-checked 8 December 2026 against the current latest Hermes Agent

@@ -109,8 +109,6 @@ def test_readme_compatibility_floors_and_gateway_modes() -> None:
     compat = _section(text, "### Compatibility floors and gateway modes", "## What works today")
 
     for needle in (
-        "v2026.4.30",
-        "0.12.0",
         "v2026.6.19",
         "0.17.0",
         "v2026.9.7",

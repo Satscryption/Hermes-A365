@@ -55,7 +55,8 @@ def test_parse_hermes_versions() -> None:
 
 
 def test_hermes_floors() -> None:
-    assert hermes_meets_plugin_floor(parse_hermes_version_text("v2026.4.30"))
+    assert hermes_meets_plugin_floor(parse_hermes_version_text("v2026.6.19"))
+    assert not hermes_meets_plugin_floor(parse_hermes_version_text("v2026.4.30"))
     assert not hermes_meets_plugin_floor(parse_hermes_version_text("v2026.4.8"))
     assert hermes_meets_multiplex_floor(parse_hermes_version_text("v2026.6.19"))
     assert not hermes_meets_multiplex_floor(parse_hermes_version_text("v2026.6.5"))
@@ -185,4 +186,6 @@ def test_probe_hermes_multiplex_floor_when_config_on() -> None:
     ):
         result = probe_hermes_harness()
     assert result.state == "error"
-    assert "multiplex" in result.detail.lower()
+    # Plugin and multiplex floors share v2026.6.19 / 0.17.0; sub-floor Hermes fails
+    # the plugin probe before a separate multiplex message is needed.
+    assert format_calendar_tag(HERMES_PLUGIN_MIN_CALENDAR) in result.detail

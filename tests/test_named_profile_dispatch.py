@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import types
 from pathlib import Path
@@ -35,7 +36,12 @@ def _inbound_for_surface(surface: str, **kwargs: Any) -> dict[str, Any]:
 
 
 def _install_multiplex(monkeypatch: pytest.MonkeyPatch, *, active: bool) -> None:
+    class UnscopedSecretError(RuntimeError):
+        pass
+
     secret_scope = types.ModuleType("agent.secret_scope")
+    secret_scope.UnscopedSecretError = UnscopedSecretError
+    secret_scope.get_secret = lambda name, default=None: os.environ.get(name, default)
     secret_scope.is_multiplex_active = lambda: active
     secret_scope.build_profile_secret_scope = lambda _home: {}
     agent_pkg = types.ModuleType("agent")

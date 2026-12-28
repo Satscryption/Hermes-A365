@@ -443,8 +443,13 @@ class TestPluginManifest:
         path = Path(str(resources.files("hermes_a365.plugin").joinpath("plugin.yaml")))
         manifest = yaml.safe_load(path.read_text())
         assert manifest["version"] == "1.0.1"
-        assert manifest["requires_hermes"] == ">=0.12.0"
+        assert manifest["requires_hermes"] == ">=0.17.0"
         assert manifest["python_dependencies"] == ["hermes-a365==1.0.1"]
+        schema = manifest["config_schema"]
+        assert schema["blueprint_client_secret"]["type"] == "secret"
+        assert schema["blueprint_client_secret"]["env"] == "A365_BLUEPRINT_CLIENT_SECRET"
+        assert schema["blueprint_client_secret"]["required"] is True
+        assert schema["bf_client_secret"]["env"] == "A365_BF_CLIENT_SECRET"
 
     def test_uppercase_manifest_not_present(self) -> None:
         # Regression guard: macOS APFS is case-insensitive by default
@@ -1305,6 +1310,28 @@ class TestAdapterConstruction:
 
         with pytest.raises(UnscopedSecretError):
             adapter_mod._profile_env("A365_TENANT_ID")
+
+    def test_missing_secret_sdk_cannot_use_process_credentials(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delitem(sys.modules, "agent.secret_scope", raising=False)
+        monkeypatch.delitem(sys.modules, "agent", raising=False)
+        monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+        monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-leak-secret")
+        monkeypatch.setenv("HERMES_BRIDGE_PORT", "3978")
+
+        cfg = _StubPlatformConfig(
+            extra={
+                "tenant_id": "11111111-1111-1111-1111-111111111111",
+                "app_id": "22222222-2222-2222-2222-222222222222",
+                "blueprint_client_secret": "extra-secret",
+            }
+        )
+        assert adapter_mod.validate_config(cfg) is False
+        assert adapter_mod.is_connected(cfg) is False
+        with pytest.raises(adapter_mod.HermesCredentialSdkUnavailableError):
+            adapter_mod.Agent365Adapter(cfg)
 
     def test_env_secret_does_not_bypass_generated_config_mode(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

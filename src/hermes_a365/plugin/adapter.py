@@ -173,6 +173,16 @@ from .conversations import (  # noqa: E402
     ConversationSidecarError,
 )
 
+_CREDENTIAL_SDK_GUIDANCE = (
+    "Agent365 requires Hermes's agent.secret_scope credential SDK "
+    "(Hermes Agent >=0.17.0 / calendar tag v2026.6.19). Upgrade the gateway "
+    "Hermes install; standalone CLI paths may still run on older hosts."
+)
+
+
+class HermesCredentialSdkUnavailableError(RuntimeError):
+    """Raised when the Hermes ``agent.secret_scope`` API is not available."""
+
 
 def _profile_env(name: str, default: str | None = None) -> str | None:
     """Read a credential without crossing a multiplex profile boundary.
@@ -182,14 +192,11 @@ def _profile_env(name: str, default: str | None = None) -> str | None:
     process environment. The default profile itself is intentionally
     constructed unscoped; when multiplexing is active, rebuild its isolated
     map from the active Hermes home rather than weakening that boundary.
-    Standalone imports keep the legacy environment behavior when the Hermes
-    API is unavailable.
     """
     try:
         from agent.secret_scope import UnscopedSecretError, get_secret
-    except (ImportError, AttributeError):
-        value = os.getenv(name)
-        return value if value is not None else default
+    except (ImportError, AttributeError) as imp_err:
+        raise HermesCredentialSdkUnavailableError(_CREDENTIAL_SDK_GUIDANCE) from imp_err
 
     try:
         value = get_secret(name, default)
@@ -16716,21 +16723,25 @@ def validate_config(config: Any) -> bool:
     except RuntimeError as e:
         logger.error("agent365 configuration rejected: %s", e)
         return False
-    extra = getattr(config, "extra", {}) or {}
-    tenant = _profile_env("A365_TENANT_ID") or extra.get("tenant_id")
-    app = _profile_env("A365_APP_ID") or extra.get("app_id")
-    if not (tenant and app):
-        return False
-    # Review P2: reject an explicitly configured non-path-safe slug at
-    # pre-flight (mirrors __init__'s fail-closed guard) rather than let the
-    # adapter route to the shared "default" profile state.
-    slug_raw = str(extra.get("slug") or _profile_env("AGENT_IDENTITY") or "")
-    if slug_raw:
-        try:
-            validate_slug(slug_raw)
-        except ValueError:
-            logger.warning("agent365 configured slug is not path-safe; refusing to load")
+    try:
+        extra = getattr(config, "extra", {}) or {}
+        tenant = _profile_env("A365_TENANT_ID") or extra.get("tenant_id")
+        app = _profile_env("A365_APP_ID") or extra.get("app_id")
+        if not (tenant and app):
             return False
+        # Review P2: reject an explicitly configured non-path-safe slug at
+        # pre-flight (mirrors __init__'s fail-closed guard) rather than let the
+        # adapter route to the shared "default" profile state.
+        slug_raw = str(extra.get("slug") or _profile_env("AGENT_IDENTITY") or "")
+        if slug_raw:
+            try:
+                validate_slug(slug_raw)
+            except ValueError:
+                logger.warning("agent365 configured slug is not path-safe; refusing to load")
+                return False
+    except HermesCredentialSdkUnavailableError as e:
+        logger.error("agent365 configuration rejected: %s", e)
+        return False
     return True
 
 

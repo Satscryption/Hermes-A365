@@ -28,14 +28,14 @@ WINDOWS_KEYCHAIN_SUPPORTED: Final[bool] = False
 # --- Hermes Agent (gateway plugin) -------------------------------------------
 
 # Calendar-tag floors (``vYYYY.M.D``) documented in references.
-# Plugin baseline aligns with Hermes Agent 0.12.0+ / the Teams adapter ship tag
-# ``v2026.4.30`` (not a separate agent365 import break).
-HERMES_PLUGIN_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 4, 30)
+# Plugin baseline aligns with Hermes Agent 0.17.0+ and ``agent.secret_scope``
+# (calendar tag ``v2026.6.19``; credential SDK contract for Agent365).
+HERMES_PLUGIN_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 6, 19)
 HERMES_MULTIPLEX_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 6, 19)
 HERMES_SESSION_PIN_RESOLUTION_MIN_CALENDAR: Final[tuple[int, int, int]] = (2026, 9, 7)
 
 # Equivalent PyPI-style versions observed on those tags (for ``hermes --version``).
-HERMES_PLUGIN_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 12, 0)
+HERMES_PLUGIN_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 17, 0)
 HERMES_MULTIPLEX_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 17, 0)
 HERMES_SESSION_PIN_RESOLUTION_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 21, 1)
 

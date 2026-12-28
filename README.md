@@ -93,7 +93,7 @@ floors (a separate Copilot-to-Teams session-pin **safety** floor vs
 
 | Floor | Calendar tag | Semver (typical `hermes --version`) |
 |---|---|---|
-| Plugin baseline | `v2026.4.30` | `0.12.0` |
+| Plugin baseline | `v2026.6.19` | `0.17.0` |
 | Multiplex / named-profile dispatch | `v2026.6.19` | `0.17.0` |
 | Copilot→Teams session-pin resolution | `v2026.9.7` | `0.21.1` |
 

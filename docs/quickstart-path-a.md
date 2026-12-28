@@ -25,7 +25,7 @@ Define these placeholders before you run commands (same names as the runbook tab
 Hermes gateway reads `gateway.multiplex_profiles` from Hermes config (see [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) → **Hermes Agent (gateway plugin)**):
 
 - A **single-profile** host runs **standalone by default** — leave `gateway.multiplex_profiles` **unset** (retired `false` is treated like unset on a single-profile host; explicit `false` is unnecessary). A single-agent operator does **not** need to enable multiplex.
-- **`gateway.multiplex_profiles: true`** turns on multiplex mode. Its minimum Hermes versions are calendar tag **`v2026.6.19`** and Hermes Agent **`0.17.0`**. Keep this separate from the **plugin-only** baseline **`v2026.4.30` / `0.12.0`** on the same matrix table.
+- **`gateway.multiplex_profiles: true`** turns on multiplex mode. Its minimum Hermes versions are calendar tag **`v2026.6.19`** and Hermes Agent **`0.17.0`**, which match the **gateway plugin** baseline on the same matrix table (standalone CLI may still run on older hosts).
 - **Hermes owns** the profile **runtime**, **config**, **skills**, **memory**, and **secrets**. The Hermes-A365 bridge consumes the **selected** Hermes profile; profile ownership is **not** transferred to Hermes-A365.
 
 For single-agent Path A, leave multiplex **unset**: **do not** set multiplex to `true` unless you are deliberately running multiplex mode and meet the multiplex floor above.

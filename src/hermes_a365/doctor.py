@@ -1479,7 +1479,7 @@ def probe_hermes_harness() -> ProbeResult:
     plugin_in_use = _hermes_agent365_plugin_in_use()
 
     if plugin_ok is False:
-        floor = f"{format_calendar_tag(HERMES_PLUGIN_MIN_CALENDAR)} / Hermes Agent 0.12.0+"
+        floor = f"{format_calendar_tag(HERMES_PLUGIN_MIN_CALENDAR)} / Hermes Agent 0.17.0+"
         if plugin_in_use or multiplex_cfg:
             return ProbeResult(
                 "hermes_harness",
