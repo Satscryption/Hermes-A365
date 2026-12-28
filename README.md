@@ -465,9 +465,16 @@ archived at
 
 ## Install
 
+**Live Hermes gateway plugin floors:** calendar tag **`v2026.6.19`** /
+Hermes Agent **`0.17.0+`** — see [Compatibility floors and gateway modes](#compatibility-floors-and-gateway-modes)
+and
+[`references/hermes-runtime-compatibility.md`](references/hermes-runtime-compatibility.md).
+
 **v1 support matrix:** supported Python versions, host OSes (macOS and
 Linux; Windows is explicitly unsupported for end-to-end flows), Hermes
-gateway floors, and Microsoft tooling pins are documented in
+gateway floors, and Microsoft tooling pins for the **v1.0** release are
+recorded in the historical snapshot (gateway plugin baseline **`v2026.4.30`**
+/ **`0.12.0`**) in
 [`references/v1-compatibility-matrix.md`](references/v1-compatibility-matrix.md).
 
 From 1.0.0, versions follow SemVer 2.0.0 for the public surface frozen in docs/SURFACE.md. A 1.x release does not remove or retarget a frozen CLI verb, flag, exit code, public env key, HTTP route, or sidecar shape. 1.x keeps the sidecar migration promise in docs/SURFACE.md and does not widen it. Breaking changes are major-only. Security fixes after 1.0 follow SECURITY.md: the latest 1.x minor only.

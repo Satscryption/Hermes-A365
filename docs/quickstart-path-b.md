@@ -45,7 +45,7 @@ Hermes gateway reads `gateway.multiplex_profiles` from Hermes config (see [`refe
   `gateway.multiplex_profiles` **unset** (retired `false` is treated like unset
   on a single-profile host; Hermes does not persist `true` there). A
   single-agent operator does **not** need to enable multiplex.
-- **`gateway.multiplex_profiles: true`** turns on multiplex mode. Its minimum Hermes versions are calendar tag **`v2026.6.19`** and Hermes Agent **`0.17.0`**, which match the **gateway plugin** baseline on the same matrix table (standalone CLI may still run on older hosts).
+- **`gateway.multiplex_profiles: true`** turns on multiplex mode. **Live gateway plugin** and multiplex floors are calendar tag **`v2026.6.19`** / Hermes Agent **`0.17.0+`** — see [`README.md`](../README.md) → **Compatibility floors and gateway modes** and [`references/hermes-runtime-compatibility.md`](../references/hermes-runtime-compatibility.md). [`references/v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md) is the historical **v1.0** snapshot (plugin baseline **`v2026.4.30`** / **`0.12.0`** there). Standalone CLI may still run on older hosts.
 - Retired **`gateway.multiplex_profiles: false`**: on a **multi-profile** host
   where multiplexing enables, Hermes rewrites it to `true` on startup.
 - **Hermes owns** the profile **runtime**, **config**, **skills**, **memory**, and **secrets**. The Hermes-A365 bridge consumes the **selected** Hermes profile; profile ownership is **not** transferred to Hermes-A365.

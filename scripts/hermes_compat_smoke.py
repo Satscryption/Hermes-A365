@@ -125,13 +125,19 @@ def _check_ref(ref: str, work: Path) -> list[str]:
         errors.append(f"{ref}: missing agent/secret_scope.py (credential SDK)")
     else:
         scope_text = secret_scope_py.read_text(encoding="utf-8", errors="replace")
+        scope_tree = ast.parse(scope_text)
+        scope_defs = {
+            node.name
+            for node in scope_tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+        }
         for symbol in (
             "get_secret",
             "UnscopedSecretError",
             "build_profile_secret_scope",
             "is_multiplex_active",
         ):
-            if symbol not in scope_text:
+            if symbol not in scope_defs:
                 errors.append(f"{ref}: agent/secret_scope.py missing {symbol}")
     return errors
 

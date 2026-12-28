@@ -1316,6 +1316,7 @@ class TestAdapterConstruction:
     ) -> None:
         monkeypatch.delitem(sys.modules, "agent.secret_scope", raising=False)
         monkeypatch.delitem(sys.modules, "agent", raising=False)
+        monkeypatch.setitem(sys.modules, "agent.secret_scope", None)
         monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
         monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
         monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-leak-secret")
