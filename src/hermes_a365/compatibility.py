@@ -1,8 +1,9 @@
 """v1.0 support matrix constants and Hermes version parsing (#126).
 
-The authoritative operator-facing table lives in
-``references/v1-compatibility-matrix.md``. This module is what ``doctor``
-and packaging metadata align against.
+Live Hermes gateway floors are documented in ``README.md`` and
+``references/hermes-runtime-compatibility.md``. ``references/v1-compatibility-matrix.md``
+is the frozen **v1.0** snapshot. This module is what ``doctor`` and packaging
+metadata align against.
 """
 
 from __future__ import annotations
@@ -42,7 +43,7 @@ HERMES_SESSION_PIN_RESOLUTION_MIN_SEMVER: Final[tuple[int, int, int]] = (0, 21, 
 # Integration smoke refs in CI (git tags on NousResearch/hermes-agent).
 HERMES_INTEGRATION_SMOKE_REFS: Final[tuple[str, ...]] = ("v2026.6.19", "v0.22.5")
 
-# Plugin-floor evidence (calendar tag only; below the multiplex floor).
+# Plugin-floor evidence (calendar tag only).
 HERMES_PLUGIN_FLOOR_SMOKE_REF: Final[str] = (
     f"v{HERMES_PLUGIN_MIN_CALENDAR[0]}."
     f"{HERMES_PLUGIN_MIN_CALENDAR[1]}."
