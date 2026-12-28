@@ -17403,7 +17403,7 @@ def interactive_setup() -> None:
         if prompt_yes_no(
             f"Use secret from {generated_path}? "
             "(writes plaintext to the active Hermes profile .env; choose No "
-            "to keep provider-only storage)",
+            "to keep using the generated config)",
             True,
         ):
             # #110 / CS-002: never add the secret to a permissive .env.
@@ -17584,7 +17584,7 @@ def interactive_setup() -> None:
     print_info(
         "  - Source the per-agent .env into the gateway shell, export "
         "A365_BLUEPRINT_CLIENT_SECRET (unless it resolves from the generated "
-        "config or the secrets provider), then `hermes gateway run`."
+        "config), then `hermes gateway run`."
     )
 
 
