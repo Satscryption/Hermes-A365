@@ -5187,6 +5187,38 @@ class TestUpdateEndpointCli:
         assert tenant in err
         assert "--endpoint-only --m365 --dry-run" in err
         assert "#140" in err or "issue #140" in err.lower()
+        assert "'Hermes Inbox Helper'" in err
+
+    @pytest.mark.parametrize("setup_error", ["already exists", "Already Exists"])
+    def test_duplicate_apply_vendor_message_case_insensitive(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
+        setup_error: str,
+    ) -> None:
+        tenant = "aaaaaaaa-0000-0000-0000-000000000002"
+        mutator = self._update_endpoint_mutator(
+            monkeypatch, tenant=tenant, setup_error=setup_error
+        )
+
+        rc = main(
+            [
+                "update-endpoint",
+                "--agent-name",
+                "Agent",
+                "--url",
+                "https://example.trycloudflare.com/api/messages",
+                "--tenant-id",
+                tenant,
+                "--apply",
+            ]
+        )
+
+        assert rc == 2
+        assert mutator.setup_attempts == 1
+        assert not any(call[:2] == ["a365", "cleanup"] for call in mutator.calls)
+        err = capsys.readouterr().err
+        assert "No cleanup or retry was attempted" in err
 
     def test_duplicate_apply_implicit_tenant_pin(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
@@ -5263,7 +5295,10 @@ class TestUpdateEndpointCli:
         assert rc == 2
         assert mutator.setup_attempts == 1
         assert not any(call[:2] == ["a365", "cleanup"] for call in mutator.calls)
-        assert "ERROR:" in capsys.readouterr().err
+        err = capsys.readouterr().err
+        assert "upstream CLI exploded" in err
+        assert "#140" not in err
+        assert "No cleanup or retry was attempted" not in err
 
     def test_apply_success_invokes_setup_once(
         self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]

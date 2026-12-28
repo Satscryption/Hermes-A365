@@ -100,6 +100,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import sys
 import threading
 import time
@@ -4654,7 +4655,7 @@ def _duplicate_endpoint_recovery_stderr(
     if not no_m365:
         dry_run.append("--m365")
     dry_run.append("--dry-run")
-    dry_run_line = " ".join(dry_run)
+    dry_run_line = shlex.join(dry_run)
     return (
         "ERROR: Endpoint update failed because an endpoint already exists "
         "(Agent365-devTools issue #140). No cleanup or retry was attempted.\n"
