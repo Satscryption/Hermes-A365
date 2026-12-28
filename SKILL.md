@@ -370,9 +370,12 @@ loads it in-process when an agent has the `agent365` platform enabled).
   production turns; `hermes_responder` is reference-only.
 - `update-endpoint --agent-name <n> --url <https> [--tenant-id <id>]`
   — Path A: `a365 setup blueprint --m365 --update-endpoint` (may mint
-  secret; [#140](https://github.com/microsoft/Agent365-devTools/issues/140)
-  recovery can delete/recreate the MCP endpoint). Path B endpoint moves:
-  `bot-service update-endpoint` on the ARM bot resource.
+  secret). On [#140](https://github.com/microsoft/Agent365-devTools/issues/140)
+  duplicate-name errors, `--apply` exits without cleanup or retry; review
+  vendor `a365 cleanup blueprint ... --endpoint-only [--m365] --dry-run`
+  (omit `--m365` when you passed `--no-m365`), confirm cleanup yourself,
+  then rerun `--apply`. Path B endpoint moves: `bot-service update-endpoint`
+  on the ARM bot resource.
 
 Topology: Teams (or other M365 surface) → A365 BF → `<tunnel>/api/messages`
 → bridge → Hermes agent loop → reply via `serviceUrl`. Activity-shape

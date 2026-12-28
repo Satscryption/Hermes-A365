@@ -16,8 +16,9 @@ Three subcommands:
 - ``update-endpoint`` (slice 19b): thin wrapper around
   ``a365 setup blueprint --m365 --update-endpoint <url>`` so operators
   can pin the agent's messaging endpoint to a tunnel URL with one
-  command. Includes the cleanup-then-recreate fallback for the known
-  duplicate-name error (Agent365-devTools issue #140).
+  command. On the known duplicate-name error (Agent365-devTools issue
+  #140) it stops without cleanup or retry; endpoint deletion needs a
+  separate operator-confirmed vendor recovery step.
 
 Per-agent state files (serve mode)::
 
@@ -4633,6 +4634,41 @@ def cmd_serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _duplicate_endpoint_recovery_stderr(
+    agent_name: str,
+    tenant_id: str,
+    *,
+    no_m365: bool,
+) -> str:
+    """Operator guidance when ``setup blueprint --update-endpoint`` hits #140."""
+    dry_run = [
+        "a365",
+        "cleanup",
+        "blueprint",
+        "--agent-name",
+        agent_name,
+        "--tenant-id",
+        tenant_id,
+        "--endpoint-only",
+    ]
+    if not no_m365:
+        dry_run.append("--m365")
+    dry_run.append("--dry-run")
+    dry_run_line = " ".join(dry_run)
+    return (
+        "ERROR: Endpoint update failed because an endpoint already exists "
+        "(Agent365-devTools issue #140). No cleanup or retry was attempted.\n"
+        "Deleting an endpoint interrupts message delivery and requires a "
+        "separate operator-confirmed recovery action.\n"
+        "Verify the agent name, tenant, and any partial state or credentials "
+        "left by the failed update attempt.\n"
+        f"Review the vendor dry-run: `{dry_run_line}`\n"
+        "Then run the same command without `--dry-run`, answer the vendor "
+        "confirmation prompt yourself, and rerun "
+        "`hermes a365 activity-bridge update-endpoint ... --apply`.\n"
+    )
+
+
 def cmd_update_endpoint(args: argparse.Namespace) -> int:
     """Wrap ``a365 setup blueprint --m365 --update-endpoint <url>``."""
     if not args.url.startswith("https://"):
@@ -4695,34 +4731,19 @@ def cmd_update_endpoint(args: argparse.Namespace) -> int:
         print(f"ERROR {e.code}: {e.message}", file=sys.stderr)
         return 2
     except CliInvocationError as e:
-        # Issue #140 cleanup-then-recreate path.
-        if "already exists" in (e.output or ""):
-            sys.stdout.write(
-                "\n[recover] update-endpoint hit a duplicate-name error "
-                "(Agent365-devTools issue #140). Falling back to "
-                "cleanup --endpoint-only then re-applying.\n"
+        if "already exists" in (e.output or "").lower():
+            print(
+                _duplicate_endpoint_recovery_stderr(
+                    args.agent_name,
+                    expected_tenant,
+                    no_m365=bool(args.no_m365),
+                ),
+                file=sys.stderr,
+                end="",
             )
-            try:
-                mutator.run(
-                    [
-                        "a365",
-                        "cleanup",
-                        "blueprint",
-                        "--agent-name",
-                        args.agent_name,
-                        "--endpoint-only",
-                        "--tenant-id",
-                        expected_tenant,
-                    ],
-                    stdin_input="y\n",
-                )
-                mutator.run(argv)
-            except (AADSTSError, CliInvocationError) as e2:
-                print(f"ERROR: fallback failed: {e2}", file=sys.stderr)
-                return 2
-        else:
-            print(f"ERROR: {e}", file=sys.stderr)
             return 2
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 2
 
     sys.stdout.write("done.\n")
     return 0

@@ -5118,17 +5118,23 @@ class TestUpdateEndpointCli:
         assert rc == 2
         assert "must be HTTPS" in capsys.readouterr().err
 
-    def test_apply_fallback_carries_verified_tenant(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def _update_endpoint_mutator(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        *,
+        tenant: str,
+        setup_error: str | None = "already exists",
+        hermes_home: Path | None = None,
+    ) -> Any:
         from hermes_a365.mutator import CliInvocationError, RunResult
-
-        tenant = "aaaaaaaa-0000-0000-0000-000000000001"
 
         class Mutator:
             available = True
 
             def __init__(self) -> None:
                 self.calls: list[list[str]] = []
-                self.primary_attempts = 0
+                self.stdin_inputs: list[str | None] = []
+                self.setup_attempts = 0
 
             def run(
                 self,
@@ -5138,16 +5144,26 @@ class TestUpdateEndpointCli:
                 stdin_input: str | None = None,
             ) -> RunResult:
                 self.calls.append(list(argv))
+                self.stdin_inputs.append(stdin_input)
                 if argv[:3] == ["az", "account", "show"]:
                     return RunResult(argv, 0, json.dumps({"tenantId": tenant}), "")
                 if argv[:3] == ["a365", "setup", "blueprint"]:
-                    self.primary_attempts += 1
-                    if self.primary_attempts == 1:
-                        raise CliInvocationError(argv, 1, "already exists")
+                    self.setup_attempts += 1
+                    if setup_error is not None and self.setup_attempts == 1:
+                        raise CliInvocationError(argv, 1, setup_error)
                 return RunResult(argv, 0, "", "")
 
         mutator = Mutator()
         monkeypatch.setattr("hermes_a365.mutator.get_mutator", lambda: mutator)
+        if hermes_home is not None:
+            monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        return mutator
+
+    def test_duplicate_apply_stops_without_cleanup_or_retry(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tenant = "aaaaaaaa-0000-0000-0000-000000000001"
+        mutator = self._update_endpoint_mutator(monkeypatch, tenant=tenant)
 
         rc = main(
             [
@@ -5162,12 +5178,115 @@ class TestUpdateEndpointCli:
             ]
         )
 
+        assert rc == 2
+        assert mutator.setup_attempts == 1
+        assert not any(call[:2] == ["a365", "cleanup"] for call in mutator.calls)
+        assert all(stdin is None for stdin in mutator.stdin_inputs)
+        err = capsys.readouterr().err
+        assert "No cleanup or retry was attempted" in err
+        assert tenant in err
+        assert "--endpoint-only --m365 --dry-run" in err
+        assert "#140" in err or "issue #140" in err.lower()
+
+    def test_duplicate_apply_implicit_tenant_pin(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tenant = "bbbbbbbb-1111-2222-3333-444444444444"
+        home = tmp_path / "hermes"
+        home.mkdir()
+        (home / ".env").write_text(f"A365_TENANT_ID={tenant}\n")
+        mutator = self._update_endpoint_mutator(monkeypatch, tenant=tenant, hermes_home=home)
+
+        rc = main(
+            [
+                "update-endpoint",
+                "--agent-name",
+                "Agent",
+                "--url",
+                "https://example.trycloudflare.com/api/messages",
+                "--apply",
+            ]
+        )
+
+        assert rc == 2
+        assert mutator.setup_attempts == 1
+        setup = next(c for c in mutator.calls if c[:3] == ["a365", "setup", "blueprint"])
+        assert setup[setup.index("--tenant-id") + 1] == tenant
+        assert tenant in capsys.readouterr().err
+
+    def test_duplicate_apply_no_m365_omits_m365_in_guidance(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tenant = "cccccccc-2222-3333-4444-555555555555"
+        self._update_endpoint_mutator(monkeypatch, tenant=tenant)
+
+        rc = main(
+            [
+                "update-endpoint",
+                "--agent-name",
+                "X",
+                "--url",
+                "https://x.example/api/messages",
+                "--tenant-id",
+                tenant,
+                "--no-m365",
+                "--apply",
+            ]
+        )
+
+        assert rc == 2
+        err = capsys.readouterr().err
+        assert "--endpoint-only --dry-run" in err
+        assert "--endpoint-only --m365" not in err
+
+    def test_unrelated_cli_error_returns_2_without_cleanup(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tenant = "dddddddd-3333-4444-5555-666666666666"
+        mutator = self._update_endpoint_mutator(
+            monkeypatch, tenant=tenant, setup_error="upstream CLI exploded"
+        )
+
+        rc = main(
+            [
+                "update-endpoint",
+                "--agent-name",
+                "X",
+                "--url",
+                "https://x.example/api/messages",
+                "--tenant-id",
+                tenant,
+                "--apply",
+            ]
+        )
+
+        assert rc == 2
+        assert mutator.setup_attempts == 1
+        assert not any(call[:2] == ["a365", "cleanup"] for call in mutator.calls)
+        assert "ERROR:" in capsys.readouterr().err
+
+    def test_apply_success_invokes_setup_once(
+        self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        tenant = "eeeeeeee-4444-5555-6666-777777777777"
+        mutator = self._update_endpoint_mutator(monkeypatch, tenant=tenant, setup_error=None)
+
+        rc = main(
+            [
+                "update-endpoint",
+                "--agent-name",
+                "X",
+                "--url",
+                "https://x.example/api/messages",
+                "--tenant-id",
+                tenant,
+                "--apply",
+            ]
+        )
+
         assert rc == 0
-        cleanup = next(call for call in mutator.calls if call[:2] == ["a365", "cleanup"])
-        assert cleanup[cleanup.index("--tenant-id") + 1] == tenant
-        setup_calls = [call for call in mutator.calls if call[:3] == ["a365", "setup", "blueprint"]]
-        assert len(setup_calls) == 2
-        assert all(call[call.index("--tenant-id") + 1] == tenant for call in setup_calls)
+        assert mutator.setup_attempts == 1
+        assert "done." in capsys.readouterr().out
 
 
 def _unverifiable_token(iss: str) -> str:

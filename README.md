@@ -594,6 +594,10 @@ hermes gateway run   # optional --profile; gateway.standalone if refused
 hermes a365 activity-bridge update-endpoint \
     --agent-name "Inbox Helper" \
     --url https://<your-public-host>/api/messages --apply
+# If --apply fails with an endpoint already exists ([#140](https://github.com/microsoft/Agent365-devTools/issues/140)),
+# Hermes does not auto-delete or retry. Check agent name, tenant, and credentials,
+# then dry-run `a365 cleanup blueprint --agent-name "..." --tenant-id <id> --endpoint-only --m365 --dry-run`,
+# run cleanup without `--dry-run` after you confirm, and rerun update-endpoint --apply.
 
 # Alternative runtime (not with gateway run on 3978):
 # HERMES_BRIDGE_WEBHOOK=https://my-responder/respond hermes a365 activity-bridge serve --slug inbox-helper
@@ -822,8 +826,10 @@ hermes-a365 allowlist resolve   # stdin UPN/email after az login
 hermes a365 activity-bridge verify --slug <slug>
 hermes a365 activity-bridge serve --slug <slug> --port 3978
 hermes a365 activity-bridge update-endpoint --agent-name "<display>" \
-    --url <https://...> [--apply]
+    --url <https://...> [--tenant-id <id>] [--no-m365] [--apply]
 ```
+
+`update-endpoint --apply` stops on duplicate-name ([#140](https://github.com/microsoft/Agent365-devTools/issues/140)) without automatic endpoint cleanup; see Path A quickstart for vendor dry-run → confirmed cleanup → rerun.
 
 `emit_card`, `reconcile_app`, `reconcile_blueprint`, and `render_instance_env` are
 library-only (`python -m hermes_a365.keychain` is public per [`docs/SURFACE.md`](docs/SURFACE.md);

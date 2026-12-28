@@ -83,3 +83,12 @@ use this section when the frozen snapshot wording is stale.
    the display name **`Agent 365 CLI`**; `A365_CLIENT_APP_NAME` only affects
    wrapper discovery, not upstream CLI lookup — see
    [`live-tenant-test.md`](live-tenant-test.md) lines 86–90 and 154–161.
+7. **`activity-bridge update-endpoint` duplicate endpoint (`#140`).**
+   `hermes a365 activity-bridge update-endpoint --apply` does not pipe
+   confirmation into `a365 cleanup blueprint --endpoint-only` or retry setup
+   when the vendor reports an existing endpoint. Verify agent name, tenant,
+   and credentials from the failed attempt; run vendor
+   `a365 cleanup blueprint --agent-name <name> --tenant-id <id>
+   --endpoint-only [--m365] --dry-run` (omit `--m365` when `--no-m365` was
+   used), then apply cleanup with operator confirmation and rerun
+   `update-endpoint --apply`.
