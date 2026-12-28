@@ -196,6 +196,15 @@ Microsoft delivers inbound activities to a **public HTTPS** URL registered for `
      --apply
    ```
 
+If `--apply` exits because an endpoint already exists ([#140](https://github.com/microsoft/Agent365-devTools/issues/140)), Hermes does not delete or retry. Confirm the agent name and tenant, check whether the failed run left partial vendor state or new credentials, then:
+
+   ```bash
+   a365 cleanup blueprint --agent-name "<display-name>" --tenant-id "<tenant-id>" \
+     --endpoint-only --m365 --dry-run
+   ```
+
+Omit `--m365` when you used `--no-m365` on `update-endpoint`. Run the same command without `--dry-run`, answer the vendor confirmation yourself, then rerun `update-endpoint --apply`.
+
 Recheck credential source after `update-endpoint --apply`. Expect adapter **connected** logs and `/api/messages` traffic ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **9d.4** / **9d.5**).
 
 ## Verify Teams 1:1 reply (C1.2)

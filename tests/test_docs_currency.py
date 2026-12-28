@@ -567,6 +567,11 @@ def test_skill_s5_bridge_bot_service_attachments_recipes() -> None:
     assert "user-FIC" in bridge
     assert "hermes_responder" in bridge and "reference-only" in bridge
     assert "bot-service update-endpoint" in bridge
+    assert "#140" in bridge
+    assert "--dry-run" in bridge
+    assert "does not" in bridge.lower() or "without cleanup" in bridge.lower()
+    assert "delete/recreate" not in bridge.lower()
+    assert "Falling back" not in bridge
 
     assert "enable-channel" in bridge
     assert "one non-streaming `send_reply`" not in bridge
@@ -914,6 +919,9 @@ def _milestones_from_quickstart_path_a(text: str) -> list[str]:
             assert "Add instance" in body
             order.append("mac-upload-capacity")
         elif title.startswith("Start gateway, tunnel, and messaging endpoint"):
+            assert "#140" in body or "already exists" in body.lower()
+            assert "--endpoint-only" in body and "--dry-run" in body
+            assert "does not delete" in body.lower() or "does not auto" in body.lower()
             _append_section_markers(
                 order,
                 body,
@@ -1255,8 +1263,14 @@ def _assert_cli_snapshot_errata_and_reference_navigation(
         "hermes a365 consent",
         "produces a package zip",
         "Agent 365 CLI",
+        "update-endpoint",
+        "--endpoint-only",
+        "does not pipe",
+        "#140",
     ):
         assert needle in errata, needle
+    assert "cleanup-then-recreate" not in errata.lower()
+    assert "stdin_input" not in errata
     assert ":127" in errata and "134" in errata
     assert "171" in errata and "183" in errata
     assert "86" in errata and "90" in errata and "161" in errata
