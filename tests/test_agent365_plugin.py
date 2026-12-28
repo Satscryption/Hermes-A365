@@ -448,7 +448,7 @@ class TestPluginManifest:
         schema = manifest["config_schema"]
         assert schema["blueprint_client_secret"]["type"] == "secret"
         assert schema["blueprint_client_secret"]["env"] == "A365_BLUEPRINT_CLIENT_SECRET"
-        assert schema["blueprint_client_secret"]["required"] is True
+        assert "required" not in schema["blueprint_client_secret"]
         assert schema["bf_client_secret"]["env"] == "A365_BF_CLIENT_SECRET"
 
     def test_uppercase_manifest_not_present(self) -> None:

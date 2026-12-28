@@ -15,7 +15,6 @@ config_schema:
   blueprint_client_secret:
     type: secret
     env: A365_BLUEPRINT_CLIENT_SECRET
-    required: true
     label: Agent 365 blueprint client secret
   bf_client_secret:
     type: secret
