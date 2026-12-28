@@ -156,9 +156,8 @@ from gateway.session import SessionSource, build_session_key  # noqa: E402
 from hermes_a365 import invoke  # noqa: E402
 from hermes_a365._common import quote_path_segment, validate_slug  # noqa: E402
 
-# #19: secrets-at-rest provider. Fills a MISS only — env/config/
-# generated-config values still win, so wiring it cannot change which
-# credential a running deployment uses.
+# Setup-wizard diagnostics only (_probe_secret_at_rest); the gateway runtime
+# never resolves credentials from the secrets provider.
 from hermes_a365.secrets_provider import (  # noqa: E402
     probe_provider as _probe_provider,
 )
@@ -179,8 +178,8 @@ _CREDENTIAL_SDK_GUIDANCE = (
 _SCOPED_BLUEPRINT_SECRET_GUIDANCE = (
     "Agent365 requires A365_BLUEPRINT_CLIENT_SECRET in the active Hermes "
     "profile. Configure it through Hermes credential settings and restart "
-    "the gateway. Generated configuration, YAML secrets and vendor keychain "
-    "entries are not gateway credential sources."
+    "the gateway. Vendor keychain and secrets-provider entries are not "
+    "gateway credential sources."
 )
 
 
@@ -3759,10 +3758,9 @@ class Agent365Adapter(BasePlatformAdapter):
             return False
 
         try:
-            # Keychain providers are synchronous and may wait for an OS
-            # credential prompt up to their timeout. Keep that wait off the
-            # shared gateway loop so other platforms and the gateway connect
-            # watchdog continue to run.
+            # _make_bridge_config performs generated-config file I/O and
+            # configuration validation; keep that work off the shared gateway
+            # loop so connect and other platforms stay responsive.
             self._bridge_cfg = await asyncio.to_thread(self._make_bridge_config)
             if not self._allow_all_users and any("@" in entry for entry in self._allowed_users):
                 self._upn_resolver = bridge.UpnObjectIdResolver(self._bridge_cfg)
@@ -17457,12 +17455,14 @@ def interactive_setup() -> None:
             manual_secret = ""
         else:
             if found:
-                print_success(
+                print_warning(
                     "agentBlueprintClientSecret is null in the generated config, "
                     f"but a secret for this tenant/app resolves from the secrets "
-                    f"provider ({label}) — likely nothing to bootstrap. Its "
-                    "validity was not checked; paste a replacement below only if "
-                    "you know the stored one is stale."
+                    f"provider ({label}). The gateway requires "
+                    "A365_BLUEPRINT_CLIENT_SECRET in the active Hermes profile; "
+                    "a keychain or provider entry alone is not used by the gateway. "
+                    "Paste a replacement below (or set the profile secret) if the "
+                    "gateway should start."
                 )
             else:
                 print_warning(

@@ -35352,8 +35352,6 @@ class TestGatewayScopedCredentials:
         monkeypatch.setenv("A365_APP_ID", self._BLUEPRINT_APP)
         monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
         cfg_path = tmp_path / "a365.generated.config.json"
-        cfg_path.write_text("{}")
-        cfg_path.chmod(0o600)
         fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "would-win"})
         _write_matching_allow_all_profile()
         adapter = adapter_mod.Agent365Adapter(
@@ -35367,6 +35365,22 @@ class TestGatewayScopedCredentials:
         )
 
         with pytest.raises(RuntimeError, match="A365_BLUEPRINT_CLIENT_SECRET"):
+            adapter._make_bridge_config()
+
+        assert fake.asked == []
+
+    def test_gateway_scoped_bf_miss_never_queries_provider(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
+        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
+        fake = self._provider({(self._TENANT, self._BF_APP): "would-win-bf"})
+        adapter = _make_adapter(
+            monkeypatch,
+            generated_config_path=str(tmp_path / "no.generated.config.json"),
+        )
+
+        with pytest.raises(RuntimeError, match="A365_BF_CLIENT_SECRET"):
             adapter._make_bridge_config()
 
         assert fake.asked == []
@@ -35503,7 +35517,7 @@ class TestGatewayScopedCredentials:
         # never in a comment — deleting any one branch fails this test. (An
         # earlier version keyed the empty branch off "--auto-recover-secret",
         # which also appears in a comment, so that branch was not pinned.)
-        assert "likely nothing to bootstrap" in source  # found
+        assert "not used by the gateway" in source  # found (provider-only)
         assert "could not be consulted" in source  # unreachable
         assert "Manual secret replacement is disabled" in source
         assert "has nothing stored for this tenant/app" in source  # empty
