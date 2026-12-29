@@ -311,9 +311,8 @@ the GA CLI leaves plaintext (mode `0600` after `register --apply`). For
 via the [secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
 (`python -m hermes_a365.keychain store`, plaintext tier cleared — see
 [Secrets at rest](#secrets-at-rest)); the Hermes gateway adapter does not read
-keychain-only storage — keep profile-scoped env,
-`gateway.platforms.agent365` `extra`, or `a365.generated.config.json` plaintext
-for Path A. `.gitignore` blocks generated configs;
+keychain-only storage — keep `A365_BLUEPRINT_CLIENT_SECRET` in the active
+Hermes profile for Path A gateway use. `.gitignore` blocks generated configs;
 per-agent `.env` never carries the blueprint secret (Path B may carry
 `A365_BF_CLIENT_SECRET`). `--auto-recover-secret` is only for unexpected
 Microsoft#408 when the provider store is also empty—not deliberate provider-backed
@@ -330,7 +329,7 @@ Deliberate inbound authentication limits:
 
 ### Secrets at rest
 
-For `activity-bridge serve`/`verify` and other non-gateway runtimes, blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). **Gateway (compact chain):** Path A — profile env → `extra.blueprint_client_secret` → `a365.generated.config.json`; Path B — profile env → `extra.bf_client_secret` only (no fall-through to generated config). `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; on non-gateway runtimes **stale plaintext beats a newer keychain value**—clear every tier. The gateway adapter fails on a miss with no provider lookup. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
+For `activity-bridge serve`/`verify` and other non-gateway runtimes, blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). **Gateway (compact chain):** Path A — `A365_BLUEPRINT_CLIENT_SECRET` in the active Hermes profile only; Path B — `A365_BF_CLIENT_SECRET` in that profile only (deprecated `extra` keys log a migration warning and are not read). `activity-bridge serve`/`verify`: `a365.generated.config.json` (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; on non-gateway runtimes **stale plaintext beats a newer keychain value**—clear every tier. The gateway adapter fails on a miss with no provider lookup. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
 
 ### Inbound webhook accepted residuals (#86)
 
@@ -691,7 +690,6 @@ confirm a **rendered client reply** in Teams or Copilot Chat for delivery proof.
 >         slug: inbox-helper
 >         port: 3978
 >         host: 127.0.0.1
->         generated_config_path: /Users/<you>/a365.generated.config.json
 > ```
 >
 > …paired with `A365_TENANT_ID`, `A365_APP_ID`, `A365_BLUEPRINT_CLIENT_SECRET`,

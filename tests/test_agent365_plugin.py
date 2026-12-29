@@ -1104,7 +1104,6 @@ class TestAdapterConstruction:
                 "port": 3978,
                 "tenant_id": "tenant-1",
                 "app_id": "app-1",
-                "blueprint_client_secret": "extra-secret",
             }
         )
         a = adapter_mod.Agent365Adapter(cfg)
@@ -1112,7 +1111,6 @@ class TestAdapterConstruction:
         assert a.port == 3978
         assert a.tenant_id == "tenant-1"
         assert a.blueprint_app_id == "app-1"
-        assert a.blueprint_client_secret == "extra-secret"
         assert a.platform.value == "agent365"
 
     def test_env_vars_override_extra(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1132,23 +1130,7 @@ class TestAdapterConstruction:
         assert a.port == 4000
         assert a.tenant_id == "env-tenant"
         assert a.blueprint_app_id == "env-app"
-        assert a.blueprint_client_secret == "env-secret"
-
-    def test_secret_loaded_from_generated_config_fallback(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        cfg_path = tmp_path / "a365.generated.config.json"
-        cfg_path.write_text('{"agentBlueprintClientSecret": "from-disk"}')
-        cfg_path.chmod(0o600)
-        monkeypatch.setenv("A365_TENANT_ID", "t")
-        monkeypatch.setenv("A365_APP_ID", "a")
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        cfg = _StubPlatformConfig(extra={"generated_config_path": str(cfg_path)})
-        a = adapter_mod.Agent365Adapter(cfg)
-        # Lazy-loaded only when the bridge config is built.
-        assert a.blueprint_client_secret == ""
-        assert a._ensure_secret() == "from-disk"
-        assert a.blueprint_client_secret == ""
+        assert a._make_bridge_config().blueprint_client_secret == "env-secret"
 
     def test_profile_env_must_be_owner_only(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1216,9 +1198,8 @@ class TestAdapterConstruction:
         assert adapter.port == 4100
         assert adapter.tenant_id == "profile-b-tenant"
         assert adapter.blueprint_app_id == "profile-b-app"
-        assert adapter.blueprint_client_secret == "profile-b-secret"
+        assert adapter._make_bridge_config().blueprint_client_secret == "profile-b-secret"
         assert adapter.bf_app_id == ""
-        assert adapter.bf_client_secret == ""
         assert adapter._allowed_users == ("profile-b-user",)
         assert adapter_mod.validate_config(_StubPlatformConfig()) is True
 
@@ -1234,6 +1215,7 @@ class TestAdapterConstruction:
         hermes_constants.get_hermes_home = lambda: tmp_path
         monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
         monkeypatch.delenv("A365_CONVERSATIONS_PATH", raising=False)
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "secret")
 
         adapter = adapter_mod.Agent365Adapter(
             _StubPlatformConfig(
@@ -1241,7 +1223,6 @@ class TestAdapterConstruction:
                     "slug": "profile-b",
                     "tenant_id": "tenant",
                     "app_id": "app",
-                    "blueprint_client_secret": "secret",
                 }
             )
         )
@@ -1291,8 +1272,7 @@ class TestAdapterConstruction:
 
         assert adapter.tenant_id == "scoped-tenant"
         assert adapter.blueprint_app_id == "scoped-app"
-        assert adapter.blueprint_client_secret == "scoped-secret"
-        assert adapter._generated_config_path == tmp_path / "a365.generated.config.json"
+        assert adapter._make_bridge_config().blueprint_client_secret == "scoped-secret"
 
     def test_unscoped_secret_api_skew_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
         class UnscopedSecretError(RuntimeError):
@@ -1335,23 +1315,6 @@ class TestAdapterConstruction:
         assert adapter_mod.is_connected(cfg) is False
         with pytest.raises(adapter_mod.HermesCredentialSdkUnavailableError):
             adapter_mod.Agent365Adapter(cfg)
-
-    def test_env_secret_does_not_bypass_generated_config_mode(
-        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        cfg_path = tmp_path / "a365.generated.config.json"
-        cfg_path.write_text('{"agentBlueprintClientSecret": "stale-exposed-secret"}')
-        cfg_path.chmod(0o644)
-        monkeypatch.setenv("A365_TENANT_ID", "tenant")
-        monkeypatch.setenv("A365_APP_ID", "app")
-        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "environment-secret")
-
-        adapter = adapter_mod.Agent365Adapter(
-            _StubPlatformConfig(extra={"generated_config_path": str(cfg_path)})
-        )
-
-        with pytest.raises(RuntimeError, match="group/world-readable"):
-            adapter._make_bridge_config()
 
     def test_make_bridge_config_raises_without_secret(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -1886,7 +1849,7 @@ class TestMessagesRoutePathBDispatch:
         # Critical: expected_app_id = bf_app_id, NOT blueprint.
         assert bf_validator.await_args.kwargs["expected_app_id"] == "path-b-app-id"
         assert a.bf_app_id == "path-b-app-id"
-        assert a.bf_client_secret == "path-b-secret"
+        assert a._make_bridge_config().bf_client_secret == "path-b-secret"
 
     def test_aad_iss_dispatches_to_a365_validator(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Path A token (AAD-v2 issuer) → adapter calls ``validate_inbound_jwt``,
@@ -35392,19 +35355,7 @@ class TestGatewayScopedCredentials:
 
         a = _make_adapter(monkeypatch)
 
-        assert a._ensure_bf_secret() == "bf-from-env"
-        assert fake.asked == []
-
-    def test_generated_config_blueprint_secret_still_wins(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "STALE"})
-        a = _make_adapter(monkeypatch)
-        a.blueprint_client_secret = ""
-        monkeypatch.setattr(a, "_load_secret_from_generated_config", lambda: "FRESH")
-
-        assert a._ensure_secret() == "FRESH"
+        assert a._make_bridge_config().bf_client_secret == "bf-from-env"
         assert fake.asked == []
 
     def test_path_a_only_adapter_unaffected_by_empty_bf_key(
@@ -35417,8 +35368,8 @@ class TestGatewayScopedCredentials:
         a = _make_adapter(monkeypatch)
 
         assert a.bf_app_id == ""
-        assert a._ensure_bf_secret() == ""
-        assert a.blueprint_client_secret == "fake-secret"
+        assert a._make_bridge_config().bf_client_secret == ""
+        assert a._make_bridge_config().blueprint_client_secret == "fake-secret"
 
     def test_half_configured_path_b_fails_before_runtime_start(
         self, monkeypatch: pytest.MonkeyPatch
@@ -35438,24 +35389,224 @@ class TestGatewayScopedCredentials:
         source += inspect.getsource(adapter_mod.Agent365Adapter._connect)
         assert "await asyncio.to_thread(self._make_bridge_config)" in source
 
-    def test_generated_config_rotation_is_seen_after_first_file_hit(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.asyncio
+    async def test_gateway_reconnect_picks_up_refreshed_scoped_secret(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        self._provider({})
-        adapter = _make_adapter(monkeypatch)
-        adapter.blueprint_client_secret = ""
-        generated = {"value": "file-v1"}
-        monkeypatch.setattr(
-            adapter,
-            "_load_secret_from_generated_config",
-            lambda: generated["value"],
+        scoped: dict[str, str] = {
+            "A365_TENANT_ID": self._TENANT,
+            "A365_APP_ID": self._BLUEPRINT_APP,
+            "A365_BLUEPRINT_CLIENT_SECRET": "rotate-v1",
+            "A365_ALLOW_ALL_USERS": "true",
+        }
+        secret_scope = types.ModuleType("agent.secret_scope")
+
+        class UnscopedSecretError(RuntimeError):
+            pass
+
+        secret_scope.UnscopedSecretError = UnscopedSecretError
+        secret_scope.get_secret = lambda name, default=None: scoped.get(name, default)
+        secret_scope.is_multiplex_active = lambda: True
+        secret_scope.build_profile_secret_scope = lambda _home: dict(scoped)
+        agent_pkg = types.ModuleType("agent")
+        agent_pkg.__path__ = []  # type: ignore[attr-defined]
+        agent_pkg.secret_scope = secret_scope
+        hermes_constants = types.ModuleType("hermes_constants")
+        hermes_constants.get_hermes_home = lambda: tmp_path
+        monkeypatch.setitem(sys.modules, "agent", agent_pkg)
+        monkeypatch.setitem(sys.modules, "agent.secret_scope", secret_scope)
+        monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-conflict-secret")
+        _write_matching_allow_all_profile()
+
+        class FakeServer:
+            def __init__(self, _config: Any) -> None:
+                self.started = True
+                self.should_exit = False
+
+            async def serve(self) -> None:
+                while not self.should_exit:
+                    await asyncio.sleep(0)
+
+        monkeypatch.setitem(
+            sys.modules,
+            "uvicorn",
+            types.SimpleNamespace(Config=lambda *_a, **_k: object(), Server=FakeServer),
+        )
+        adapter = adapter_mod.Agent365Adapter(
+            _StubPlatformConfig(extra={"slug": "test-agent", "port": 0})
         )
 
-        assert adapter._ensure_secret() == "file-v1"
-        generated["value"] = "file-v2"
+        assert await adapter.connect(is_reconnect=False) is True
+        assert adapter._bridge_cfg.blueprint_client_secret == "rotate-v1"
+        scoped["A365_BLUEPRINT_CLIENT_SECRET"] = "rotate-v2"
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-conflict-after-refresh")
+        assert await adapter.connect(is_reconnect=True) is True
+        assert adapter._bridge_cfg.blueprint_client_secret == "rotate-v2"
+        await adapter.disconnect()
 
-        assert adapter._ensure_secret() == "file-v2"
+    def test_gateway_ignores_generated_and_yaml_credentials(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        import builtins
+        import json as _json
+        import os
+
+        gen_path = tmp_path / "a365.generated.config.json"
+        gen_path.write_text(_json.dumps({"agentBlueprintClientSecret": "disk-top-secret"}))
+        gen_path.chmod(0o600)
+        yaml_secret = "yaml-top-secret"
+        monkeypatch.setenv("A365_TENANT_ID", self._TENANT)
+        monkeypatch.setenv("A365_APP_ID", self._BLUEPRINT_APP)
+        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
+        _write_matching_allow_all_profile()
+
+        gen_str = str(gen_path)
+        touched: list[str] = []
+        real_read_text = Path.read_text
+        real_read_bytes = Path.read_bytes
+        real_exists = Path.exists
+        real_is_file = Path.is_file
+        real_stat = Path.stat
+        real_lstat = Path.lstat
+        real_open = Path.open
+        real_os_stat = os.stat
+        real_os_lstat = os.lstat
+        real_os_open = os.open
+        real_os_path_exists = os.path.exists
+        real_builtins_open = builtins.open
+
+        def _track(path: object) -> None:
+            if path == gen_path or str(path) == gen_str:
+                touched.append("path")
+
+        def _tracking_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+            _track(self)
+            return real_read_text(self, *args, **kwargs)
+
+        def _tracking_read_bytes(self: Path) -> bytes:
+            _track(self)
+            return real_read_bytes(self)
+
+        def _tracking_exists(self: Path) -> bool:
+            _track(self)
+            return real_exists(self)
+
+        def _tracking_is_file(self: Path) -> bool:
+            _track(self)
+            return real_is_file(self)
+
+        def _tracking_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_stat(self, *args, **kwargs)
+
+        def _tracking_lstat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_lstat(self, *args, **kwargs)
+
+        def _tracking_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_open(self, *args, **kwargs)
+
+        def _tracking_os_stat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+            _track(path)
+            return real_os_stat(path, *args, **kwargs)
+
+        def _tracking_os_lstat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+            _track(path)
+            return real_os_lstat(path, *args, **kwargs)
+
+        def _tracking_os_open(
+            path: str | os.PathLike[str], flags: int, *args: Any, **kwargs: Any
+        ) -> int:
+            _track(path)
+            return real_os_open(path, flags, *args, **kwargs)
+
+        def _tracking_os_path_exists(path: str | os.PathLike[str]) -> bool:
+            _track(path)
+            return real_os_path_exists(path)
+
+        def _tracking_builtins_open(
+            file: str | os.PathLike[str] | int, *args: Any, **kwargs: Any
+        ) -> Any:
+            if isinstance(file, (str, os.PathLike)) and str(file) == gen_str:
+                touched.append("builtin")
+            return real_builtins_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", _tracking_read_text, raising=False)
+        monkeypatch.setattr(Path, "read_bytes", _tracking_read_bytes, raising=False)
+        monkeypatch.setattr(Path, "exists", _tracking_exists, raising=False)
+        monkeypatch.setattr(Path, "is_file", _tracking_is_file, raising=False)
+        monkeypatch.setattr(Path, "stat", _tracking_stat, raising=False)
+        monkeypatch.setattr(Path, "lstat", _tracking_lstat, raising=False)
+        monkeypatch.setattr(Path, "open", _tracking_open, raising=False)
+        monkeypatch.setattr(os, "stat", _tracking_os_stat)
+        monkeypatch.setattr(os, "lstat", _tracking_os_lstat)
+        monkeypatch.setattr(os, "open", _tracking_os_open)
+        monkeypatch.setattr(os.path, "exists", _tracking_os_path_exists)
+        monkeypatch.setattr(builtins, "open", _tracking_builtins_open)
+
+        with caplog.at_level("WARNING"):
+            adapter = adapter_mod.Agent365Adapter(
+                _StubPlatformConfig(
+                    extra={
+                        "slug": "test-agent",
+                        "port": 0,
+                        "generated_config_path": str(gen_path),
+                        "blueprint_client_secret": yaml_secret,
+                    }
+                )
+            )
+
+        with pytest.raises(RuntimeError, match="A365_BLUEPRINT_CLIENT_SECRET"):
+            adapter._make_bridge_config()
+
+        warning_text = caplog.text
+        assert "extra.blueprint_client_secret" in warning_text
+        assert "extra.generated_config_path" in warning_text
+        assert touched == []
+        assert yaml_secret not in warning_text
+        assert "disk-top-secret" not in warning_text
+        guidance = str(adapter_mod._SCOPED_BLUEPRINT_SECRET_GUIDANCE)
+        assert "Generated configuration" in guidance
+        assert "YAML secrets" in guidance
+        assert "keychain" in guidance.lower()
+
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "scoped-ok")
+        assert adapter._make_bridge_config().blueprint_client_secret == "scoped-ok"
+        assert touched == []
+
+    def test_gateway_ignores_extra_bf_client_secret(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        bf_yaml = "bf-yaml-secret"
+        monkeypatch.setenv("A365_TENANT_ID", self._TENANT)
+        monkeypatch.setenv("A365_APP_ID", self._BLUEPRINT_APP)
+        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
+        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "scoped-blueprint")
+        _write_matching_allow_all_profile()
+
+        with caplog.at_level("WARNING"):
+            adapter = adapter_mod.Agent365Adapter(
+                _StubPlatformConfig(
+                    extra={
+                        "slug": "test-agent",
+                        "port": 0,
+                        "bf_client_secret": bf_yaml,
+                    }
+                )
+            )
+
+        with pytest.raises(RuntimeError, match="A365_BF_CLIENT_SECRET"):
+            adapter._make_bridge_config()
+
+        warning_text = caplog.text
+        assert "extra.bf_client_secret" in warning_text
+        assert bf_yaml not in warning_text
+        monkeypatch.setenv("A365_BF_CLIENT_SECRET", "scoped-bf")
+        assert adapter._make_bridge_config().bf_client_secret == "scoped-bf"
 
     # -- round-2 regressions: the setup wizard's Microsoft#408 branch --------
 
@@ -35496,6 +35647,13 @@ class TestGatewayScopedCredentials:
 
         assert result == (True, True, "fake-store")
         assert "sup3r-s3cret" not in repr(result)
+
+    def test_wizard_does_not_write_extra_generated_config_path(self) -> None:
+        import inspect
+
+        source = inspect.getsource(adapter_mod.interactive_setup)
+        stanza = source.split('extra = block.setdefault("extra", {})', 1)[-1]
+        assert "generated_config_path" not in stanza
 
     def test_wizard_actually_calls_the_at_rest_check(self) -> None:
         # Round-3 mutation test: deleting the call site from
@@ -37744,7 +37902,9 @@ class TestUpnObjectIdAllowlist:
             a._allowed_users, a._allow_all_users = policy.allowed_users, policy.allow_all_users
             a._allowed_user_aliases = getattr(policy, "allowed_user_aliases", ())
             if bf:
-                a.bf_app_id, a.bf_client_secret = "bf-app", "bf-secret"
+                monkeypatch.setenv("A365_BF_APP_ID", "bf-app")
+                monkeypatch.setenv("A365_BF_CLIENT_SECRET", "bf-secret")
+                a.bf_app_id = "bf-app"
             a._http_client = httpx.AsyncClient(
                 transport=httpx.MockTransport(lambda _: httpx.Response(200, json={}))
             )

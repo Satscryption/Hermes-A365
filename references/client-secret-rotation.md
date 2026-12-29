@@ -31,11 +31,12 @@ overlap window before removing old secrets.
 The command prints the new password **once** on stdout. Capture it through the
 skill's hidden prompt path:
 
-1. Write ``A365_BLUEPRINT_CLIENT_SECRET`` to the active Hermes profile env (wins
-   over generated config for the gateway; for non-gateway runtimes, wins over
-   keychain on load).
+1. Write ``A365_BLUEPRINT_CLIENT_SECRET`` to the active Hermes profile env (the
+   gateway reads only this scoped credential; for non-gateway runtimes, profile
+   env wins over keychain on load).
 2. Update ``agentBlueprintClientSecret`` in ``a365.generated.config.json`` when
-   that file is your deployment anchor.
+   that file is your ``activity-bridge serve``/``verify`` anchor (serve Path A
+   reads generated config, not operator ``.env``).
 
 Restart the activity bridge or Hermes gateway plugin after the secret is stored.
 
@@ -54,9 +55,9 @@ az ad app credential reset \
   -o json
 ```
 
-Put the rotated Path B secret in the active Hermes profile env or
-``gateway.platforms.agent365`` ``extra.bf_client_secret``, then restart the
-gateway. For ``activity-bridge serve``, you may use the per-agent ``.env`` instead.
+Put the rotated Path B secret in the active Hermes profile env
+(``A365_BF_CLIENT_SECRET``), then restart the gateway. For
+``activity-bridge serve``, you may use the per-agent ``.env`` instead.
 Remove
 superseded Entra password entries after traffic succeeds.
 

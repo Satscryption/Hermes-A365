@@ -40,8 +40,6 @@ Configuration in ``config.yaml``::
             slug: inbox-helper
             port: 3978
             host: 127.0.0.1                       # bind interface
-            blueprint_client_secret: ""           # or via env
-            generated_config_path: ""             # default cwd/a365.generated.config.json
             notice_delivery: private              # withhold ops notices off 1:1
             reactions_dispatch_agent_turn: false # #180 — record reactions only
 
@@ -51,8 +49,8 @@ Or via environment variables:
 - ``A365_APP_ID`` — blueprint app id
 - ``AA_INSTANCE_ID`` — agent instance id
 - ``HERMES_BRIDGE_PORT`` — port for FastAPI (default 3978)
-- ``A365_BLUEPRINT_CLIENT_SECRET`` — bootstrap credential for
-  user-FIC chain (otherwise read from generated config)
+- ``A365_BLUEPRINT_CLIENT_SECRET`` / ``A365_BF_CLIENT_SECRET`` — Path A / Path B
+  bootstrap credentials (active Hermes profile scope only)
 - ``A365_AGENT_IDENTITY_IDS`` — optional comma-separated Entra
   agentIdentity app ids that may mint outbound tokens. Gateway
   fallback is ``extra.agent_identity_ids``. Unset means only the
@@ -178,9 +176,29 @@ _CREDENTIAL_SDK_GUIDANCE = (
 _SCOPED_BLUEPRINT_SECRET_GUIDANCE = (
     "Agent365 requires A365_BLUEPRINT_CLIENT_SECRET in the active Hermes "
     "profile. Configure it through Hermes credential settings and restart "
-    "the gateway. Vendor keychain and secrets-provider entries are not "
-    "gateway credential sources."
+    "the gateway. Generated configuration, YAML secrets, and vendor "
+    "keychain entries are not gateway credential sources."
 )
+
+_DEPRECATED_GATEWAY_CREDENTIAL_EXTRA_KEYS = (
+    "blueprint_client_secret",
+    "bf_client_secret",
+    "generated_config_path",
+)
+
+
+def _warn_deprecated_gateway_credential_extra(extra: dict[str, Any]) -> None:
+    """Warn when legacy gateway credential keys are set; never log values."""
+    for key in _DEPRECATED_GATEWAY_CREDENTIAL_EXTRA_KEYS:
+        raw = extra.get(key)
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        logger.warning(
+            "gateway.platforms.agent365.extra.%s is deprecated for gateway "
+            "credentials; use A365_BLUEPRINT_CLIENT_SECRET and "
+            "A365_BF_CLIENT_SECRET in the active Hermes profile",
+            key,
+        )
 
 
 class HermesCredentialSdkUnavailableError(RuntimeError):
@@ -1959,33 +1977,22 @@ class Agent365Adapter(BasePlatformAdapter):
             _profile_env("HERMES_BRIDGE_PORT") or extra.get("port") or _DEFAULT_PORT
         )
 
-        # Tenant + blueprint identity (also pulled by load_bridge_config when
-        # available, but env-first lookup keeps the plugin loadable when
-        # generated config isn't on disk in the gateway's cwd).
+        # Tenant + blueprint identity: profile-scoped env with nonsecret
+        # ``extra`` fallbacks for IDs only (secrets resolve at connect time).
         self.tenant_id: str = _profile_env("A365_TENANT_ID") or str(extra.get("tenant_id") or "")
         self.blueprint_app_id: str = _profile_env("A365_APP_ID") or str(extra.get("app_id") or "")
-        self.blueprint_client_secret: str = _profile_env("A365_BLUEPRINT_CLIENT_SECRET") or str(
-            extra.get("blueprint_client_secret") or ""
-        )
 
         # #36: optional separate non-agentic Path B identity. Empty
         # defaults to the blueprint app (which fails AADSTS82001 on
         # outbound for #36's reasons). Operators following the #36
         # walk register a second Entra app + set these env vars.
         self.bf_app_id: str = _profile_env("A365_BF_APP_ID") or str(extra.get("bf_app_id") or "")
-        self.bf_client_secret: str = _profile_env("A365_BF_CLIENT_SECRET") or str(
-            extra.get("bf_client_secret") or ""
-        )
-        generated_config_default = (
-            self._hermes_home / "a365.generated.config.json"
-            if _multiplex_active()
-            else Path.cwd() / "a365.generated.config.json"
-        )
-        self._generated_config_path: Path = Path(
-            extra.get("generated_config_path")
-            or _profile_env("A365_GENERATED_CONFIG_PATH")
-            or generated_config_default
-        )
+
+        # Surface-collect and migration warnings only — not gateway credential sources.
+        extra.get("blueprint_client_secret")
+        extra.get("bf_client_secret")
+        extra.get("generated_config_path")
+        _warn_deprecated_gateway_credential_extra(extra)
 
         # #160: same resolver as ``load_bridge_config``. Profile file, process
         # env, and per-agent env use one refusal rule, including when this
@@ -2398,42 +2405,6 @@ class Agent365Adapter(BasePlatformAdapter):
 
     # ── Configuration helpers ─────────────────────────────────────────────
 
-    def _validate_generated_config_permissions(self) -> None:
-        """Reject a configured plaintext file unless only its owner can read it."""
-        try:
-            mode = self._generated_config_path.stat().st_mode & 0o777
-        except FileNotFoundError:
-            return
-        except OSError as e:
-            raise RuntimeError(f"cannot verify generated-config permissions: {e}") from e
-        if mode & 0o077:
-            raise RuntimeError(
-                "generated config is group/world-readable "
-                f"(mode 0{mode:o}); chmod 600 {self._generated_config_path}"
-            )
-
-    def _load_secret_from_generated_config(self) -> str:
-        """Best-effort read of `agentBlueprintClientSecret` from the
-        local generated config. Returns empty string on miss."""
-        self._validate_generated_config_permissions()
-        try:
-            data = json.loads(self._generated_config_path.read_text())
-        except (OSError, json.JSONDecodeError):
-            return ""
-        secret = data.get("agentBlueprintClientSecret") if isinstance(data, dict) else None
-        if not isinstance(secret, str) or not secret:
-            return ""
-        return secret
-
-    def _ensure_secret(self) -> str:
-        if self.blueprint_client_secret:
-            return self.blueprint_client_secret
-        return self._load_secret_from_generated_config()
-
-    def _ensure_bf_secret(self) -> str:
-        """Resolve the Path B client secret from scoped Hermes credentials."""
-        return self.bf_client_secret
-
     def _load_sender_allowlist(self) -> Any:
         """Resolve the sender policy shared with ``activity-bridge serve``."""
         bridge = _import_bridge()
@@ -2464,11 +2435,10 @@ class Agent365Adapter(BasePlatformAdapter):
         """Construct a `BridgeConfig` for the bridge helpers (token
         acquisition, JWT validation, send_reply)."""
         bridge = _import_bridge()
-        # A plaintext secret file remains an exposure even when a higher
-        # precedence environment value wins, so validate it unconditionally.
-        self._validate_generated_config_permissions()
-        secret = self._ensure_secret()
-        bf_secret = self._ensure_bf_secret()
+        raw_secret = _profile_env("A365_BLUEPRINT_CLIENT_SECRET")
+        secret = str(raw_secret).strip() if raw_secret else ""
+        raw_bf = _profile_env("A365_BF_CLIENT_SECRET")
+        bf_secret = str(raw_bf).strip() if raw_bf else ""
         if not (self.tenant_id and self.blueprint_app_id):
             raise RuntimeError(
                 "agent365 adapter is missing tenant_id or blueprint_app_id — "
@@ -3758,7 +3728,7 @@ class Agent365Adapter(BasePlatformAdapter):
             return False
 
         try:
-            # _make_bridge_config performs generated-config file I/O and
+            # _make_bridge_config performs scoped credential resolution and
             # configuration validation; keep that work off the shared gateway
             # loop so connect and other platforms stay responsive.
             self._bridge_cfg = await asyncio.to_thread(self._make_bridge_config)
@@ -17402,8 +17372,7 @@ def interactive_setup() -> None:
     if detected_secret:
         if prompt_yes_no(
             f"Use secret from {generated_path}? "
-            "(writes plaintext to the active Hermes profile .env; choose No "
-            "to keep using the generated config)",
+            "(writes plaintext to the active Hermes profile for gateway use)",
             True,
         ):
             # #110 / CS-002: never add the secret to a permissive .env.
@@ -17422,9 +17391,8 @@ def interactive_setup() -> None:
                 )
         else:
             print_info(
-                "Skipped. Generated config remains the gateway Path A source "
-                "unless you export or save A365_BLUEPRINT_CLIENT_SECRET to the "
-                "profile before `hermes gateway run`."
+                "Skipped. Save A365_BLUEPRINT_CLIENT_SECRET to the active "
+                "Hermes profile before `hermes gateway run`."
             )
     else:
         # #19: a null here used to mean exactly one thing — Microsoft#408 —
@@ -17560,7 +17528,6 @@ def interactive_setup() -> None:
         extra["slug"] = slug
     extra["port"] = port
     extra.setdefault("host", "127.0.0.1")
-    extra["generated_config_path"] = generated_path
     if config != pre_snapshot:
         save_config(config)
         print_success("Wrote gateway.platforms.agent365 stanza")
@@ -17583,9 +17550,8 @@ def interactive_setup() -> None:
             "--agent-name '<display>' --url https://<tunnel>/api/messages --apply`."
         )
     print_info(
-        "  - Source the per-agent .env into the gateway shell, export "
-        "A365_BLUEPRINT_CLIENT_SECRET (unless it resolves from the generated "
-        "config), then `hermes gateway run`."
+        "  - Ensure A365_BLUEPRINT_CLIENT_SECRET is in the active Hermes "
+        "profile, then `hermes gateway run`."
     )
 
 

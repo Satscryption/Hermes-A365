@@ -137,6 +137,15 @@ Required env vars (already populated by the wrapper's
   (a comma-separated string or a list). The activity body is never a
   source for this list.
 
+Gateway secrets (separate from vendor setup; Hermes owns them per profile):
+- `A365_BLUEPRINT_CLIENT_SECRET` (required, Path A)
+- `A365_BF_CLIENT_SECRET` (optional, Path B; set together with `A365_BF_APP_ID`)
+Set them through the masked Hermes credential settings for the active profile.
+Generated configuration, YAML `extra` secrets and vendor keychain entries are not gateway sources.
+
+Deprecated gateway `extra` credential keys (migration warning only, not read):
+`blueprint_client_secret`, `bf_client_secret`, `generated_config_path`.
+
 ## Multi-profile (`gateway.multiplex_profiles`)
 
 Hermes multiplex path prefixes such as `/p/<profile>/` apply to **`api_server`**
