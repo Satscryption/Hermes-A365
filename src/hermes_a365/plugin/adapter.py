@@ -49,8 +49,8 @@ Or via environment variables:
 - ``A365_APP_ID`` — blueprint app id
 - ``AA_INSTANCE_ID`` — agent instance id
 - ``HERMES_BRIDGE_PORT`` — port for FastAPI (default 3978)
-- ``A365_BLUEPRINT_CLIENT_SECRET`` — bootstrap credential for the
-  user-FIC chain (active Hermes profile scope only)
+- ``A365_BLUEPRINT_CLIENT_SECRET`` / ``A365_BF_CLIENT_SECRET`` — Path A / Path B
+  bootstrap credentials (active Hermes profile scope only)
 - ``A365_AGENT_IDENTITY_IDS`` — optional comma-separated Entra
   agentIdentity app ids that may mint outbound tokens. Gateway
   fallback is ``extra.agent_identity_ids``. Unset means only the

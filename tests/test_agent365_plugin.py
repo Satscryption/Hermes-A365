@@ -35389,10 +35389,11 @@ class TestGatewayScopedCredentials:
         source += inspect.getsource(adapter_mod.Agent365Adapter._connect)
         assert "await asyncio.to_thread(self._make_bridge_config)" in source
 
-    def test_gateway_reconnect_picks_up_refreshed_scoped_secret(
-        self, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.asyncio
+    async def test_gateway_reconnect_picks_up_refreshed_scoped_secret(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        scoped = {
+        scoped: dict[str, str] = {
             "A365_TENANT_ID": self._TENANT,
             "A365_APP_ID": self._BLUEPRINT_APP,
             "A365_BLUEPRINT_CLIENT_SECRET": "rotate-v1",
@@ -35405,25 +35406,52 @@ class TestGatewayScopedCredentials:
 
         secret_scope.UnscopedSecretError = UnscopedSecretError
         secret_scope.get_secret = lambda name, default=None: scoped.get(name, default)
+        secret_scope.is_multiplex_active = lambda: True
+        secret_scope.build_profile_secret_scope = lambda _home: dict(scoped)
         agent_pkg = types.ModuleType("agent")
         agent_pkg.__path__ = []  # type: ignore[attr-defined]
         agent_pkg.secret_scope = secret_scope
+        hermes_constants = types.ModuleType("hermes_constants")
+        hermes_constants.get_hermes_home = lambda: tmp_path
         monkeypatch.setitem(sys.modules, "agent", agent_pkg)
         monkeypatch.setitem(sys.modules, "agent.secret_scope", secret_scope)
-
+        monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-conflict-secret")
         _write_matching_allow_all_profile()
+
+        class FakeServer:
+            def __init__(self, _config: Any) -> None:
+                self.started = True
+                self.should_exit = False
+
+            async def serve(self) -> None:
+                while not self.should_exit:
+                    await asyncio.sleep(0)
+
+        monkeypatch.setitem(
+            sys.modules,
+            "uvicorn",
+            types.SimpleNamespace(Config=lambda *_a, **_k: object(), Server=FakeServer),
+        )
         adapter = adapter_mod.Agent365Adapter(
             _StubPlatformConfig(extra={"slug": "test-agent", "port": 0})
         )
 
-        assert adapter._make_bridge_config().blueprint_client_secret == "rotate-v1"
+        assert await adapter.connect(is_reconnect=False) is True
+        assert adapter._bridge_cfg.blueprint_client_secret == "rotate-v1"
         scoped["A365_BLUEPRINT_CLIENT_SECRET"] = "rotate-v2"
-        assert adapter._make_bridge_config().blueprint_client_secret == "rotate-v2"
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "host-conflict-after-refresh")
+        assert await adapter.connect(is_reconnect=True) is True
+        assert adapter._bridge_cfg.blueprint_client_secret == "rotate-v2"
+        await adapter.disconnect()
 
     def test_gateway_ignores_generated_and_yaml_credentials(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
+        import builtins
         import json as _json
+        import os
 
         gen_path = tmp_path / "a365.generated.config.json"
         gen_path.write_text(_json.dumps({"agentBlueprintClientSecret": "disk-top-secret"}))
@@ -35434,15 +35462,64 @@ class TestGatewayScopedCredentials:
         monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
         _write_matching_allow_all_profile()
 
-        read_paths: list[Path] = []
+        gen_str = str(gen_path)
+        touched: list[str] = []
         real_read_text = Path.read_text
+        real_exists = Path.exists
+        real_is_file = Path.is_file
+        real_stat = Path.stat
+        real_open = Path.open
+        real_os_stat = os.stat
+        real_os_path_exists = os.path.exists
+        real_builtins_open = builtins.open
+
+        def _track(path: object) -> None:
+            if path == gen_path or str(path) == gen_str:
+                touched.append("path")
 
         def _tracking_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
-            if self == gen_path:
-                read_paths.append(self)
+            _track(self)
             return real_read_text(self, *args, **kwargs)
 
+        def _tracking_exists(self: Path) -> bool:
+            _track(self)
+            return real_exists(self)
+
+        def _tracking_is_file(self: Path) -> bool:
+            _track(self)
+            return real_is_file(self)
+
+        def _tracking_stat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_stat(self, *args, **kwargs)
+
+        def _tracking_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_open(self, *args, **kwargs)
+
+        def _tracking_os_stat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+            _track(path)
+            return real_os_stat(path, *args, **kwargs)
+
+        def _tracking_os_path_exists(path: str | os.PathLike[str]) -> bool:
+            _track(path)
+            return real_os_path_exists(path)
+
+        def _tracking_builtins_open(
+            file: str | os.PathLike[str] | int, *args: Any, **kwargs: Any
+        ) -> Any:
+            if isinstance(file, (str, os.PathLike)) and str(file) == gen_str:
+                touched.append("builtin")
+            return real_builtins_open(file, *args, **kwargs)
+
         monkeypatch.setattr(Path, "read_text", _tracking_read_text, raising=False)
+        monkeypatch.setattr(Path, "exists", _tracking_exists, raising=False)
+        monkeypatch.setattr(Path, "is_file", _tracking_is_file, raising=False)
+        monkeypatch.setattr(Path, "stat", _tracking_stat, raising=False)
+        monkeypatch.setattr(Path, "open", _tracking_open, raising=False)
+        monkeypatch.setattr(os, "stat", _tracking_os_stat)
+        monkeypatch.setattr(os.path, "exists", _tracking_os_path_exists)
+        monkeypatch.setattr(builtins, "open", _tracking_builtins_open)
 
         with caplog.at_level("WARNING"):
             adapter = adapter_mod.Agent365Adapter(
@@ -35459,12 +35536,20 @@ class TestGatewayScopedCredentials:
         with pytest.raises(RuntimeError, match="A365_BLUEPRINT_CLIENT_SECRET"):
             adapter._make_bridge_config()
 
-        assert read_paths == []
-        assert yaml_secret not in caplog.text
+        warning_text = caplog.text
+        assert "extra.blueprint_client_secret" in warning_text
+        assert "extra.generated_config_path" in warning_text
+        assert touched == []
+        assert yaml_secret not in warning_text
+        assert "disk-top-secret" not in warning_text
+        guidance = str(adapter_mod._SCOPED_BLUEPRINT_SECRET_GUIDANCE)
+        assert "Generated configuration" in guidance
+        assert "YAML secrets" in guidance
+        assert "keychain" in guidance.lower()
 
         monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "scoped-ok")
         assert adapter._make_bridge_config().blueprint_client_secret == "scoped-ok"
-        assert read_paths == []
+        assert touched == []
 
     def test_gateway_ignores_extra_bf_client_secret(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
@@ -35491,7 +35576,9 @@ class TestGatewayScopedCredentials:
         with pytest.raises(RuntimeError, match="A365_BF_CLIENT_SECRET"):
             adapter._make_bridge_config()
 
-        assert bf_yaml not in caplog.text
+        warning_text = caplog.text
+        assert "extra.bf_client_secret" in warning_text
+        assert bf_yaml not in warning_text
         monkeypatch.setenv("A365_BF_CLIENT_SECRET", "scoped-bf")
         assert adapter._make_bridge_config().bf_client_secret == "scoped-bf"
 
@@ -35534,6 +35621,13 @@ class TestGatewayScopedCredentials:
 
         assert result == (True, True, "fake-store")
         assert "sup3r-s3cret" not in repr(result)
+
+    def test_wizard_does_not_write_extra_generated_config_path(self) -> None:
+        import inspect
+
+        source = inspect.getsource(adapter_mod.interactive_setup)
+        stanza = source.split('extra = block.setdefault("extra", {})', 1)[-1]
+        assert "generated_config_path" not in stanza
 
     def test_wizard_actually_calls_the_at_rest_check(self) -> None:
         # Round-3 mutation test: deleting the call site from

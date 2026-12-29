@@ -121,8 +121,9 @@ Required env vars (already populated by the wrapper's
 
 - `A365_TENANT_ID`
 - `A365_APP_ID`
-- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A — provision through Hermes
-  credential settings for the active profile)
+- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A) and `A365_BF_CLIENT_SECRET`
+  (gateway Path B) — provision both through Hermes credential settings for the
+  active profile (`register --apply` / `instance create` populate them)
 - `AA_INSTANCE_ID`
 - `HERMES_BRIDGE_PORT` (optional listen port; see bind address below)
 - `A365_FILE_HOST_ALLOWLIST` (optional single-profile fallback for

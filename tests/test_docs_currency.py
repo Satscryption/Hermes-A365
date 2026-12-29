@@ -13,6 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 README = ROOT / "README.md"
 SKILL = ROOT / "SKILL.md"
 REFERENCES_README = ROOT / "references" / "README.md"
+PLUGIN_README = ROOT / "src" / "hermes_a365" / "plugin" / "README.md"
 PROTOCOL_SHAPES = ROOT / "references" / "activity-protocol-shapes.md"
 ERROR_CODES = ROOT / "references" / "error-codes.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
@@ -585,11 +586,55 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
     )
 
 
+def _norm_gateway_doc_text(text: str) -> str:
+    """Lowercase doc bodies for banned-phrase scans (strip comment/hash prefixes)."""
+    chunks: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            stripped = stripped.lstrip("#").strip()
+        chunks.append(stripped)
+    return re.sub(r"\s+", " ", " ".join(chunks)).lower()
+
+
+def _assert_plugin_readme_gateway_scoped_secrets(text: str) -> None:
+    assert "A365_BLUEPRINT_CLIENT_SECRET" in text
+    assert "A365_BF_CLIENT_SECRET" in text
+    assert "Hermes credential settings" in text
+    assert "register --apply" in text and "instance create" in text
+    assert "Deprecated gateway `extra` credential keys" in text
+    deprecated_line = next(
+        line
+        for line in text.splitlines()
+        if line.startswith("`blueprint_client_secret`, `bf_client_secret`")
+    )
+    assert "`generated_config_path`" in deprecated_line
+
+
+def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
+    """C3: plugin README documents scoped gateway secrets and deprecated extras."""
+    text = PLUGIN_README.read_text(encoding="utf-8")
+    _assert_plugin_readme_gateway_scoped_secrets(text)
+
+    reverted = text.replace(
+        "- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A) and `A365_BF_CLIENT_SECRET`\n"
+        "  (gateway Path B) — provision both through Hermes credential settings for the\n"
+        "  active profile (`register --apply` / `instance create` populate them)\n",
+        "",
+    )
+    with pytest.raises(AssertionError):
+        _assert_plugin_readme_gateway_scoped_secrets(reverted)
+
+
 def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     """C2: gateway docs must not claim keychain/provider fill-on-miss for the gateway."""
     security = SECURITY_MODEL.read_text()
     readme = README.read_text()
     rotation = CLIENT_SECRET_ROTATION.read_text()
+    plugin_readme = PLUGIN_README.read_text(encoding="utf-8")
+    keychain_py = (ROOT / "src" / "hermes_a365" / "keychain.py").read_text()
+    activity_bridge_py = (ROOT / "src" / "hermes_a365" / "activity_bridge.py").read_text()
+    render_env_py = (ROOT / "src" / "hermes_a365" / "render_instance_env.py").read_text()
     secrets = _security_paragraph(security, "## Secret inventory and storage")
     readme_security = _section(readme, "## Security model", "### Secrets at rest")
     secrets_at_rest = _section(
@@ -601,16 +646,45 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     banned = (
         "keychain on miss",
         "same fill-on-miss contract",
-        "OS secret store your gateway uses",
+        "os secret store your gateway uses",
         "wired into both runtimes",
         'cfg["env / keychain / gateway extra"]',
         "the same two-tier resolution the runtimes do",
         "on the gateway that read happens inside the",
         "because the gateway needs that per-agent",
     )
+    doc_corpus = {
+        "security-model": _norm_gateway_doc_text(security),
+        "rotation": _norm_gateway_doc_text(rotation),
+        "readme": _norm_gateway_doc_text(readme),
+        "plugin-readme": _norm_gateway_doc_text(plugin_readme),
+        "keychain": _norm_gateway_doc_text(keychain_py),
+        "activity-bridge": _norm_gateway_doc_text(activity_bridge_py),
+        "render-instance-env": _norm_gateway_doc_text(render_env_py),
+    }
     for phrase in banned:
-        assert phrase not in security.lower(), phrase
-        assert phrase not in rotation.lower(), phrase
+        for label, body in doc_corpus.items():
+            assert phrase not in body, f"{phrase!r} in {label}"
+
+    keychain_norm = doc_corpus["keychain"]
+    assert (
+        "an un-timed `security`/`secret-tool` call that hangs"
+        in keychain_norm
+    )
+    _timeout_comment = (
+        "# credential read (the secrets provider). An un-timed "
+        "`security`/`secret-tool` call that hangs\n"
+    )
+    reverted_keychain = keychain_py.replace(
+        _timeout_comment,
+        "# credential read (the secrets provider). An untimed "
+        "security secret-tool call that hangs\n",
+    )
+    with pytest.raises(AssertionError):
+        assert (
+            "an un-timed `security`/`secret-tool` call that hangs"
+            in _norm_gateway_doc_text(reverted_keychain)
+        )
 
     readme_lower = readme.lower()
     assert "wired into both runtimes" not in readme_lower
@@ -645,9 +719,12 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
         "profile-scoped `A365_BLUEPRINT_CLIENT_SECRET` and `A365_BF_CLIENT_SECRET` only"
         in security
     )
+    assert "gateway adapter enforces `0600` on the active profile `.env`" in secrets.lower()
+    assert "activity-bridge` enforces `0600` on generated config" in secrets.lower()
 
-    keychain_py = (ROOT / "src" / "hermes_a365" / "keychain.py").read_text()
     assert "adapter does not consult the keychain" in keychain_py.lower()
+    keychain_lower = keychain_py.lower()
+    assert "deprecated migration" in keychain_lower and "leftover" in keychain_lower
     secrets_provider_py = (ROOT / "src" / "hermes_a365" / "secrets_provider.py").read_text()
     assert "does **not** call this provider" in secrets_provider_py
     render_env_py = (ROOT / "src" / "hermes_a365" / "render_instance_env.py").read_text()
