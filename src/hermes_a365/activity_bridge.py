@@ -296,7 +296,7 @@ class ProfileEnv:
 
 
 def load_profile_env(hermes_home: Path) -> ProfileEnv:
-    """Read the profile env file the gateway sources at startup.
+    """Read the Hermes profile ``.env`` from disk for ``activity-bridge serve`` policy checks.
 
     A missing file is an empty, non-existent profile (callers decide whether
     that is silent). A present file that is unreadable or group/world-readable
@@ -1952,7 +1952,7 @@ def _agent_envs_for_sender_policy(hermes_home: Path, slug: str) -> list[dict[str
     The gateway adapter does not read these files for sender policy. A slug
     checks that one agent, the file ``serve --slug`` reads via
     :func:`load_agent_env` (symlinks followed). An empty slug checks every
-    agent directory the same way, so an unscoped gateway cannot ignore a
+    agent directory the same way, so ``serve`` without ``--slug`` cannot skip a
     per-agent policy behind a symlink that ``serve --slug`` would refuse.
     Directories that resolve to the same path are checked once. A name that
     fails :func:`validate_slug` does not consume that path: a sibling symlink
@@ -2116,9 +2116,9 @@ def load_bridge_config(
             "Path B identity is only partially configured; "
             f"{missing} is required when its matching value is set"
         )
-    # #160: one resolver for the gateway and ``serve``. The profile file is
-    # the policy. The process environment must repeat it, and the per-agent
-    # env may only repeat it. Missing and ambiguous policies fail closed.
+    # #160: ``serve`` sender policy from profile env, process env, and per-agent
+    # env. The profile file is authoritative when present. Each tier may only
+    # repeat it. Missing and ambiguous policies fail closed.
     sender_policy = resolve_runtime_sender_allowlist(
         hermes_home,
         process_env=os.environ,

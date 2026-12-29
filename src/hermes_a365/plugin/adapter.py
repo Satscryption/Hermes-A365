@@ -83,7 +83,7 @@ import time
 import uuid
 import weakref
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
 from datetime import datetime
@@ -1994,7 +1994,7 @@ class Agent365Adapter(BasePlatformAdapter):
         extra.get("generated_config_path")
         _warn_deprecated_gateway_credential_extra(extra)
 
-        # #160 / C4: sender policy is enforced only from the active Hermes
+        # #160: sender policy is enforced only from the active Hermes
         # profile scope. Hermes' profile snapshot is checked for agreement;
         # per-agent ``.env`` files never grant gateway access.
         sender_policy = self._load_sender_allowlist()
@@ -2419,10 +2419,14 @@ class Agent365Adapter(BasePlatformAdapter):
             raise HermesCredentialSdkUnavailableError(_CREDENTIAL_SDK_GUIDANCE) from imp_err
         try:
             snapshot = build_profile_secret_scope(self._hermes_home)
-        except Exception as exc:
+        except Exception:
             raise bridge.BridgeConfigError(
                 "Hermes profile secret scope could not be built; refusing to start"
-            ) from exc
+            ) from None
+        if not isinstance(snapshot, Mapping):
+            raise bridge.BridgeConfigError(
+                "Hermes profile secret scope could not be built; refusing to start"
+            )
         scope_home = getattr(
             __import__("agent.secret_scope", fromlist=["current_secret_scope_home"]),
             "current_secret_scope_home",
@@ -2431,10 +2435,10 @@ class Agent365Adapter(BasePlatformAdapter):
         if scope_home is not None:
             try:
                 reported = scope_home()
-            except Exception as exc:
+            except Exception:
                 raise bridge.BridgeConfigError(
                     "Hermes secret scope home could not be verified; refusing to start"
-                ) from exc
+                ) from None
             if reported is not None and Path(reported).expanduser().resolve() != (
                 self._hermes_home.expanduser().resolve()
             ):

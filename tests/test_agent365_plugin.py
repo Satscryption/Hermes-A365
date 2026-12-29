@@ -36320,8 +36320,56 @@ class TestSenderAllowlistAgreement:
         self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
         from hermes_a365.activity_bridge import BridgeConfigError
 
+        with pytest.raises(BridgeConfigError, match="secret scope could not be built") as raised:
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        import traceback
+
+        tb = "".join(
+            traceback.format_exception(
+                type(raised.value), raised.value, raised.value.__traceback__
+            )
+        )
+        assert "boom" not in tb
+
+    def test_non_mapping_secret_scope_snapshot_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        secret_scope.build_profile_secret_scope = lambda _home: None
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+        from hermes_a365.activity_bridge import BridgeConfigError
+
         with pytest.raises(BridgeConfigError, match="secret scope could not be built"):
             adapter_mod.Agent365Adapter(_StubPlatformConfig())
+
+    def test_secret_scope_home_verify_failure_suppresses_cause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+
+        def _boom() -> str:
+            raise RuntimeError("home-boom")
+
+        secret_scope.current_secret_scope_home = _boom
+        from hermes_a365.activity_bridge import BridgeConfigError
+
+        with pytest.raises(
+            BridgeConfigError, match="secret scope home could not be verified"
+        ) as raised:
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        import traceback
+
+        tb = "".join(
+            traceback.format_exception(
+                type(raised.value), raised.value, raised.value.__traceback__
+            )
+        )
+        assert "home-boom" not in tb
 
     def test_client_bf_channel_opt_in_only_from_scope_or_extra(
         self, monkeypatch: pytest.MonkeyPatch

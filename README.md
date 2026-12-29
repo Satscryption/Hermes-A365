@@ -598,7 +598,6 @@ hermes a365 publish --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" --aiteammate --apply
 
 # 8. Gateway (+ /healthz tunnel), then messaging endpoint (3978).
-set -a; . ~/.hermes/.env; . ~/.hermes/agents/inbox-helper/.env; set +a
 hermes gateway run   # optional --profile; gateway.standalone if refused
 hermes a365 activity-bridge update-endpoint \
     --agent-name "Inbox Helper" \

@@ -119,8 +119,8 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 
 | Secret / cache | Purpose | Consumer | Persistence | Storage owner |
 | --- | --- | --- | --- | --- |
-| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Gateway: Hermes-scoped profile env and gateway `extra` only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss; GA `a365` on Windows may DPAPI blueprint secrets ([`v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)) |
-| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Gateway: Hermes-scoped profile env and gateway `extra` only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss |
+| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Gateway: Hermes-scoped profile env only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss; GA `a365` on Windows may DPAPI blueprint secrets ([`v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)) |
+| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Gateway: Hermes-scoped profile env only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss |
 | T1 / T2 FMI pair | Path A outbound exchange | Bridge token mint | In-process TTL cache (`_FmiCache`) | Process memory |
 | Per-user messaging token | Path A reply bearer | Bridge reply POST | In-process TTL cache (`_UserTokenCache`) | Process memory |
 | BF S2S access token | Path B reply bearer | Bridge reply POST | In-process TTL cache (`_BfTokenCache`) | Process memory |
@@ -128,9 +128,9 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 | Delivery idempotency records | Connector retry suppression | Gateway cache / serve cache | In-process TTL + entry cap | Process memory |
 | `a365` CLI MSAL token cache | Upstream `a365` operator CLI auth | Operator workstation | CLI app data path ([`a365-cli-reference.md`](../references/a365-cli-reference.md)) | Operator host |
 
-**Gateway credential chain (miss fails); non-gateway plaintext-before-provider** (before `resolve_secret` / `resolve_secret_state` for non-gateway runtimes):
+**Gateway profile-scoped credentials (miss fails); non-gateway plaintext-before-provider** (before `resolve_secret` / `resolve_secret_state` for non-gateway runtimes):
 
-| Runtime | Identity | Plaintext resolution order |
+| Runtime | Identity | Credential source |
 | --- | --- | --- |
 | Gateway plugin | Path A blueprint | Active Hermes profile `A365_BLUEPRINT_CLIENT_SECRET` only |
 | Gateway plugin | Path B BF | Active Hermes profile `A365_BF_CLIENT_SECRET` only |

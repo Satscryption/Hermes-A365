@@ -433,6 +433,12 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "read per-agent" in operator.lower() and "gateway does not" in operator.lower()
     assert "profile secret snapshot" in operator.lower()
     assert ". ~/.hermes/agents/<slug>/.env" not in operator
+    assert ". ~/.hermes/agents/" not in text
+    assert re.search(
+        r"^\s*\.\s+~/.hermes/agents/[^\s]+\.env",
+        text,
+        flags=re.M,
+    ) is None
 
     assert "hermes-a365 allowlist resolve" in subcmd
     for verb in ("create", "enable-channel", "update-endpoint", "cleanup", "verify"):
@@ -722,7 +728,13 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
 
     assert "miss fails" in secrets.lower()
     assert "no provider lookup" in secrets.lower()
-    assert "Gateway credential chain (miss fails)" in secrets
+    assert "Gateway profile-scoped credentials (miss fails)" in secrets
+    secret_inventory = _section(
+        security, "## Secret inventory and storage", "**Gateway profile-scoped"
+    )
+    for line in secret_inventory.splitlines():
+        if line.startswith("| Blueprint client") or line.startswith("| BF app id"):
+            assert "`extra`" not in line
     assert (
         "profile-scoped `a365_blueprint_client_secret` and `a365_bf_client_secret` only"
         in security.lower()
