@@ -35664,45 +35664,174 @@ class TestGatewayScopedCredentials:
         monkeypatch.setenv("A365_BF_CLIENT_SECRET", "scoped-bf")
         assert adapter._make_bridge_config().bf_client_secret == "scoped-bf"
 
-    # -- round-2 regressions: the setup wizard's Microsoft#408 branch --------
+    @pytest.mark.parametrize(
+        "agent_blueprint_client_secret",
+        [
+            "dist1nct-w1zard-pr0be-s3cr3t-40charsxx",
+            None,
+        ],
+    )
+    def test_setup_never_imports_or_probes_vendor_secret(
+        self,
+        agent_blueprint_client_secret: str | None,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        import copy
+        import json
+        import sys
+        import types
+        from subprocess import CompletedProcess
 
-    def test_wizard_sees_a_secret_held_at_rest(self) -> None:
-        # Round-2 finding: `agentBlueprintClientSecret: null` in the generated
-        # config is the EXPECTED state once an operator moves the secret to
-        # rest. The wizard read that null as Microsoft#408 and told them to run
-        # `register --apply --auto-recover-secret`, which mints a NEW secret
-        # and orphans the stored one — the documented flow undone by the tool
-        # that documents it.
-        self._provider({(self._TENANT, self._BLUEPRINT_APP): "held-at-rest"})
+        distinctive = "dist1nct-w1zard-pr0be-s3cr3t-40charsxx"
 
-        found, reachable, label = adapter_mod._probe_secret_at_rest(
-            self._TENANT, self._BLUEPRINT_APP
+        hermes_home = tmp_path / "hermes"
+        (hermes_home / "agents" / "test-agent").mkdir(parents=True)
+        gen_path = tmp_path / "a365.generated.config.json"
+        gen_path.write_text(
+            json.dumps(
+                {
+                    "agentBlueprintId": self._BLUEPRINT_APP,
+                    "agentBlueprintClientSecret": agent_blueprint_client_secret,
+                }
+            )
         )
 
-        assert (found, reachable, label) == (True, True, "fake-store")
-
-    def test_wizard_still_blames_408_when_nothing_holds_the_secret(self) -> None:
-        # The fix must not suppress the #408 advice on a genuinely empty
-        # store — that diagnosis is right when no tier has the credential.
-        self._provider({})
-
-        found, reachable, label = adapter_mod._probe_secret_at_rest(
-            self._TENANT, self._BLUEPRINT_APP
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
+        monkeypatch.setattr(
+            adapter_mod,
+            "_ensure_xdg_generated_config_symlink",
+            lambda _p: {"status": "noop"},
         )
 
-        # Empty but ANSWERING: #408 is the right call here.
-        assert (found, reachable, label) == (False, True, "fake-store")
+        fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "provider-held"})
 
-    def test_wizard_at_rest_check_never_returns_the_secret(self) -> None:
-        # #5d: the wizard prints the provider LABEL on this branch. Keeping
-        # the value out of the return type makes that structural rather than
-        # a convention the next edit can quietly break.
-        self._provider({(self._TENANT, self._BLUEPRINT_APP): "sup3r-s3cret"})
+        save_calls: list[tuple[str, str]] = []
+        password_prompts: list[str] = []
+        printed: list[str] = []
 
-        result = adapter_mod._probe_secret_at_rest(self._TENANT, self._BLUEPRINT_APP)
+        def print_header(msg: str) -> None:
+            printed.append(msg)
 
-        assert result == (True, True, "fake-store")
-        assert "sup3r-s3cret" not in repr(result)
+        def print_info(msg: str) -> None:
+            printed.append(msg)
+
+        def print_success(msg: str) -> None:
+            printed.append(msg)
+
+        def print_warning(msg: str) -> None:
+            printed.append(msg)
+
+        def prompt(label: str, default: str = "", password: bool = False) -> str:
+            if password:
+                password_prompts.append(label)
+                return distinctive
+            label_l = label.lower()
+            if "generated.config" in label_l:
+                return str(gen_path)
+            if "tenant" in label_l:
+                return self._TENANT
+            if "entra app" in label_l or "app id" in label_l:
+                return self._BLUEPRINT_APP
+            if "slug" in label_l:
+                return "test-agent"
+            if "port" in label_l:
+                return "3978"
+            if "allowed users" in label_l:
+                return ""
+            return default or "ok"
+
+        def prompt_yes_no(label: str, default: bool) -> bool:
+            low = label.lower()
+            if "secret" in low or "plaintext" in low or "paste" in low:
+                return True
+            if "allow all" in low:
+                return False
+            return default
+
+        def save_env_value(key: str, value: str) -> None:
+            save_calls.append((key, value))
+
+        def get_env_value(_key: str, default: str | None = None) -> str:
+            return default or ""
+
+        def prompt_choice(_label: str, options: list[str], default: int = 0) -> int:
+            return default
+
+        config_store: dict[str, object] = {
+            "plugins": {"enabled": []},
+            "gateway": {"platforms": {}},
+        }
+
+        def load_config() -> dict[str, object]:
+            return copy.deepcopy(config_store)
+
+        def save_config(cfg: dict[str, object]) -> None:
+            config_store.clear()
+            config_store.update(copy.deepcopy(cfg))
+
+        enabled: set[str] = set()
+
+        def _get_enabled_set() -> set[str]:
+            return set(enabled)
+
+        def _save_enabled_set(new_enabled: set[str]) -> None:
+            enabled.clear()
+            enabled.update(new_enabled)
+
+        setup_mod = types.ModuleType("hermes_cli.setup")
+        setup_mod.print_header = print_header
+        setup_mod.print_info = print_info
+        setup_mod.print_success = print_success
+        setup_mod.print_warning = print_warning
+        setup_mod.prompt = prompt
+        setup_mod.prompt_choice = prompt_choice
+        setup_mod.prompt_yes_no = prompt_yes_no
+        setup_mod.save_env_value = save_env_value
+        setup_mod.get_env_value = get_env_value
+        setup_mod.get_env_path = lambda: hermes_home / ".env"
+
+        config_mod = types.ModuleType("hermes_cli.config")
+        config_mod.load_config = load_config
+        config_mod.save_config = save_config
+
+        plugins_mod = types.ModuleType("hermes_cli.plugins_cmd")
+        plugins_mod._get_enabled_set = _get_enabled_set
+        plugins_mod._save_enabled_set = _save_enabled_set
+
+        hermes_cli = types.ModuleType("hermes_cli")
+        monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+        monkeypatch.setitem(sys.modules, "hermes_cli.setup", setup_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.config", config_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_mod)
+
+        monkeypatch.setattr(
+            "subprocess.run",
+            lambda *_a, **_k: CompletedProcess(
+                args=["az"],
+                returncode=0,
+                stdout=f"{self._TENANT}\n",
+                stderr="",
+            ),
+        )
+
+        adapter_mod.interactive_setup()
+
+        assert ("A365_TENANT_ID", self._TENANT) in save_calls
+        assert not any(
+            key == "A365_BLUEPRINT_CLIENT_SECRET" or key.endswith("_CLIENT_SECRET")
+            for key, _ in save_calls
+        )
+        assert fake.asked == []
+        assert password_prompts == []
+        output = "\n".join(printed)
+        assert distinctive not in output
+        assert str(adapter_mod._SCOPED_BLUEPRINT_SECRET_GUIDANCE) in output
+
+        platforms = config_store["gateway"]["platforms"]  # type: ignore[index]
+        block = platforms["agent365"]  # type: ignore[index]
+        assert block["enabled"] is True
 
     def test_wizard_does_not_write_extra_generated_config_path(self) -> None:
         import inspect
@@ -35710,53 +35839,6 @@ class TestGatewayScopedCredentials:
         source = inspect.getsource(adapter_mod.interactive_setup)
         stanza = source.split('extra = block.setdefault("extra", {})', 1)[-1]
         assert "generated_config_path" not in stanza
-
-    def test_wizard_actually_calls_the_at_rest_check(self) -> None:
-        # Round-3 mutation test: deleting the call site from
-        # `interactive_setup` — restoring the unconditional #408 warning —
-        # left the whole suite green, because the tests above exercise the
-        # helper in isolation. The wizard body can't be driven under bare
-        # pytest (it lazy-imports `hermes_cli`, which isn't installed), so
-        # pin the wiring at source level instead.
-        #
-        # Round 5: assert on text unique to EACH of the three branches, not
-        # just the helper name. An earlier version asserted a substring the
-        # miss branch also contained, so deleting the success branch kept it
-        # green.
-        import inspect
-
-        source = inspect.getsource(adapter_mod.interactive_setup)
-        assert "_probe_secret_at_rest" in source
-        # Each guard is a string that appears ONLY in its branch's print body,
-        # never in a comment — deleting any one branch fails this test. (An
-        # earlier version keyed the empty branch off "--auto-recover-secret",
-        # which also appears in a comment, so that branch was not pinned.)
-        assert "not used by the gateway" in source  # found (provider-only)
-        assert "could not be consulted" in source  # unreachable
-        assert "Manual secret replacement is disabled" in source
-        assert "has nothing stored for this tenant/app" in source  # empty
-        assert "--output-fd 3 3>/dev/null" in source
-
-    def test_wizard_does_not_blame_408_when_the_provider_is_unreachable(
-        self,
-    ) -> None:
-        # Round-5 finding: every provider failure collapsed to "nothing
-        # stored", so a locked keychain sent the operator to
-        # `register --apply --auto-recover-secret` — minting a secret that
-        # then outranks the one they had stored all along. That is the exact
-        # harm this branch was added to prevent, reintroduced by the fix.
-        class Exploding:
-            name = "exploding"
-
-            def resolve(self, tenant: str, app_id: str) -> str | None:
-                raise RuntimeError("keychain locked")
-
-        found, reachable, label = adapter_mod._probe_secret_at_rest(
-            self._TENANT, self._BLUEPRINT_APP, provider=Exploding()
-        )
-
-        # Not found, but NOT evidence of an empty store.
-        assert (found, reachable, label) == (False, False, "exploding")
 
 
 class TestSenderAllowlistPathBStartupWarning:

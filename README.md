@@ -886,9 +886,9 @@ explicit triggers that would re-prioritise it.
 - **Pluggable secrets provider follow-ons.** The v0.9.0 minimum from #19 is
   shipped: `hermes_a365.secrets_provider` defines the
   `SecretsProvider` interface, ships a keychain-backed default, and is
-  wired into non-gateway runtimes' secret reads (`activity-bridge serve`/`verify`) and wizard diagnostics (`probe_provider`); the gateway adapter does not use it (see "Secrets at rest").
+  wired into non-gateway runtimes' secret reads (`activity-bridge serve`/`verify`) and diagnostics (`probe_provider`); the gateway adapter does not use it (see "Secrets at rest").
   Post-1.0 stretch scope is making the provider the *primary* store —
-  routing `register --apply` rotation and the setup wizard's writes
+  routing `register --apply` rotation
   through it — and shipping non-keychain backends (Vault / AWS Secrets
   Manager / Azure Key Vault / 1Password), or consuming a Hermes-side
   abstraction if one lands first.
