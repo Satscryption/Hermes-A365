@@ -598,10 +598,14 @@ def _norm_gateway_doc_text(text: str) -> str:
 
 
 def _assert_plugin_readme_gateway_scoped_secrets(text: str) -> None:
-    assert "A365_BLUEPRINT_CLIENT_SECRET" in text
-    assert "A365_BF_CLIENT_SECRET" in text
-    assert "Hermes credential settings" in text
-    assert "register --apply" in text and "instance create" in text
+    assert "Gateway secrets (separate from vendor setup; Hermes owns them per profile):" in text
+    assert "A365_BLUEPRINT_CLIENT_SECRET` (required, Path A)" in text
+    assert "A365_BF_CLIENT_SECRET` (optional, Path B; set together with `A365_BF_APP_ID`)" in text
+    assert "masked Hermes credential settings" in text
+    assert (
+        "Generated configuration, YAML `extra` secrets and vendor keychain entries are not "
+        "gateway sources."
+    ) in text
     assert "Deprecated gateway `extra` credential keys" in text
     deprecated_line = next(
         line
@@ -609,6 +613,12 @@ def _assert_plugin_readme_gateway_scoped_secrets(text: str) -> None:
         if line.startswith("`blueprint_client_secret`, `bf_client_secret`")
     )
     assert "`generated_config_path`" in deprecated_line
+    required_env_list = text.split(
+        "`register --apply` + `instance create --apply` flow):\n\n", 1
+    )[1].split("\n\nGateway secrets (separate from vendor setup;", 1)[0]
+    assert "A365_BLUEPRINT_CLIENT_SECRET" not in required_env_list
+    assert "A365_BF_CLIENT_SECRET" not in required_env_list
+    assert "populate them)" not in text
 
 
 def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
@@ -617,9 +627,12 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     _assert_plugin_readme_gateway_scoped_secrets(text)
 
     reverted = text.replace(
-        "- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A) and `A365_BF_CLIENT_SECRET`\n"
-        "  (gateway Path B) — provision both through Hermes credential settings for the\n"
-        "  active profile (`register --apply` / `instance create` populate them)\n",
+        "Gateway secrets (separate from vendor setup; Hermes owns them per profile):\n"
+        "- `A365_BLUEPRINT_CLIENT_SECRET` (required, Path A)\n"
+        "- `A365_BF_CLIENT_SECRET` (optional, Path B; set together with `A365_BF_APP_ID`)\n"
+        "Set them through the masked Hermes credential settings for the active profile.\n"
+        "Generated configuration, YAML `extra` secrets and vendor keychain entries are not "
+        "gateway sources.\n\n",
         "",
     )
     with pytest.raises(AssertionError):

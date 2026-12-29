@@ -190,8 +190,7 @@ are documented limits and known issues for this release, not regressions.
 - **Plaintext on-disk secret on macOS / Linux.** DPAPI is Windows-only;
   on macOS / Linux the GA CLI writes the agent blueprint client secret
   to `a365.generated.config.json` in plaintext. See [Security
-  model](#security-model). A keychain option for non-gateway runtimes is
-  described under [Secrets at rest](#secrets-at-rest).
+  model](#security-model). A keychain option for non-gateway runtimes is described under [Secrets at rest](#secrets-at-rest).
 - **macOS 26 device-code prompt volume.** On macOS 26.x the GA `a365`
   CLI falls back to device-code per Entra-side mutation, so `register
   --apply --m365` hits ~10–12 prompts instead of 1–2. Documented in

@@ -121,9 +121,6 @@ Required env vars (already populated by the wrapper's
 
 - `A365_TENANT_ID`
 - `A365_APP_ID`
-- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A) and `A365_BF_CLIENT_SECRET`
-  (gateway Path B) — provision both through Hermes credential settings for the
-  active profile (`register --apply` / `instance create` populate them)
 - `AA_INSTANCE_ID`
 - `HERMES_BRIDGE_PORT` (optional listen port; see bind address below)
 - `A365_FILE_HOST_ALLOWLIST` (optional single-profile fallback for
@@ -139,6 +136,12 @@ Required env vars (already populated by the wrapper's
   Gateway fallback when the env var is unset: `extra.agent_identity_ids`
   (a comma-separated string or a list). The activity body is never a
   source for this list.
+
+Gateway secrets (separate from vendor setup; Hermes owns them per profile):
+- `A365_BLUEPRINT_CLIENT_SECRET` (required, Path A)
+- `A365_BF_CLIENT_SECRET` (optional, Path B; set together with `A365_BF_APP_ID`)
+Set them through the masked Hermes credential settings for the active profile.
+Generated configuration, YAML `extra` secrets and vendor keychain entries are not gateway sources.
 
 Deprecated gateway `extra` credential keys (migration warning only, not read):
 `blueprint_client_secret`, `bf_client_secret`, `generated_config_path`.

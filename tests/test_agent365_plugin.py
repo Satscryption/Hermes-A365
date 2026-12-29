@@ -35465,11 +35465,15 @@ class TestGatewayScopedCredentials:
         gen_str = str(gen_path)
         touched: list[str] = []
         real_read_text = Path.read_text
+        real_read_bytes = Path.read_bytes
         real_exists = Path.exists
         real_is_file = Path.is_file
         real_stat = Path.stat
+        real_lstat = Path.lstat
         real_open = Path.open
         real_os_stat = os.stat
+        real_os_lstat = os.lstat
+        real_os_open = os.open
         real_os_path_exists = os.path.exists
         real_builtins_open = builtins.open
 
@@ -35480,6 +35484,10 @@ class TestGatewayScopedCredentials:
         def _tracking_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
             _track(self)
             return real_read_text(self, *args, **kwargs)
+
+        def _tracking_read_bytes(self: Path) -> bytes:
+            _track(self)
+            return real_read_bytes(self)
 
         def _tracking_exists(self: Path) -> bool:
             _track(self)
@@ -35493,6 +35501,10 @@ class TestGatewayScopedCredentials:
             _track(self)
             return real_stat(self, *args, **kwargs)
 
+        def _tracking_lstat(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _track(self)
+            return real_lstat(self, *args, **kwargs)
+
         def _tracking_open(self: Path, *args: Any, **kwargs: Any) -> Any:
             _track(self)
             return real_open(self, *args, **kwargs)
@@ -35500,6 +35512,16 @@ class TestGatewayScopedCredentials:
         def _tracking_os_stat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
             _track(path)
             return real_os_stat(path, *args, **kwargs)
+
+        def _tracking_os_lstat(path: str | os.PathLike[str], *args: Any, **kwargs: Any) -> Any:
+            _track(path)
+            return real_os_lstat(path, *args, **kwargs)
+
+        def _tracking_os_open(
+            path: str | os.PathLike[str], flags: int, *args: Any, **kwargs: Any
+        ) -> int:
+            _track(path)
+            return real_os_open(path, flags, *args, **kwargs)
 
         def _tracking_os_path_exists(path: str | os.PathLike[str]) -> bool:
             _track(path)
@@ -35513,11 +35535,15 @@ class TestGatewayScopedCredentials:
             return real_builtins_open(file, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", _tracking_read_text, raising=False)
+        monkeypatch.setattr(Path, "read_bytes", _tracking_read_bytes, raising=False)
         monkeypatch.setattr(Path, "exists", _tracking_exists, raising=False)
         monkeypatch.setattr(Path, "is_file", _tracking_is_file, raising=False)
         monkeypatch.setattr(Path, "stat", _tracking_stat, raising=False)
+        monkeypatch.setattr(Path, "lstat", _tracking_lstat, raising=False)
         monkeypatch.setattr(Path, "open", _tracking_open, raising=False)
         monkeypatch.setattr(os, "stat", _tracking_os_stat)
+        monkeypatch.setattr(os, "lstat", _tracking_os_lstat)
+        monkeypatch.setattr(os, "open", _tracking_os_open)
         monkeypatch.setattr(os.path, "exists", _tracking_os_path_exists)
         monkeypatch.setattr(builtins, "open", _tracking_builtins_open)
 
