@@ -56,7 +56,6 @@ from . import bot_service, bot_service_diagnostics
 from ._common import parse_env, safe_run, tcp_reachable, validate_slug
 from .activity_bridge import (
     BridgeConfigError,
-    load_generated_config,
     load_profile_env,
     parse_agent_identity_ids,
 )
@@ -852,21 +851,14 @@ def _profile_then_extra(
     return extra_val
 
 
-def _selected_generated_config_path(
-    profile_vals: dict[str, str], extra: dict[str, Any]
-) -> Path | None:
-    """Mirror ``adapter`` Path(extra … or profile … or cwd default); ``None`` if indeterminate."""
-    gen_default = Path.cwd() / "a365.generated.config.json"
-    raw_extra = extra.get("generated_config_path")
-    if raw_extra is not None:
-        if not isinstance(raw_extra, str):
-            return None
-        if raw_extra:
-            return Path(raw_extra)
-    profile_raw = profile_vals.get("A365_GENERATED_CONFIG_PATH", "")
-    if isinstance(profile_raw, str) and profile_raw:
-        return Path(profile_raw)
-    return gen_default
+def _profile_secret(profile_vals: dict[str, str], env_key: str) -> str | None:
+    """Stripped profile secret; ``""`` if absent, ``None`` if non-string."""
+    raw = profile_vals.get(env_key)
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    return raw.strip()
 
 
 def _gateway_has_plaintext_secret_coverage() -> bool:
@@ -915,31 +907,13 @@ def _gateway_has_plaintext_secret_coverage() -> bool:
     app_id = _profile_then_extra(profile_vals, extra, "A365_APP_ID", "app_id")
     if app_id is None:
         return False
-    bp_secret = _profile_then_extra(
-        profile_vals, extra, "A365_BLUEPRINT_CLIENT_SECRET", "blueprint_client_secret"
-    )
-    if bp_secret is None:
+    bp_secret = _profile_secret(profile_vals, "A365_BLUEPRINT_CLIENT_SECRET")
+    if bp_secret is None or not bp_secret:
         return False
-    if not bp_secret:
-        gen_path = _selected_generated_config_path(profile_vals, extra)
-        if gen_path is None:
-            return False
-        try:
-            generated = load_generated_config(gen_path)
-        except BridgeConfigError:
-            return False
-        secret = (
-            generated.get("agentBlueprintClientSecret") if isinstance(generated, dict) else None
-        )
-        if not isinstance(secret, str) or not secret:
-            return False
-        bp_secret = secret
     bf_id = _profile_then_extra(profile_vals, extra, "A365_BF_APP_ID", "bf_app_id")
     if bf_id is None:
         return False
-    bf_secret = _profile_then_extra(
-        profile_vals, extra, "A365_BF_CLIENT_SECRET", "bf_client_secret"
-    )
+    bf_secret = _profile_secret(profile_vals, "A365_BF_CLIENT_SECRET")
     if bf_secret is None:
         return False
     if bool(bf_id) != bool(bf_secret):
@@ -949,7 +923,12 @@ def _gateway_has_plaintext_secret_coverage() -> bool:
 
 _KEYCHAIN_SKIP_PLAINTEXT_DETAIL = (
     "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0); "
-    "configured gateway credentials have plaintext coverage"
+    "gateway credentials are present in the Hermes profile `.env`"
+)
+_KEYCHAIN_MISSING_SECRET_TOOL_DETAIL = (
+    "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0); "
+    "doctor cannot see Hermes-managed external credential sources, so gateway "
+    "coverage is judged only from the profile `.env`"
 )
 
 
@@ -976,7 +955,7 @@ def probe_keychain() -> ProbeResult:
             return ProbeResult(
                 "keychain",
                 _ERROR,
-                "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0)",
+                _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL,
             )
         return ProbeResult("keychain", _OK, f"libsecret available ({binary})")
     return ProbeResult(

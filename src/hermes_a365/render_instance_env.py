@@ -1,6 +1,8 @@
 """Render the per-agent ``.env`` file for ``hermes a365 instance create``.
 
-The output is the file written to ``~/.hermes/agents/<slug>/.env``.
+The output is the file written to ``~/.hermes/agents/<slug>/.env`` for
+non-gateway consumers (standalone ``activity-bridge serve``); the gateway
+adapter does not read this per-agent file.
 Note that the blueprint client secret is **never** written to this
 file; standalone ``activity-bridge serve`` reads it from
 ``a365.generated.config.json`` (per slice 18i's gitignore), falling back

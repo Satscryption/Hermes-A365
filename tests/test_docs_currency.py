@@ -767,6 +767,14 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "not the gateway adapter" in render_env_py.lower()
     instance_create_py = (ROOT / "src" / "hermes_a365" / "instance_create.py").read_text()
     assert "non-gateway consumers" in instance_create_py
+    assert "not the gateway adapter" in instance_create_py.lower()
+    doctor_py = (ROOT / "src" / "hermes_a365" / "doctor.py").read_text()
+    assert "gateway credentials are present in the Hermes profile `.env`" in doctor_py
+    assert "coverage is judged only from the profile `.env`" in doctor_py
+    assert "load_generated_config" not in doctor_py
+    assert "### Gateway (Hermes plugin)" in rotation
+    assert "Standalone ``activity-bridge serve``" in rotation
+    assert "judges gateway credential coverage" in rotation
     activity_bridge_py = (ROOT / "src" / "hermes_a365" / "activity_bridge.py").read_text()
     assert "activity-bridge serve uses" in activity_bridge_py
 

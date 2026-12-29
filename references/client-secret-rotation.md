@@ -29,22 +29,34 @@ Without ``--append``, Entra **replaces** existing password credentials — plan 
 overlap window before removing old secrets.
 
 The command prints the new password **once** on stdout. Capture it through the
-skill's hidden prompt path:
-
-1. Write ``A365_BLUEPRINT_CLIENT_SECRET`` to the active Hermes profile env (the
-   gateway reads only this scoped credential; for non-gateway runtimes, profile
-   env wins over keychain on load).
-2. Update ``agentBlueprintClientSecret`` in ``a365.generated.config.json`` when
-   that file is your ``activity-bridge serve``/``verify`` anchor (serve Path A
-   reads generated config, not operator ``.env``).
-
-Restart the activity bridge or Hermes gateway plugin after the secret is stored.
+skill's hidden prompt path (gateway and standalone procedures below differ).
 
 ``register --apply --auto-recover-secret`` is only for the case where
 ``agentBlueprintClientSecret`` is **null on disk** and the operator deliberately
 opts in to minting a new secret — it is not a general rotation path.
 
-### Path B Bot Framework client secret
+### Gateway (Hermes plugin)
+
+1. Write ``A365_BLUEPRINT_CLIENT_SECRET`` to the active Hermes profile ``.env``
+   (the gateway reads only this scoped credential).
+2. Restart the Hermes gateway plugin.
+
+Generated ``a365.generated.config.json``, YAML ``gateway.platforms.agent365.extra``
+secret fields, and OS keychain entries do **not** feed the gateway adapter.
+
+### Standalone ``activity-bridge serve`` / ``verify``
+
+1. Update ``agentBlueprintClientSecret`` in ``a365.generated.config.json`` when
+   that file is your serve anchor (Path A reads generated config, not operator
+   ``.env``).
+2. Optionally mirror the value in the profile ``.env`` for non-gateway runtimes
+   that load it; otherwise use the #19 secrets provider when generated config has
+   no value.
+3. Restart ``activity-bridge serve`` or re-run ``verify``.
+
+## Path B Bot Framework client secret
+
+### Mint or rotate in Entra
 
 ```bash
 az ad app credential reset \
@@ -55,11 +67,22 @@ az ad app credential reset \
   -o json
 ```
 
-Put the rotated Path B secret in the active Hermes profile env
-(``A365_BF_CLIENT_SECRET``), then restart the gateway. For
-``activity-bridge serve``, you may use the per-agent ``.env`` instead.
-Remove
-superseded Entra password entries after traffic succeeds.
+### Gateway (Hermes plugin)
+
+1. Write ``A365_BF_CLIENT_SECRET`` to the active Hermes profile ``.env``
+   together with ``A365_BF_APP_ID`` when Path B is enabled.
+2. Restart the Hermes gateway plugin.
+
+YAML ``extra`` BF secrets and keychain do not feed the gateway.
+
+### Standalone ``activity-bridge serve`` / ``verify``
+
+1. Put the rotated secret in the per-agent ``~/.hermes/agents/<slug>/.env``
+   (``A365_BF_CLIENT_SECRET``), or in the profile ``.env`` when that is your
+   standalone anchor.
+2. Where configured, the #19 secrets provider tier still applies on miss for
+   non-gateway runtimes.
+3. Remove superseded Entra password entries after traffic succeeds.
 
 ## Verification
 
@@ -69,6 +92,9 @@ hermes-a365 status --human --agent-name <slug>
 ```
 
 JSON output includes ``end_date_time`` and ``days_remaining`` for monitored apps.
+On Linux hosts without ``secret-tool``, doctor judges gateway credential coverage
+**only** from the active Hermes profile ``.env`` (not generated config, YAML
+``extra``, or keychain).
 
 ## Related issues
 

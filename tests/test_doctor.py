@@ -14,6 +14,8 @@ import yaml
 from hermes_a365.bot_service import BotServiceConfig, CommandResult
 from hermes_a365.bot_service_diagnostics import DiagnosticResult
 from hermes_a365.doctor import (
+    _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL,
+    _KEYCHAIN_SKIP_PLAINTEXT_DETAIL,
     A365_CLI_SECRET_LATEST_AFFECTED_VERSION_TEXT,
     CUSTOM_CLIENT_APP_DOCS,
     DEFAULT_CLIENT_APP_NAME,
@@ -1263,11 +1265,6 @@ _T1_BF_APP = "33333333-3333-3333-3333-333333333333"
 _T1_BF_SECRET = "canary-bf-secret-BETA"
 _T1_GEN_SECRET = "canary-generated-secret-GAMMA"
 
-_KEYCHAIN_SKIP_DETAIL = (
-    "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0); "
-    "configured gateway credentials have plaintext coverage"
-)
-
 _DOCTOR_CRED_ENV_KEYS = (
     "A365_TENANT_ID",
     "A365_APP_ID",
@@ -1436,7 +1433,7 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         report = _run_linux_keychain_report(monkeypatch, _linux_home)
         kc = _keychain_probe(report)
         assert kc.state == "skipped"
-        assert kc.detail == _KEYCHAIN_SKIP_DETAIL
+        assert kc.detail == _KEYCHAIN_SKIP_PLAINTEXT_DETAIL
         assert report.overall == "ok"
         assert overall_to_exit_code(report.overall) == 0
 
@@ -1448,7 +1445,7 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         assert _keychain_probe(report).state == "skipped"
         assert report.overall == "ok"
 
-    def test_extra_only_credentials(
+    def test_extra_only_credentials_errors(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _write_mode(
@@ -1462,10 +1459,28 @@ class TestLinuxPlaintextCoverageControlsReadiness:
             ),
         )
         report = _run_linux_keychain_report(monkeypatch, _linux_home)
-        assert _keychain_probe(report).state == "skipped"
-        assert report.overall == "ok"
+        assert _keychain_probe(report).state == "error"
+        assert _keychain_probe(report).detail == _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL
 
-    def test_profile_empty_strings_fall_through_to_extra(
+    def test_legacy_extra_secrets_do_not_block_valid_profile(
+        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _write_mode(_linux_home / ".env", _path_a_profile())
+        _write_mode(
+            _linux_home / "config.yaml",
+            _agent365_config(
+                extra={
+                    "blueprint_client_secret": "legacy-extra-only",
+                    "bf_client_secret": "legacy-bf-only",
+                    "generated_config_path": "/should/not/matter.json",
+                }
+            ),
+        )
+        report = _run_linux_keychain_report(monkeypatch, _linux_home)
+        assert _keychain_probe(report).state == "skipped"
+        assert _keychain_probe(report).detail == _KEYCHAIN_SKIP_PLAINTEXT_DETAIL
+
+    def test_profile_empty_id_strings_fall_through_to_extra_not_secrets(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _write_mode(
@@ -1483,7 +1498,7 @@ class TestLinuxPlaintextCoverageControlsReadiness:
             ),
         )
         report = _run_linux_keychain_report(monkeypatch, _linux_home)
-        assert _keychain_probe(report).state == "skipped"
+        assert _keychain_probe(report).state == "error"
 
     @pytest.mark.parametrize(
         "extra_key",
@@ -1507,88 +1522,30 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         report = _run_linux_keychain_report(monkeypatch, _linux_home)
         assert _keychain_probe(report).state == "skipped"
 
-    @pytest.mark.parametrize(
-        "profile_path_line",
-        [
-            'A365_GENERATED_CONFIG_PATH=" real.json "\n',
-            'A365_GENERATED_CONFIG_PATH="   "\n',
-        ],
-        ids=["padded_profile_path", "spaces_only_profile_path"],
-    )
-    def test_profile_generated_path_not_stripped_before_path(
-        self,
-        _linux_home: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        profile_path_line: str,
+    def test_profile_whitespace_only_blueprint_secret_errors(
+        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        work = tmp_path / "gw-cwd"
-        work.mkdir(exist_ok=True)
-        _write_mode(work / "real.json", _generated_json())
-        _write_mode(work / "a365.generated.config.json", _generated_json())
-        profile = f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n{profile_path_line}"
-        _write_mode(_linux_home / ".env", profile)
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
+        _write_mode(
+            _linux_home / ".env",
+            f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n"
+            f'A365_BLUEPRINT_CLIENT_SECRET="   "\n',
+        )
+        report = _run_linux_keychain_report(monkeypatch, _linux_home)
         assert _keychain_probe(report).state == "error"
-
-    @pytest.mark.parametrize(
-        "path_setup",
-        [
-            ("extra", {"generated_config_path": "via-extra.json"}),
-            ("profile", "A365_GENERATED_CONFIG_PATH=via-profile.json\n"),
-            ("cwd_default", None),
-        ],
-        ids=["extra_path", "profile_path", "cwd_default"],
-    )
-    def test_generated_file_blueprint_fallback(
-        self,
-        _linux_home: Path,
-        monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
-        path_setup: tuple[str, object],
-    ) -> None:
-        _kind, spec = path_setup
-        gen_name = "via-extra.json" if _kind == "extra" else "via-profile.json"
-        if _kind == "cwd_default":
-            gen_name = "a365.generated.config.json"
-        work = tmp_path / "gw-cwd"
-        gen_path = work / gen_name
-        _write_mode(gen_path, _generated_json())
-        profile = f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n"
-        if _kind == "profile":
-            profile += spec
-        _write_mode(_linux_home / ".env", profile)
-        extra: dict[str, object] = {}
-        if _kind == "extra":
-            extra = dict(spec)  # type: ignore[arg-type]
-        _write_mode(_linux_home / "config.yaml", _agent365_config(extra=extra or None))
-        before = _hermes_and_cwd_tree_snapshot(_linux_home, work)
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
-        kc = _keychain_probe(report)
-        assert kc.state == "skipped"
-        assert kc.detail == _KEYCHAIN_SKIP_DETAIL
-        assert _T1_GEN_SECRET not in kc.detail
-        assert _T1_BP_SECRET not in kc.detail
-        assert _hermes_and_cwd_tree_snapshot(_linux_home, work) == before
 
     @pytest.mark.parametrize(
         "whitespace_case",
         [
             "profile_bf_app_id_spaces",
             "extra_bf_app_id_spaces",
-            "extra_generated_path_padded",
-            "extra_generated_path_spaces_only",
         ],
     )
-    def test_whitespace_does_not_count_as_adapter_present(
+    def test_whitespace_does_not_count_as_present(
         self,
         _linux_home: Path,
         monkeypatch: pytest.MonkeyPatch,
-        tmp_path: Path,
         whitespace_case: str,
     ) -> None:
-        work = tmp_path / "gw-cwd"
-        work.mkdir(exist_ok=True)
         base = f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n"
         extra: dict[str, object] = {}
         if whitespace_case == "profile_bf_app_id_spaces":
@@ -1604,38 +1561,23 @@ class TestLinuxPlaintextCoverageControlsReadiness:
                 base + f"A365_BLUEPRINT_CLIENT_SECRET={_T1_BP_SECRET}\n",
             )
             extra = {"bf_app_id": "   "}
-        elif whitespace_case == "extra_generated_path_padded":
-            _write_mode(work / "real.json", _generated_json())
-            _write_mode(_linux_home / ".env", base)
-            extra = {"generated_config_path": " real.json "}
-        elif whitespace_case == "extra_generated_path_spaces_only":
-            _write_mode(work / "profile-fallback.json", _generated_json())
-            _write_mode(
-                _linux_home / ".env",
-                base + "A365_GENERATED_CONFIG_PATH=profile-fallback.json\n",
-            )
-            extra = {"generated_config_path": "   "}
         _write_mode(_linux_home / "config.yaml", _agent365_config(extra=extra or None))
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
+        report = _run_linux_keychain_report(monkeypatch, _linux_home)
         assert _keychain_probe(report).state == "error"
 
-    def test_generated_whitespace_only_blueprint_secret_counts_as_present(
-        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    def test_bf_secret_only_in_extra_does_not_complete_pair(
+        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        work = tmp_path / "gw-cwd"
-        work.mkdir(exist_ok=True)
-        _write_mode(
-            work / "a365.generated.config.json",
-            '{"agentBlueprintClientSecret": "   "}\n',
-        )
         _write_mode(
             _linux_home / ".env",
-            f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n",
+            _path_a_profile() + f"A365_BF_APP_ID={_T1_BF_APP}\n",
         )
-        before = _hermes_and_cwd_tree_snapshot(_linux_home, work)
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
-        assert _keychain_probe(report).state == "skipped"
-        assert _hermes_and_cwd_tree_snapshot(_linux_home, work) == before
+        _write_mode(
+            _linux_home / "config.yaml",
+            _agent365_config(extra={"bf_client_secret": _T1_BF_SECRET}),
+        )
+        report = _run_linux_keychain_report(monkeypatch, _linux_home)
+        assert _keychain_probe(report).state == "error"
 
     def test_per_agent_file_has_no_effect_on_complete_coverage(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2053,84 +1995,46 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         assert _keychain_probe(report).state == "error"
 
     @pytest.mark.parametrize(
-        "gen_fixture",
-        [
-            "missing",
-            "unreadable",
-            "malformed",
-            "insecure",
-            "non_mapping",
-            "empty_secret",
-            "numeric_secret",
-        ],
+        "secret_source",
+        ["generated_cwd_default", "yaml_extra_blueprint_secret"],
     )
-    def test_bad_generated_fallback(
+    def test_doctor_generated_secret_cannot_cover_gateway(
         self,
         _linux_home: Path,
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
-        gen_fixture: str,
+        secret_source: str,
     ) -> None:
         work = tmp_path / "gw-cwd"
         work.mkdir(exist_ok=True)
         gen = work / "a365.generated.config.json"
+        _write_mode(gen, _generated_json())
         _write_mode(
             _linux_home / ".env",
             f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n",
         )
-        if gen_fixture == "missing":
-            pass
-        elif gen_fixture == "unreadable":
-            gen.mkdir()
-        elif gen_fixture == "malformed":
-            _write_mode(gen, "{not-json")
-        elif gen_fixture == "insecure":
-            _write_mode(gen, _generated_json(), mode=0o644)
-        elif gen_fixture == "non_mapping":
-            _write_mode(gen, "[]\n")
-        elif gen_fixture == "empty_secret":
-            _write_mode(gen, _generated_json(secret=""))
-        elif gen_fixture == "numeric_secret":
-            _write_mode(gen, '{"agentBlueprintClientSecret": 99999}\n')
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
-        assert _keychain_probe(report).state == "error"
+        extra: dict[str, object] | None = None
+        if secret_source == "yaml_extra_blueprint_secret":
+            extra = {"blueprint_client_secret": _T1_BP_SECRET}
+        _write_mode(_linux_home / "config.yaml", _agent365_config(extra=extra))
 
-    def test_higher_priority_generated_path_wins_no_search(
-        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        work = tmp_path / "gw-cwd"
-        work.mkdir(exist_ok=True)
-        bad = work / "picked.json"
-        bad.mkdir()
-        good = work / "ignored.json"
-        _write_mode(good, _generated_json())
-        _write_mode(
-            _linux_home / "config.yaml",
-            _agent365_config(extra={"generated_config_path": "picked.json"}),
-        )
-        _write_mode(
-            _linux_home / ".env",
-            f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n"
-            f"A365_GENERATED_CONFIG_PATH=ignored.json\n",
-        )
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
-        assert _keychain_probe(report).state == "error"
+        real_read_text = Path.read_text
 
-    def test_profile_generated_path_beats_cwd_default(
-        self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-    ) -> None:
-        work = tmp_path / "gw-cwd"
-        work.mkdir(exist_ok=True)
-        bad = work / "profile-pick.json"
-        bad.mkdir()
-        _write_mode(work / "a365.generated.config.json", _generated_json())
-        _write_mode(
-            _linux_home / ".env",
-            f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n"
-            f"A365_GENERATED_CONFIG_PATH=profile-pick.json\n",
-        )
-        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
-        assert _keychain_probe(report).state == "error"
+        def _guard_read_text(self: Path, *args: object, **kwargs: object) -> str:
+            if self.resolve() == gen.resolve():
+                raise AssertionError("generated config must not be opened for gateway coverage")
+            return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        doctor_src = (Path(__file__).resolve().parents[1] / "src/hermes_a365/doctor.py").read_text()
+        assert "load_generated_config" not in doctor_src
+        assert "_selected_generated_config_path" not in doctor_src
+
+        with patch.object(Path, "read_text", _guard_read_text):
+            assert _gateway_has_plaintext_secret_coverage() is False
+            report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
+        kc = _keychain_probe(report)
+        assert kc.state == "error"
+        assert kc.detail == _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL
 
     def test_sibling_home_secrets_do_not_cover_active_home(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -2214,7 +2118,7 @@ class TestPlaintextKeychainDiagnosticIsReadOnlyAndRedacted:
 
         kc = _keychain_probe(report)
         assert kc.state == "skipped"
-        assert kc.detail == _KEYCHAIN_SKIP_DETAIL
+        assert kc.detail == _KEYCHAIN_SKIP_PLAINTEXT_DETAIL
         assert kc.data == {}
         assert _T1_BP_SECRET not in kc.detail
         human = render_human(report)
@@ -2314,9 +2218,7 @@ class TestPlaintextKeychainDiagnosticIsReadOnlyAndRedacted:
 
         kc = _keychain_probe(report)
         assert kc.state == "error"
-        assert kc.detail == (
-            "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0)"
-        )
+        assert kc.detail == _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL
         assert "{not-json" not in kc.detail
         assert _T1_BP_SECRET not in kc.detail
         assert _T1_GEN_SECRET not in kc.detail
@@ -2352,9 +2254,7 @@ class TestPlaintextKeychainDiagnosticIsReadOnlyAndRedacted:
         report = _run_linux_keychain_report(monkeypatch, home, cwd=work)
         kc = _keychain_probe(report)
         assert kc.state == "error"
-        assert kc.detail == (
-            "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0)"
-        )
+        assert kc.detail == _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL
         assert "{not-json" not in kc.detail
         for record in caplog.records:
             assert "{not-json" not in (record.getMessage() + str(record.exc_text or ""))
