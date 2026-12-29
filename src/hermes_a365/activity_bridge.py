@@ -1875,15 +1875,13 @@ def select_profile_sender_env(
     *,
     profile_file_exists: bool,
 ) -> dict[str, str]:
-    """Choose the profile policy the gateway and ``serve`` both apply.
+    """Compare Hermes' profile snapshot view with the scoped process view.
 
-    The profile file is the source of truth. An absent file and a file
-    that states no sender keys are the same branch: neither is a policy.
-    A silent process adopts the file. A policy that exists only in the
-    process environment is refused, and a process value that disagrees
-    with the file is refused. Neither source stating a policy returns an
-    empty mapping (later deny-all), never the process environment.
-    Error text does not include allowlist values.
+    ``activity-bridge serve`` builds the file view from ``load_profile_env``.
+    The gateway adapter passes Hermes' ``build_profile_secret_scope`` keys
+    for the same consistency rules: process-only policy and disagreement
+    still refuse startup. Neither side stating a policy yields an empty
+    mapping (later deny-all). Error text does not include allowlist values.
     """
     file_policy = (
         parse_sender_allowlist(file_env, source="the profile env file")
@@ -1949,9 +1947,10 @@ def resolve_sender_allowlist(
 
 
 def _agent_envs_for_sender_policy(hermes_home: Path, slug: str) -> list[dict[str, str]]:
-    """Per-agent env files that may state a sender policy.
+    """Per-agent env files consulted by ``activity-bridge serve`` only.
 
-    A slug checks that one agent, the file ``serve --slug`` reads via
+    The gateway adapter does not read these files for sender policy. A slug
+    checks that one agent, the file ``serve --slug`` reads via
     :func:`load_agent_env` (symlinks followed). An empty slug checks every
     agent directory the same way, so an unscoped gateway cannot ignore a
     per-agent policy behind a symlink that ``serve --slug`` would refuse.
@@ -1995,12 +1994,11 @@ def resolve_runtime_sender_allowlist(
     process_env: Mapping[str, str],
     slug: str = "",
 ) -> SenderAllowlist:
-    """Resolve the one sender policy the gateway and ``serve`` both enforce.
+    """Resolve sender policy for ``activity-bridge serve`` (file loaders).
 
-    Profile file, process environment, and per-agent env go through the
-    same refusal rules in both runtimes. Callers pass the process view
-    they actually enforce (Hermes' scoped env in the gateway, ``os.environ``
-    in ``serve``).
+    Profile file, process environment, and per-agent env share refusal rules.
+    The gateway plugin enforces Hermes' active profile scope instead and
+    uses :func:`select_profile_sender_env` only as a snapshot consistency check.
     """
     profile_file = load_profile_env(hermes_home)
     profile = select_profile_sender_env(

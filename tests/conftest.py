@@ -89,11 +89,21 @@ def _install_agent_secret_scope(monkeypatch):  # type: ignore[no-untyped-def]
     class UnscopedSecretError(RuntimeError):
         pass
 
+    def _build_profile_secret_scope(home):  # type: ignore[no-untyped-def]
+        from pathlib import Path
+
+        from hermes_a365._common import parse_env
+
+        path = Path(home) / ".env"
+        if not path.exists():
+            return {}
+        return parse_env(path.read_text())
+
     secret_scope = types.ModuleType("agent.secret_scope")
     secret_scope.UnscopedSecretError = UnscopedSecretError
     secret_scope.get_secret = lambda name, default=None: os.environ.get(name, default)
     secret_scope.is_multiplex_active = lambda: False
-    secret_scope.build_profile_secret_scope = lambda _home: {}
+    secret_scope.build_profile_secret_scope = _build_profile_secret_scope
     agent_pkg = types.ModuleType("agent")
     agent_pkg.__path__ = []  # type: ignore[attr-defined]
     agent_pkg.secret_scope = secret_scope

@@ -316,6 +316,12 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
     assert "unsigned" in text and "activity JSON body" in text
     assert "resolve once under the operator" in text
     assert "az login" in text
+    assert (
+        "gateway plugin enforces sender allowlist policy only from the active hermes"
+        in text.lower()
+    )
+    assert "does not read per-agent" in text.lower()
+    assert "profile secret snapshot" in text.lower()
 
     allowlist_resolve = next(line for line in text.splitlines() if "allowlist resolve" in line)
     assert "display names" not in allowlist_resolve.lower()
@@ -423,6 +429,10 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "rendered client reply" in operator.lower()
     assert "operator-initiated" in operator.lower() or "your own `az login`" in operator
     assert "offline `allowlist resolve`" not in operator
+    assert "active Hermes profile scope" in operator
+    assert "read per-agent" in operator.lower() and "gateway does not" in operator.lower()
+    assert "profile secret snapshot" in operator.lower()
+    assert ". ~/.hermes/agents/<slug>/.env" not in operator
 
     assert "hermes-a365 allowlist resolve" in subcmd
     for verb in ("create", "enable-channel", "update-endpoint", "cleanup", "verify"):
@@ -712,7 +722,7 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
 
     assert "miss fails" in secrets.lower()
     assert "no provider lookup" in secrets.lower()
-    assert "Gateway plaintext tiers (miss fails)" in secrets
+    assert "Gateway credential chain (miss fails)" in secrets
     assert (
         "profile-scoped `a365_blueprint_client_secret` and `a365_bf_client_secret` only"
         in security.lower()

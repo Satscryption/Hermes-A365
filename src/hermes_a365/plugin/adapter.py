@@ -1994,9 +1994,9 @@ class Agent365Adapter(BasePlatformAdapter):
         extra.get("generated_config_path")
         _warn_deprecated_gateway_credential_extra(extra)
 
-        # #160: same resolver as ``load_bridge_config``. Profile file, process
-        # env, and per-agent env use one refusal rule, including when this
-        # gateway has no slug.
+        # #160 / C4: sender policy is enforced only from the active Hermes
+        # profile scope. Hermes' profile snapshot is checked for agreement;
+        # per-agent ``.env`` files never grant gateway access.
         sender_policy = self._load_sender_allowlist()
         self._allowed_users: tuple[str, ...] = sender_policy.allowed_users
         self._allowed_user_aliases = sender_policy.allowed_user_aliases
@@ -2406,18 +2406,51 @@ class Agent365Adapter(BasePlatformAdapter):
     # ── Configuration helpers ─────────────────────────────────────────────
 
     def _load_sender_allowlist(self) -> Any:
-        """Resolve the sender policy shared with ``activity-bridge serve``."""
+        """Resolve gateway sender policy from the active Hermes profile scope."""
         bridge = _import_bridge()
         scoped: dict[str, str] = {}
         for key in bridge.SENDER_ALLOWLIST_ENV_KEYS:
             value = _profile_env(key)
             if value is not None:
                 scoped[key] = value
-        return bridge.resolve_runtime_sender_allowlist(
-            self._hermes_home,
-            process_env=scoped,
-            slug=self.slug or "",
+        try:
+            from agent.secret_scope import build_profile_secret_scope
+        except (ImportError, AttributeError) as imp_err:
+            raise HermesCredentialSdkUnavailableError(_CREDENTIAL_SDK_GUIDANCE) from imp_err
+        try:
+            snapshot = build_profile_secret_scope(self._hermes_home)
+        except Exception as exc:
+            raise bridge.BridgeConfigError(
+                "Hermes profile secret scope could not be built; refusing to start"
+            ) from exc
+        scope_home = getattr(
+            __import__("agent.secret_scope", fromlist=["current_secret_scope_home"]),
+            "current_secret_scope_home",
+            None,
         )
+        if scope_home is not None:
+            try:
+                reported = scope_home()
+            except Exception as exc:
+                raise bridge.BridgeConfigError(
+                    "Hermes secret scope home could not be verified; refusing to start"
+                ) from exc
+            if reported is not None and Path(reported).expanduser().resolve() != (
+                self._hermes_home.expanduser().resolve()
+            ):
+                raise bridge.BridgeConfigError(
+                    "Hermes secret scope home disagrees with adapter home; "
+                    "refusing to start"
+                )
+        snapshot_view = {
+            key: snapshot[key] for key in bridge.SENDER_ALLOWLIST_ENV_KEYS if key in snapshot
+        }
+        bridge.select_profile_sender_env(
+            snapshot_view,
+            scoped,
+            profile_file_exists=True,
+        )
+        return bridge.resolve_sender_allowlist(scoped, {})
 
     def _load_allow_client_bf_channels(self, extra: dict[str, Any]) -> bool:
         bridge = _import_bridge()
@@ -2425,10 +2458,7 @@ class Agent365Adapter(BasePlatformAdapter):
         value = _profile_env(bridge.ALLOW_CLIENT_BF_CHANNELS_ENV_KEY)
         if value is not None:
             scoped[bridge.ALLOW_CLIENT_BF_CHANNELS_ENV_KEY] = value
-        enabled = bridge.resolve_allow_client_bf_channels(
-            self._hermes_home,
-            process_env=scoped,
-        )
+        enabled = bridge.parse_allow_client_bf_channels(scoped)
         return enabled or _extra_bool(extra, "allow_client_bf_channels", default=False)
 
     def _make_bridge_config(self) -> Any:
