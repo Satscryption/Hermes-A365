@@ -1336,6 +1336,34 @@ def _path_a_profile(*, bf: bool = False, identity: str = "") -> str:
     return "\n".join(lines) + "\n"
 
 
+def _profile_env_for_gateway_coverage(
+    *,
+    omit: frozenset[str] | None = None,
+    empty: frozenset[str] | None = None,
+    include_bf_pair: bool = True,
+) -> str:
+    """Profile ``.env`` with secrets and IDs; omit or leave empty selected ``A365_*`` keys."""
+    omit_set = omit or frozenset()
+    empty_set = empty or frozenset()
+    lines: list[str] = []
+
+    def _add(key: str, value: str) -> None:
+        if key in omit_set:
+            return
+        if key in empty_set:
+            lines.append(f"{key}=")
+        else:
+            lines.append(f"{key}={value}")
+
+    _add("A365_TENANT_ID", _T1_TENANT)
+    _add("A365_APP_ID", _T1_APP)
+    _add("A365_BLUEPRINT_CLIENT_SECRET", _T1_BP_SECRET)
+    if include_bf_pair:
+        _add("A365_BF_APP_ID", _T1_BF_APP)
+        _add("A365_BF_CLIENT_SECRET", _T1_BF_SECRET)
+    return "\n".join(lines) + "\n"
+
+
 def _generated_json(secret: str = _T1_GEN_SECRET, **extra_fields: object) -> str:
     payload: dict[str, object] = {"agentBlueprintClientSecret": secret, **extra_fields}
     return json.dumps(payload) + "\n"
@@ -1480,7 +1508,77 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         assert _keychain_probe(report).state == "skipped"
         assert _keychain_probe(report).detail == _KEYCHAIN_SKIP_PLAINTEXT_DETAIL
 
-    def test_profile_empty_id_strings_fall_through_to_extra_not_secrets(
+    @pytest.mark.parametrize(
+        ("extra_ids", "profile_omit", "profile_empty"),
+        [
+            (
+                {"tenant_id": _T1_TENANT},
+                frozenset({"A365_TENANT_ID"}),
+                frozenset(),
+            ),
+            (
+                {"app_id": _T1_APP},
+                frozenset({"A365_APP_ID"}),
+                frozenset(),
+            ),
+            (
+                {"bf_app_id": _T1_BF_APP},
+                frozenset({"A365_BF_APP_ID"}),
+                frozenset(),
+            ),
+            (
+                {
+                    "tenant_id": _T1_TENANT,
+                    "app_id": _T1_APP,
+                    "bf_app_id": _T1_BF_APP,
+                },
+                frozenset({"A365_TENANT_ID", "A365_APP_ID", "A365_BF_APP_ID"}),
+                frozenset(),
+            ),
+            (
+                {"tenant_id": _T1_TENANT},
+                frozenset(),
+                frozenset({"A365_TENANT_ID"}),
+            ),
+        ],
+        ids=[
+            "tenant_id",
+            "app_id",
+            "bf_app_id",
+            "all_three_ids",
+            "empty_profile_tenant_id",
+        ],
+    )
+    def test_gateway_coverage_skips_when_nonsecret_ids_fall_back_to_extra(
+        self,
+        _linux_home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        extra_ids: dict[str, str],
+        profile_omit: frozenset[str],
+        profile_empty: frozenset[str],
+    ) -> None:
+        _write_mode(
+            _linux_home / ".env",
+            _profile_env_for_gateway_coverage(omit=profile_omit, empty=profile_empty),
+        )
+        _write_mode(
+            _linux_home / "config.yaml",
+            _agent365_config(extra=dict(extra_ids)),
+        )
+        report = _run_linux_keychain_report(monkeypatch, _linux_home)
+        kc = _keychain_probe(report)
+        assert kc.state == "skipped"
+        assert kc.detail == _KEYCHAIN_SKIP_PLAINTEXT_DETAIL
+        assert report.overall == "ok"
+
+        _write_mode(
+            _linux_home / "config.yaml",
+            _agent365_config(extra={}),
+        )
+        report_no_extra = _run_linux_keychain_report(monkeypatch, _linux_home)
+        assert _keychain_probe(report_no_extra).state == "error"
+
+    def test_empty_profile_blueprint_secret_not_filled_from_extra(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         _write_mode(

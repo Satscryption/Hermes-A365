@@ -97,7 +97,7 @@ hermes-a365 status --human --agent-name <slug>
 JSON output includes ``end_date_time`` and ``days_remaining`` for monitored apps.
 On Linux hosts without ``secret-tool``, doctor judges gateway credential coverage
 using only secrets in the active Hermes profile ``.env`` (not generated config,
-YAML ``extra`` secrets, or keychain). Tenant and app IDs may still come from ``extra``.
+YAML ``extra`` secrets, or keychain). Tenant, app and BF app IDs may still come from ``extra``.
 
 ## Related issues
 

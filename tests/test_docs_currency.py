@@ -778,7 +778,7 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "Standalone ``activity-bridge serve``" in rotation
     assert "judges gateway credential coverage" in rotation
     assert "using only secrets in the active Hermes profile" in rotation
-    assert "Tenant and app IDs may still come from ``extra``" in rotation
+    assert "Tenant, app and BF app IDs may still come from ``extra``" in rotation
     restart_step = "Restart ``activity-bridge serve`` or re-run ``verify``"
     cleanup = "remove superseded Entra password entries after traffic succeeds"
     blueprint_standalone = rotation.split(
