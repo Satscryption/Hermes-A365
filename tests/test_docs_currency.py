@@ -297,6 +297,31 @@ def test_readme_open_work_invoke_ownership() -> None:
     )
 
 
+def _assert_readme_setup_wizard_symlink_wording(readme_text: str) -> None:
+    norm = re.sub(r"\s+", " ", readme_text)
+    assert (
+        "The current setup wizard no longer creates, repairs or retargets that symlink."
+        in norm
+    )
+    assert "Wizard now creates / repairs" not in norm
+
+
+def test_readme_setup_wizard_no_xdg_symlink_repair() -> None:
+    text = README.read_text()
+    _assert_readme_setup_wizard_symlink_wording(text)
+
+    reverted = text.replace(
+        "in v0.4.0 (slice 19r-bis), which made the wizard create / repair a\n"
+        "  symlink at `~/.config/a365/a365.generated.config.json`. The current\n"
+        "  setup wizard no longer creates, repairs or retargets that symlink.",
+        "in v0.4.0 (slice 19r-bis). Wizard now creates / repairs a\n"
+        "  symlink at `~/.config/a365/a365.generated.config.json` pointing\n"
+        "  at the operator's `A365_GENERATED_CONFIG_PATH`.",
+    )
+    with pytest.raises(AssertionError):
+        _assert_readme_setup_wizard_symlink_wording(reverted)
+
+
 def test_security_model_rejects_stale_inbound_and_cache_claims() -> None:
     text = SECURITY_MODEL.read_text()
     stale = (

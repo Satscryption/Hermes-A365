@@ -16709,108 +16709,6 @@ def is_connected(config: Any) -> bool:
 _AGENT365_CLI_APP_ID = "58bfafcb-cfd6-4b3f-ba3b-a9e5848ac061"
 
 
-# Slice 19r-bis (#25): the GA `a365` CLI reads its generated config from
-# the XDG-standard location ``~/.config/a365/a365.generated.config.json``
-# and does NOT honour our ``A365_GENERATED_CONFIG_PATH`` env var. When
-# the operator chooses a non-XDG path, we ensure the CLI can still find
-# the config by maintaining a symlink at the XDG location. Surfaced
-# during the 2026-05-12 walkthrough as a setup-wizard gap.
-
-
-def _xdg_generated_config_path(home: Path | None = None) -> Path:
-    """Return the GA CLI's expected XDG path for the generated config."""
-    base = home if home is not None else Path.home()
-    return base / ".config" / "a365" / "a365.generated.config.json"
-
-
-def _ensure_xdg_generated_config_symlink(
-    target: Path,
-    *,
-    home: Path | None = None,
-) -> dict[str, Any]:
-    """Ensure the GA CLI can find the generated config at the XDG path.
-
-    Returns a status dict::
-
-        {"status": "noop|created|repaired|skipped_real_file|error",
-         "xdg_path": str,
-         "target": str,
-         "message": str}
-
-    Idempotent. Never clobbers an operator-owned real file at the XDG
-    path — if a non-symlink exists there, returns ``skipped_real_file``
-    with a clear message.
-    """
-    xdg_path = _xdg_generated_config_path(home)
-    target_abs = target.resolve() if target.exists() else target.absolute()
-    out: dict[str, Any] = {
-        "status": "error",
-        "xdg_path": str(xdg_path),
-        "target": str(target_abs),
-        "message": "",
-    }
-
-    # If the operator already keeps the generated config at the XDG
-    # path directly, nothing to do.
-    if target_abs == xdg_path.absolute():
-        out["status"] = "noop"
-        out["message"] = f"Generated config already at XDG path {xdg_path}; no symlink needed."
-        return out
-
-    # Ensure parent dir exists.
-    try:
-        xdg_path.parent.mkdir(parents=True, exist_ok=True)
-    except OSError as e:
-        out["message"] = f"Couldn't create {xdg_path.parent}: {e}"
-        return out
-
-    if xdg_path.is_symlink():
-        try:
-            current = xdg_path.readlink()
-        except OSError as e:
-            out["message"] = f"Couldn't read existing symlink {xdg_path}: {e}"
-            return out
-        current_abs = current if current.is_absolute() else xdg_path.parent / current
-        if current_abs.resolve() == target_abs:
-            out["status"] = "noop"
-            out["message"] = f"XDG symlink already points at {target_abs}; no change."
-            return out
-        # Wrong target — repair.
-        try:
-            xdg_path.unlink()
-            xdg_path.symlink_to(target_abs)
-        except OSError as e:
-            out["message"] = f"Couldn't repair symlink {xdg_path}: {e}"
-            return out
-        out["status"] = "repaired"
-        out["message"] = (
-            f"Repaired XDG symlink {xdg_path} → {target_abs} (was pointing at {current_abs})."
-        )
-        return out
-
-    if xdg_path.exists():
-        # Non-symlink file or directory — don't clobber.
-        out["status"] = "skipped_real_file"
-        out["message"] = (
-            f"{xdg_path} is a real file/dir, not a symlink — leaving alone. "
-            "Manually remove or back it up if you want the wizard to link "
-            f"to {target_abs}."
-        )
-        return out
-
-    # Doesn't exist — create.
-    try:
-        xdg_path.symlink_to(target_abs)
-    except OSError as e:
-        out["message"] = f"Couldn't create symlink {xdg_path}: {e}"
-        return out
-    out["status"] = "created"
-    out["message"] = (
-        f"Created XDG symlink {xdg_path} → {target_abs} so the GA `a365` CLI can find it."
-    )
-    return out
-
-
 def _detect_drift(
     *,
     home: Path | None = None,
@@ -17103,23 +17001,6 @@ def interactive_setup() -> None:
         )
         return
     save_env_value("A365_GENERATED_CONFIG_PATH", generated_path)
-
-    # Slice 19r-bis (#25): ensure the GA `a365` CLI can find the
-    # generated config at its XDG-standard location.
-    xdg_result = _ensure_xdg_generated_config_symlink(Path(generated_path))
-    if xdg_result["status"] == "created":
-        print_success(xdg_result["message"])
-    elif xdg_result["status"] == "repaired":
-        print_info(xdg_result["message"])
-    elif xdg_result["status"] == "skipped_real_file":
-        print_warning(xdg_result["message"])
-    elif xdg_result["status"] == "error":
-        print_warning(
-            f"Couldn't ensure XDG symlink: {xdg_result['message']}. "
-            f"`a365 publish` may fail unless you manually `ln -s "
-            f"{generated_path} {xdg_result['xdg_path']}`."
-        )
-    # status == "noop" is silent — no action needed.
 
     try:
         with open(generated_path) as f:

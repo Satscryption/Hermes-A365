@@ -821,86 +821,6 @@ class TestDetectDrift:
         assert keys == ["slug_orphan"]
 
 
-class TestEnsureXdgGeneratedConfigSymlink:
-    """Slice 19r-bis (#25): GA CLI XDG-path symlink helper."""
-
-    def _make_home_with_xdg_root(self, tmp_path: Path) -> Path:
-        (tmp_path / ".config").mkdir()
-        return tmp_path
-
-    def test_noop_when_target_is_xdg_path(self, tmp_path: Path) -> None:
-        home = self._make_home_with_xdg_root(tmp_path)
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir()
-        target = xdg_dir / "a365.generated.config.json"
-        target.write_text("{}")
-        result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
-        assert result["status"] == "noop"
-        # Still a regular file, no symlink overlay.
-        assert target.is_file() and not target.is_symlink()
-
-    def test_creates_symlink_when_xdg_path_missing(self, tmp_path: Path) -> None:
-        home = self._make_home_with_xdg_root(tmp_path)
-        target = home / "a365.generated.config.json"
-        target.write_text("{}")
-        result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
-        xdg = home / ".config" / "a365" / "a365.generated.config.json"
-        assert result["status"] == "created"
-        assert xdg.is_symlink()
-        assert xdg.resolve() == target.resolve()
-
-    def test_noop_when_correct_symlink_exists(self, tmp_path: Path) -> None:
-        home = self._make_home_with_xdg_root(tmp_path)
-        target = home / "a365.generated.config.json"
-        target.write_text("{}")
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir()
-        xdg = xdg_dir / "a365.generated.config.json"
-        xdg.symlink_to(target)
-        result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
-        assert result["status"] == "noop"
-        assert xdg.is_symlink()
-        assert xdg.resolve() == target.resolve()
-
-    def test_repairs_symlink_pointing_at_wrong_target(self, tmp_path: Path) -> None:
-        home = self._make_home_with_xdg_root(tmp_path)
-        wrong = home / "wrong-target.json"
-        wrong.write_text("{}")
-        right = home / "a365.generated.config.json"
-        right.write_text("{}")
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir()
-        xdg = xdg_dir / "a365.generated.config.json"
-        xdg.symlink_to(wrong)
-        result = adapter_mod._ensure_xdg_generated_config_symlink(right, home=home)
-        assert result["status"] == "repaired"
-        assert xdg.is_symlink()
-        assert xdg.resolve() == right.resolve()
-
-    def test_skipped_when_xdg_path_is_real_file(self, tmp_path: Path) -> None:
-        home = self._make_home_with_xdg_root(tmp_path)
-        target = home / "a365.generated.config.json"
-        target.write_text("{}")
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir()
-        xdg = xdg_dir / "a365.generated.config.json"
-        # Operator-seeded real file — wizard must not clobber.
-        xdg.write_text('{"operator": "data"}')
-        result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
-        assert result["status"] == "skipped_real_file"
-        assert not xdg.is_symlink()
-        assert xdg.read_text() == '{"operator": "data"}'
-
-    def test_creates_xdg_parent_dir(self, tmp_path: Path) -> None:
-        # ~/.config/a365 doesn't exist yet — helper should create it.
-        home = tmp_path  # no .config/a365 setup
-        target = home / "a365.generated.config.json"
-        target.write_text("{}")
-        result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
-        assert result["status"] == "created"
-        assert (home / ".config" / "a365").is_dir()
-
-
 class TestCheckRequirements:
     def test_returns_true_when_extras_installed(self) -> None:
         # Bridge extras (httpx, fastapi, jwt, uvicorn) are in the dev
@@ -35364,6 +35284,163 @@ class TestGatewayScopedCredentials:
         set_default_provider(fake)
         return fake
 
+    def _run_stubbed_interactive_setup(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+        *,
+        agent_blueprint_client_secret: str | None = "dist1nct-w1zard-pr0be-s3cr3t-40charsxx",
+        gen_path: Path | None = None,
+        fake_home: Path | None = None,
+    ) -> dict[str, object]:
+        import copy
+        import json
+        import sys
+        import types
+        from subprocess import CompletedProcess
+
+        distinctive = "dist1nct-w1zard-pr0be-s3cr3t-40charsxx"
+        if fake_home is not None:
+            fake_home.mkdir(parents=True, exist_ok=True)
+            monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
+
+        hermes_home = tmp_path / "hermes"
+        (hermes_home / "agents" / "test-agent").mkdir(parents=True)
+        if gen_path is None:
+            gen_path = tmp_path / "a365.generated.config.json"
+        gen_path.parent.mkdir(parents=True, exist_ok=True)
+        gen_payload: dict[str, object] = {"agentBlueprintId": self._BLUEPRINT_APP}
+        if agent_blueprint_client_secret is not None:
+            gen_payload["agentBlueprintClientSecret"] = agent_blueprint_client_secret
+        gen_path.write_text(json.dumps(gen_payload))
+
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
+
+        fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "provider-held"})
+
+        save_calls: list[tuple[str, str]] = []
+        password_prompts: list[str] = []
+        printed: list[str] = []
+
+        def print_header(msg: str) -> None:
+            printed.append(msg)
+
+        def print_info(msg: str) -> None:
+            printed.append(msg)
+
+        def print_success(msg: str) -> None:
+            printed.append(msg)
+
+        def print_warning(msg: str) -> None:
+            printed.append(msg)
+
+        def prompt(label: str, default: str = "", password: bool = False) -> str:
+            if password:
+                password_prompts.append(label)
+                return distinctive
+            label_l = label.lower()
+            if "generated.config" in label_l:
+                return str(gen_path)
+            if "tenant" in label_l:
+                return self._TENANT
+            if "entra app" in label_l or "app id" in label_l:
+                return self._BLUEPRINT_APP
+            if "slug" in label_l:
+                return "test-agent"
+            if "port" in label_l:
+                return "3978"
+            if "allowed users" in label_l:
+                return ""
+            return default or "ok"
+
+        def prompt_yes_no(label: str, default: bool) -> bool:
+            low = label.lower()
+            if "secret" in low or "plaintext" in low or "paste" in low:
+                return True
+            if "allow all" in low:
+                return False
+            return default
+
+        def save_env_value(key: str, value: str) -> None:
+            save_calls.append((key, value))
+
+        def get_env_value(_key: str, default: str | None = None) -> str:
+            return default or ""
+
+        def prompt_choice(_label: str, options: list[str], default: int = 0) -> int:
+            return default
+
+        config_store: dict[str, object] = {
+            "plugins": {"enabled": []},
+            "gateway": {"platforms": {}},
+        }
+
+        def load_config() -> dict[str, object]:
+            return copy.deepcopy(config_store)
+
+        def save_config(cfg: dict[str, object]) -> None:
+            config_store.clear()
+            config_store.update(copy.deepcopy(cfg))
+
+        enabled: set[str] = set()
+
+        def _get_enabled_set() -> set[str]:
+            return set(enabled)
+
+        def _save_enabled_set(new_enabled: set[str]) -> None:
+            enabled.clear()
+            enabled.update(new_enabled)
+
+        setup_mod = types.ModuleType("hermes_cli.setup")
+        setup_mod.print_header = print_header
+        setup_mod.print_info = print_info
+        setup_mod.print_success = print_success
+        setup_mod.print_warning = print_warning
+        setup_mod.prompt = prompt
+        setup_mod.prompt_choice = prompt_choice
+        setup_mod.prompt_yes_no = prompt_yes_no
+        setup_mod.save_env_value = save_env_value
+        setup_mod.get_env_value = get_env_value
+        setup_mod.get_env_path = lambda: hermes_home / ".env"
+
+        config_mod = types.ModuleType("hermes_cli.config")
+        config_mod.load_config = load_config
+        config_mod.save_config = save_config
+
+        plugins_mod = types.ModuleType("hermes_cli.plugins_cmd")
+        plugins_mod._get_enabled_set = _get_enabled_set
+        plugins_mod._save_enabled_set = _save_enabled_set
+
+        hermes_cli = types.ModuleType("hermes_cli")
+        monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+        monkeypatch.setitem(sys.modules, "hermes_cli.setup", setup_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.config", config_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_mod)
+
+        monkeypatch.setattr(
+            "subprocess.run",
+            lambda *_a, **_k: CompletedProcess(
+                args=["az"],
+                returncode=0,
+                stdout=f"{self._TENANT}\n",
+                stderr="",
+            ),
+        )
+
+        adapter_mod.interactive_setup()
+
+        return {
+            "save_calls": save_calls,
+            "printed": printed,
+            "password_prompts": password_prompts,
+            "config_store": config_store,
+            "fake": fake,
+            "distinctive": distinctive,
+            "gen_path": gen_path,
+            "fake_home": fake_home,
+        }
+
     def test_gateway_scoped_miss_never_queries_provider(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
@@ -35677,146 +35754,19 @@ class TestGatewayScopedCredentials:
         monkeypatch: pytest.MonkeyPatch,
         tmp_path: Path,
     ) -> None:
-        import copy
-        import json
-        import sys
-        import types
-        from subprocess import CompletedProcess
-
-        distinctive = "dist1nct-w1zard-pr0be-s3cr3t-40charsxx"
-
-        hermes_home = tmp_path / "hermes"
-        (hermes_home / "agents" / "test-agent").mkdir(parents=True)
-        gen_path = tmp_path / "a365.generated.config.json"
-        gen_path.write_text(
-            json.dumps(
-                {
-                    "agentBlueprintId": self._BLUEPRINT_APP,
-                    "agentBlueprintClientSecret": agent_blueprint_client_secret,
-                }
-            )
+        fake_home = tmp_path / "operator-home"
+        result = self._run_stubbed_interactive_setup(
+            monkeypatch,
+            tmp_path,
+            agent_blueprint_client_secret=agent_blueprint_client_secret,
+            fake_home=fake_home,
         )
-
-        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
-        monkeypatch.setattr(
-            adapter_mod,
-            "_ensure_xdg_generated_config_symlink",
-            lambda _p: {"status": "noop"},
-        )
-
-        fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "provider-held"})
-
-        save_calls: list[tuple[str, str]] = []
-        password_prompts: list[str] = []
-        printed: list[str] = []
-
-        def print_header(msg: str) -> None:
-            printed.append(msg)
-
-        def print_info(msg: str) -> None:
-            printed.append(msg)
-
-        def print_success(msg: str) -> None:
-            printed.append(msg)
-
-        def print_warning(msg: str) -> None:
-            printed.append(msg)
-
-        def prompt(label: str, default: str = "", password: bool = False) -> str:
-            if password:
-                password_prompts.append(label)
-                return distinctive
-            label_l = label.lower()
-            if "generated.config" in label_l:
-                return str(gen_path)
-            if "tenant" in label_l:
-                return self._TENANT
-            if "entra app" in label_l or "app id" in label_l:
-                return self._BLUEPRINT_APP
-            if "slug" in label_l:
-                return "test-agent"
-            if "port" in label_l:
-                return "3978"
-            if "allowed users" in label_l:
-                return ""
-            return default or "ok"
-
-        def prompt_yes_no(label: str, default: bool) -> bool:
-            low = label.lower()
-            if "secret" in low or "plaintext" in low or "paste" in low:
-                return True
-            if "allow all" in low:
-                return False
-            return default
-
-        def save_env_value(key: str, value: str) -> None:
-            save_calls.append((key, value))
-
-        def get_env_value(_key: str, default: str | None = None) -> str:
-            return default or ""
-
-        def prompt_choice(_label: str, options: list[str], default: int = 0) -> int:
-            return default
-
-        config_store: dict[str, object] = {
-            "plugins": {"enabled": []},
-            "gateway": {"platforms": {}},
-        }
-
-        def load_config() -> dict[str, object]:
-            return copy.deepcopy(config_store)
-
-        def save_config(cfg: dict[str, object]) -> None:
-            config_store.clear()
-            config_store.update(copy.deepcopy(cfg))
-
-        enabled: set[str] = set()
-
-        def _get_enabled_set() -> set[str]:
-            return set(enabled)
-
-        def _save_enabled_set(new_enabled: set[str]) -> None:
-            enabled.clear()
-            enabled.update(new_enabled)
-
-        setup_mod = types.ModuleType("hermes_cli.setup")
-        setup_mod.print_header = print_header
-        setup_mod.print_info = print_info
-        setup_mod.print_success = print_success
-        setup_mod.print_warning = print_warning
-        setup_mod.prompt = prompt
-        setup_mod.prompt_choice = prompt_choice
-        setup_mod.prompt_yes_no = prompt_yes_no
-        setup_mod.save_env_value = save_env_value
-        setup_mod.get_env_value = get_env_value
-        setup_mod.get_env_path = lambda: hermes_home / ".env"
-
-        config_mod = types.ModuleType("hermes_cli.config")
-        config_mod.load_config = load_config
-        config_mod.save_config = save_config
-
-        plugins_mod = types.ModuleType("hermes_cli.plugins_cmd")
-        plugins_mod._get_enabled_set = _get_enabled_set
-        plugins_mod._save_enabled_set = _save_enabled_set
-
-        hermes_cli = types.ModuleType("hermes_cli")
-        monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
-        monkeypatch.setitem(sys.modules, "hermes_cli.setup", setup_mod)
-        monkeypatch.setitem(sys.modules, "hermes_cli.config", config_mod)
-        monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_mod)
-
-        monkeypatch.setattr(
-            "subprocess.run",
-            lambda *_a, **_k: CompletedProcess(
-                args=["az"],
-                returncode=0,
-                stdout=f"{self._TENANT}\n",
-                stderr="",
-            ),
-        )
-
-        adapter_mod.interactive_setup()
+        save_calls = result["save_calls"]
+        fake = result["fake"]
+        password_prompts = result["password_prompts"]
+        printed = result["printed"]
+        config_store = result["config_store"]
+        distinctive = result["distinctive"]
 
         assert ("A365_TENANT_ID", self._TENANT) in save_calls
         assert not any(
@@ -35832,6 +35782,50 @@ class TestGatewayScopedCredentials:
         platforms = config_store["gateway"]["platforms"]  # type: ignore[index]
         block = platforms["agent365"]  # type: ignore[index]
         assert block["enabled"] is True
+
+    @pytest.mark.parametrize(
+        "seed_xdg_symlink",
+        [True, False],
+        ids=["existing-vendor-symlink", "xdg-path-absent"],
+    )
+    def test_setup_never_retargets_vendor_xdg_symlink(
+        self,
+        seed_xdg_symlink: bool,
+        monkeypatch: pytest.MonkeyPatch,
+        tmp_path: Path,
+    ) -> None:
+        fake_home = tmp_path / "operator-home"
+        fake_home.mkdir()
+        xdg_path = fake_home / ".config" / "a365" / "a365.generated.config.json"
+        vendor_target = tmp_path / "vendor-retained-target.json"
+        vendor_payload = b'{"vendor":"unchanged"}\n'
+        vendor_target.write_bytes(vendor_payload)
+
+        if seed_xdg_symlink:
+            xdg_path.parent.mkdir(parents=True)
+            xdg_path.symlink_to(vendor_target)
+
+        wizard_gen = tmp_path / "wizard-chosen.generated.config.json"
+        result = self._run_stubbed_interactive_setup(
+            monkeypatch,
+            tmp_path,
+            agent_blueprint_client_secret=None,
+            gen_path=wizard_gen,
+            fake_home=fake_home,
+        )
+        save_calls = result["save_calls"]
+        config_store = result["config_store"]
+
+        assert ("A365_TENANT_ID", self._TENANT) in save_calls
+        platforms = config_store["gateway"]["platforms"]  # type: ignore[index]
+        assert platforms["agent365"]["enabled"] is True  # type: ignore[index]
+
+        if seed_xdg_symlink:
+            assert xdg_path.is_symlink()
+            assert xdg_path.resolve() == vendor_target.resolve()
+            assert vendor_target.read_bytes() == vendor_payload
+        else:
+            assert not xdg_path.exists()
 
     def test_wizard_does_not_write_extra_generated_config_path(self) -> None:
         import inspect
