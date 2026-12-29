@@ -7,10 +7,11 @@ way: the Path A agent blueprint secret and the Path B Bot Framework one.
 Storing here is **opt-in and additive** — nothing mirrors a secret into
 the keychain automatically, and this store never removes the plaintext
 copies (``a365.generated.config.json``, ``~/.hermes/.env``, the per-agent
-``.env``, the gateway platform ``extra`` block). It is read back only as
-the *miss-fill* tier behind those plaintext sources: see
+``.env``, the gateway platform ``extra`` block). Non-gateway runtimes read
+it back only as the *miss-fill* tier behind those plaintext sources: see
 ``hermes_a365.secrets_provider``, where the existing plaintext value
-always wins so a stale keychain entry cannot shadow a rotation.
+always wins so a stale keychain entry cannot shadow a rotation (the gateway
+adapter does not consult the keychain or secrets provider).
 
 Backends
 --------
@@ -59,9 +60,8 @@ SERVICE = "hermes-a365"
 # Platform-specific exit codes the backends rely on.
 _MACOS_NOT_FOUND = 44  # `security` returns 44 when the item doesn't exist
 
-# #19: bound every keychain subprocess. These now run on a runtime credential
-# read (the secrets provider), and on the gateway that read happens inside the
-# asyncio lifecycle. An un-timed `security`/`secret-tool` call that hangs
+# #19: bound every keychain subprocess. These run on a non-gateway runtime
+# credential read (the secrets provider). An un-timed `security`/`secret-tool` call that hangs
 # (locked keychain prompt, stuck D-Bus/gnome-keyring) could stall indefinitely.
 # Lookup timeouts become provider misses; CLI writes/deletes fail cleanly.
 _BACKEND_TIMEOUT_SECONDS = 10.0

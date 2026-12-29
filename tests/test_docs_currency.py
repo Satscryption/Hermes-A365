@@ -598,10 +598,23 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
         "keychain on miss",
         "same fill-on-miss contract",
         "OS secret store your gateway uses",
+        "wired into both runtimes",
+        'cfg["env / keychain / gateway extra"]',
+        "the same two-tier resolution the runtimes do",
+        "on the gateway that read happens inside the",
+        "because the gateway needs that per-agent",
     )
     for phrase in banned:
         assert phrase not in security.lower(), phrase
         assert phrase not in rotation.lower(), phrase
+
+    readme_lower = readme.lower()
+    assert "wired into both runtimes" not in readme_lower
+    assert "keychain option for non-gateway" in readme_lower
+    assert "for non-gateway runtimes, the two-tier read" in readme_lower
+    assert "on non-gateway runtimes **stale plaintext beats" in secrets_at_rest
+    assert "probe_provider" in readme_lower
+    assert "gateway adapter does not use it" in readme_lower
 
     d24 = readme_security.split("**D24 credential handoff.**", 1)[-1]
     assert "or follow" not in d24.split("Deliberate inbound", 1)[0]
@@ -609,6 +622,9 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "miss fails" in secrets.lower()
     assert "no provider lookup" in secrets.lower()
     assert "Gateway plaintext tiers (miss fails)" in secrets
+    assert "gateway `platforms.agent365.extra`" in security.lower()
+    assert "serve keychain or provider" in security.lower()
+    assert "on non-gateway runtimes, provider-backed null" in security.lower()
     readme_sec_lower = readme_security.lower()
     assert "keychain-only storage" in readme_sec_lower
     assert "does not read" in readme_sec_lower and "keychain-only" in readme_sec_lower
@@ -617,6 +633,18 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     rot_compact = re.sub(r"\s+", " ", rotation)
     assert "wins over generated config for the gateway" in rot_compact
     assert "extra.bf_client_secret" in rotation
+
+    keychain_py = (ROOT / "src" / "hermes_a365" / "keychain.py").read_text()
+    assert "does not consult the keychain" in keychain_py.lower()
+    secrets_provider_py = (ROOT / "src" / "hermes_a365" / "secrets_provider.py").read_text()
+    assert "does **not** call this provider" in secrets_provider_py
+    render_env_py = (ROOT / "src" / "hermes_a365" / "render_instance_env.py").read_text()
+    assert "standalone ``activity-bridge serve``" in render_env_py
+    assert "not the gateway adapter" in render_env_py.lower()
+    instance_create_py = (ROOT / "src" / "hermes_a365" / "instance_create.py").read_text()
+    assert "non-gateway consumers" in instance_create_py
+    activity_bridge_py = (ROOT / "src" / "hermes_a365" / "activity_bridge.py").read_text()
+    assert "activity-bridge serve uses" in activity_bridge_py
 
 
 def _skill_section(heading: str, *, until: str = "### ") -> str:

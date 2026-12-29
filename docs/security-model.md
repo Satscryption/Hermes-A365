@@ -10,7 +10,7 @@ Hermes-A365 bridges Microsoft Agent 365 / Bot Framework ingress to an operator-c
 | **Operator HTTPS ingress** | A TLS-terminated URL the operator exposes (tunnel, reverse proxy, or App Service) that reaches the bridge process. |
 | **Gateway or secondary bridge** | `Agent365Adapter` inside Hermes gateway (`build_app`), or standalone `hermes a365 activity-bridge serve`. Both expose the same product routes; for authenticated ingress, successful JWT validation binds outbound Path A vs Path B (`validated_path`), and `acquire_reply_token` honors that binding instead of re-deriving the path from the unauthenticated activity body. |
 | **Agent / responder** | Hermes gateway plugin drives the conversational agent. In **secondary bridge** mode, `activity-bridge serve` forwards eligible **message** and **invoke** activities to an operator-configured HTTPS webhook after applicable validation gates (`WEBHOOK_FORWARD_ACTIVITY_TYPES`), while other types are acknowledged without webhook POST; the bridge keeps Bot Framework wire handling ([`references/webhook-contract.md`](../references/webhook-contract.md)). |
-| **Local configuration / secret store** | Instance keys in operator `.env`, optional keychain/file provider, and gateway `platforms.agent365.extra` fields (inventory: [`docs/SURFACE.md`](SURFACE.md) → **Gateway config**). Blueprint and optional separate Bot Framework app credentials supply client secrets consumed at runtime. |
+| **Local configuration / secret store** | Instance keys in operator `.env`; gateway `platforms.agent365.extra` and `a365.generated.config.json` (Path A) supply gateway adapter secrets; optional keychain/file provider applies to `activity-bridge serve`/`verify` and other non-gateway runtimes (inventory: [`docs/SURFACE.md`](SURFACE.md) → **Gateway config**). Blueprint and optional separate Bot Framework app credentials supply client secrets consumed at runtime. |
 
 **Frozen product HTTP surface** ([`docs/SURFACE.md`](SURFACE.md) at the HTTP product block):
 
@@ -39,7 +39,7 @@ flowchart LR
     WH["HTTPS webhook responder"]
   end
   subgraph LOCAL["Local host"]
-    CFG["Env / keychain / gateway extra"]
+    CFG["Gateway env / extra / gen config; serve keychain or provider"]
   end
   CONN -->|"inbound JWT + activity"| ING
   ING --> API
@@ -138,7 +138,7 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 - **0600 / provider:** Runtime enforces `0600` on generated config, profile and per-agent `.env` (adapter, `activity-bridge`); not on `gateway.extra` in `config.yaml`. For `activity-bridge serve`/`verify` and other non-gateway runtimes, the provider fills plaintext miss only; stale plaintext overrides newer keychain—clear every tier. The gateway adapter uses only its plaintext tiers and fails on a miss (no provider lookup).
 - **Multiplex / instance / rotation:** Single-profile gateways use process profile env; multiplex reads only the active `HERMES_HOME`. Per-agent `.env` is Path B for `serve` (not blueprint); `instance create --apply` copies BF values from operator `~/.hermes/.env`. Restart/reconnect after rotation; backups and shell history may retain old values.
 - **macOS keychain writes:** `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` required (`security add-generic-password` uses argv).
-- **Microsoft#408 vs provider null / composite register:** Provider-backed null blueprint secret is expected at rest; setup probes before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.
+- **Microsoft#408 vs provider null / composite register:** On non-gateway runtimes, provider-backed null blueprint secret is expected at rest; setup probes before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.
 
 See also [`README.md` → Secrets at rest](../README.md#secrets-at-rest).
 

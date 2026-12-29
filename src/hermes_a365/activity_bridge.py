@@ -469,7 +469,7 @@ def probe_generated_config(
             ),
             {},
         )
-    # #19: verify must see the SAME two-tier resolution the runtimes do.
+    # #19: verify must see the SAME two-tier resolution activity-bridge serve uses.
     # Without this, an operator who followed the documented keychain flow
     # (store the secret, delete the plaintext line) got a hard ERROR from
     # the bridge preflight on a perfectly healthy deployment — and the
