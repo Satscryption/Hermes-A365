@@ -61,8 +61,9 @@ SERVICE = "hermes-a365"
 _MACOS_NOT_FOUND = 44  # `security` returns 44 when the item doesn't exist
 
 # #19: bound every keychain subprocess. These run on a non-gateway runtime
-# credential read (the secrets provider). An un-timed `security`/`secret-tool` call that hangs
-# (locked keychain prompt, stuck D-Bus/gnome-keyring) could stall indefinitely.
+# credential read (the secrets provider). An un-timed `security`/`secret-tool`
+# call that hangs (locked keychain prompt, stuck D-Bus/gnome-keyring) could
+# stall indefinitely.
 # Lookup timeouts become provider misses; CLI writes/deletes fail cleanly.
 _BACKEND_TIMEOUT_SECONDS = 10.0
 

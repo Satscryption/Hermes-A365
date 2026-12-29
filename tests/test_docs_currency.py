@@ -432,9 +432,9 @@ def test_readme_operator_paths_and_public_helpers() -> None:
     assert "reference-only" in subcmd
     assert "internal helpers" not in subcmd.lower()
 
-    assert "Path A — profile env" in secrets
-    assert "extra.blueprint_client_secret" in secrets
-    assert "no fall-through to generated config" in secrets
+    assert "Gateway (compact chain):" in secrets
+    assert "A365_BLUEPRINT_CLIENT_SECRET" in secrets
+    assert "active Hermes profile only" in secrets
 
 
 def test_readme_bot_service_cli_create_and_verify_flags() -> None:
@@ -521,8 +521,8 @@ def test_readme_secrets_at_rest_s3() -> None:
     assert "stale plaintext" in section.lower()
     assert "newer keychain" in section.lower()
     assert "restart" in section.lower() or "reconnect" in section.lower()
-    assert "blueprint_client_secret" in section
-    assert "bf_client_secret" in section
+    assert "deprecated" in section.lower() and "extra" in section.lower()
+    assert "A365_BF_CLIENT_SECRET" in section
     assert "activity-bridge serve" in section and "verify" in section
     assert "a365.generated.config.json" in section
     for line in section.splitlines():
@@ -545,9 +545,13 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
         assert row in secrets, row
 
     assert (
-        "Selected profile env → `gateway.platforms.agent365` `extra` → `a365.generated.config.json`"
+        "| Gateway plugin | Path A blueprint | Active Hermes profile "
+        "`A365_BLUEPRINT_CLIENT_SECRET` only |"
     ) in secrets
-    assert "Selected profile env → `extra`" in secrets
+    assert (
+        "| Gateway plugin | Path B BF | Active Hermes profile "
+        "`A365_BF_CLIENT_SECRET` only |"
+    ) in secrets
     assert "a365.generated.config.json` only (not operator `.env`)" in secrets
     assert "Per-agent `~/.hermes/agents/<slug>/.env`" in secrets
 
@@ -622,7 +626,10 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "miss fails" in secrets.lower()
     assert "no provider lookup" in secrets.lower()
     assert "Gateway plaintext tiers (miss fails)" in secrets
-    assert "gateway `platforms.agent365.extra`" in security.lower()
+    assert (
+        "profile-scoped `a365_blueprint_client_secret` and `a365_bf_client_secret` only"
+        in security.lower()
+    )
     assert "serve keychain or provider" in security.lower()
     assert "on non-gateway runtimes, provider-backed null" in security.lower()
     readme_sec_lower = readme_security.lower()
@@ -631,11 +638,16 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert secrets_at_rest.strip().startswith("For `activity-bridge serve`")
     assert "Gateway (compact chain):" in secrets_at_rest
     rot_compact = re.sub(r"\s+", " ", rotation)
-    assert "wins over generated config for the gateway" in rot_compact
-    assert "extra.bf_client_secret" in rotation
+    assert "gateway reads only this scoped credential" in rot_compact
+    assert "A365_BF_CLIENT_SECRET" in rotation
+
+    assert (
+        "profile-scoped `A365_BLUEPRINT_CLIENT_SECRET` and `A365_BF_CLIENT_SECRET` only"
+        in security
+    )
 
     keychain_py = (ROOT / "src" / "hermes_a365" / "keychain.py").read_text()
-    assert "does not consult the keychain" in keychain_py.lower()
+    assert "adapter does not consult the keychain" in keychain_py.lower()
     secrets_provider_py = (ROOT / "src" / "hermes_a365" / "secrets_provider.py").read_text()
     assert "does **not** call this provider" in secrets_provider_py
     render_env_py = (ROOT / "src" / "hermes_a365" / "render_instance_env.py").read_text()

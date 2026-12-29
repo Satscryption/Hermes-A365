@@ -121,6 +121,8 @@ Required env vars (already populated by the wrapper's
 
 - `A365_TENANT_ID`
 - `A365_APP_ID`
+- `A365_BLUEPRINT_CLIENT_SECRET` (gateway Path A — provision through Hermes
+  credential settings for the active profile)
 - `AA_INSTANCE_ID`
 - `HERMES_BRIDGE_PORT` (optional listen port; see bind address below)
 - `A365_FILE_HOST_ALLOWLIST` (optional single-profile fallback for
@@ -136,6 +138,9 @@ Required env vars (already populated by the wrapper's
   Gateway fallback when the env var is unset: `extra.agent_identity_ids`
   (a comma-separated string or a list). The activity body is never a
   source for this list.
+
+Deprecated gateway `extra` credential keys (migration warning only, not read):
+`blueprint_client_secret`, `bf_client_secret`, `generated_config_path`.
 
 ## Multi-profile (`gateway.multiplex_profiles`)
 
