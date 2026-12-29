@@ -189,8 +189,9 @@ are documented limits and known issues for this release, not regressions.
   (`composeExtension/*`) are sibling-plugin lane, not Hermes-A365's.
 - **Plaintext on-disk secret on macOS / Linux.** DPAPI is Windows-only;
   on macOS / Linux the GA CLI writes the agent blueprint client secret
-  to `a365.generated.config.json` in plaintext. See [Security
-  model](#security-model). A keychain option for non-gateway runtimes is described under [Secrets at rest](#secrets-at-rest).
+  to `a365.generated.config.json` in plaintext. See [Security model](#security-model).
+  A keychain option for non-gateway runtimes is described under
+  [Secrets at rest](#secrets-at-rest).
 - **macOS 26 device-code prompt volume.** On macOS 26.x the GA `a365`
   CLI falls back to device-code per Entra-side mutation, so `register
   --apply --m365` hits ~10–12 prompts instead of 1–2. Documented in
@@ -597,7 +598,6 @@ hermes a365 publish --agent-name "Inbox Helper" \
     --tenant-id "<tenant-guid>" --aiteammate --apply
 
 # 8. Gateway (+ /healthz tunnel), then messaging endpoint (3978).
-set -a; . ~/.hermes/.env; . ~/.hermes/agents/inbox-helper/.env; set +a
 hermes gateway run   # optional --profile; gateway.standalone if refused
 hermes a365 activity-bridge update-endpoint \
     --agent-name "Inbox Helper" \
@@ -656,17 +656,12 @@ where possible. The `config.yaml` write is skipped when the
 agent365 stanza hasn't materially changed, keeping the file
 git-reviewable across wizard re-runs.
 
-After the wizard, source the profile `~/.hermes/.env` — that file is the
-sender allowlist for both the gateway and `activity-bridge serve` — and
-then the per-agent env for agent-scoped settings. Do not put a different
-`A365_ALLOWED_USERS` or `A365_ALLOW_ALL_USERS` in the per-agent file.
-Then start the gateway:
+After the wizard, start the gateway. The gateway reads sender policy from
+the active Hermes profile scope (the same keys Hermes surfaces from
+`~/.hermes/.env`), not from per-agent `~/.hermes/agents/<slug>/.env`
+files — those files never grant gateway access.
 
 ```bash
-set -a
-. ~/.hermes/.env
-. ~/.hermes/agents/<slug>/.env
-set +a
 hermes gateway run
 ```
 
@@ -696,16 +691,15 @@ confirm a **rendered client reply** in Teams or Copilot Chat for delivery proof.
 > and either `A365_ALLOW_ALL_USERS=true` (testing) or
 > `A365_ALLOWED_USERS=<csv>` (production) in `~/.hermes/.env`. Optional
 > `A365_ALLOW_CLIENT_BF_CHANNELS=true` opts into Direct Line / Web Chat /
-> emulator traffic (default off). That profile
-> file is the sender allowlist for both the gateway and `activity-bridge serve`.
-> A silent process adopts that file, so `serve` does not need the allowlist
-> exported when the keys are in `~/.hermes/.env`. A policy that exists only
-> in the process environment is refused by both, whether or not the profile
-> file exists. A disagreement between the file and the process is refused by
-> both. A different value in `~/.hermes/agents/<slug>/.env` is
-> refused at startup, including when the gateway has no slug and any agent
-> directory states a different policy. If neither file sets a policy, both
-> runtimes deny every end user. The profile file must be owner-only
+> emulator traffic (default off). The gateway enforces only those scoped
+> `A365_ALLOWED_USERS` / `A365_ALLOW_ALL_USERS` keys, cross-checked against
+> Hermes' profile secret snapshot for consistency. Process-only policy and a
+> snapshot disagreement are refused at gateway startup. **The gateway does not
+> read per-agent `~/.hermes/agents/<slug>/.env` for sender policy** — those
+> files never widen gateway access. `activity-bridge serve` still loads profile
+> and per-agent files and refuses a per-agent policy that disagrees with the
+> profile. If scoped sender policy is unset, the gateway denies every end user.
+> The profile `~/.hermes/.env` file must be owner-only
 > (`chmod 600`); a group- or world-readable file is refused without printing
 > its contents. Path B senders are matched by Entra object ID (`aadObjectId`).
 > Recommended (no Graph application permission): convert UPN/email entries

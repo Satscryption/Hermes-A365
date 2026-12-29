@@ -35,6 +35,15 @@ def _inbound_for_surface(surface: str, **kwargs: Any) -> dict[str, Any]:
     return inbound
 
 
+def _build_profile_secret_scope(home):  # type: ignore[no-untyped-def]
+    from hermes_a365._common import parse_env
+
+    path = Path(home) / ".env"
+    if not path.exists():
+        return {}
+    return parse_env(path.read_text())
+
+
 def _install_multiplex(monkeypatch: pytest.MonkeyPatch, *, active: bool) -> None:
     class UnscopedSecretError(RuntimeError):
         pass
@@ -43,7 +52,7 @@ def _install_multiplex(monkeypatch: pytest.MonkeyPatch, *, active: bool) -> None
     secret_scope.UnscopedSecretError = UnscopedSecretError
     secret_scope.get_secret = lambda name, default=None: os.environ.get(name, default)
     secret_scope.is_multiplex_active = lambda: active
-    secret_scope.build_profile_secret_scope = lambda _home: {}
+    secret_scope.build_profile_secret_scope = _build_profile_secret_scope
     agent_pkg = types.ModuleType("agent")
     agent_pkg.__path__ = []  # type: ignore[attr-defined]
     agent_pkg.secret_scope = secret_scope

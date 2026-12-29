@@ -1175,6 +1175,8 @@ class TestAdapterConstruction:
         secret_scope = types.ModuleType("agent.secret_scope")
         secret_scope.UnscopedSecretError = UnscopedSecretError
         secret_scope.get_secret = lambda name, default=None: scoped.get(name, default)
+        secret_scope.is_multiplex_active = lambda: False
+        secret_scope.build_profile_secret_scope = lambda _home: dict(scoped)
         agent_pkg = types.ModuleType("agent")
         agent_pkg.__path__ = []  # type: ignore[attr-defined]
         agent_pkg.secret_scope = secret_scope
@@ -35742,6 +35744,10 @@ class TestSenderAllowlistPathBStartupWarning:
         profile = home / ".env"
         profile.write_text(policy_text)
         profile.chmod(0o600)
+        for line in policy_text.splitlines():
+            if line.startswith(("A365_ALLOWED_USERS=", "A365_ALLOW_ALL_USERS=")):
+                key, _, value = line.partition("=")
+                monkeypatch.setenv(key, value.strip())
         agent_dir = home / "agents" / "test-agent"
         agent_dir.mkdir(parents=True)
         agent_env = agent_dir / ".env"
@@ -35813,9 +35819,11 @@ class TestSenderAllowlistAgreement:
         assert adapter._allow_all_users is False
         assert adapter._sender_allowlist_configured is True
 
-    def test_per_agent_disagreement_refuses_to_construct(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_gateway_ignores_per_agent_sender_policy_while_serve_refuses(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
+        from hermes_a365.activity_bridge import BridgeConfigError, load_bridge_config
+
         monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
         monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
         home = self._home(monkeypatch)
@@ -35824,10 +35832,22 @@ class TestSenderAllowlistAgreement:
             home / "agents" / "inbox-helper" / ".env",
             "A365_ALLOWED_USERS=user-b\nA365_TENANT_ID=t\n",
         )
-        from hermes_a365.activity_bridge import BridgeConfigError
-
+        generated = tmp_path / "a365.generated.config.json"
+        self._write(
+            generated,
+            '{"agentBlueprintId":"bp","agentBlueprintClientSecret":"sek"}\n',
+        )
+        adapter = adapter_mod.Agent365Adapter(
+            _StubPlatformConfig(extra={"slug": "inbox-helper"})
+        )
+        assert adapter._allowed_users == ("user-a",)
         with pytest.raises(BridgeConfigError, match="sender allowlists disagree"):
-            adapter_mod.Agent365Adapter(_StubPlatformConfig(extra={"slug": "inbox-helper"}))
+            load_bridge_config(
+                slug="inbox-helper",
+                webhook_url="https://hook.test/responder",
+                hermes_home=home,
+                generated_config_path=generated,
+            )
 
     def test_process_only_policy_is_refused_when_profile_file_exists(
         self, monkeypatch: pytest.MonkeyPatch
@@ -35839,7 +35859,7 @@ class TestSenderAllowlistAgreement:
         with pytest.raises(BridgeConfigError, match="does not state the process allowlist"):
             adapter_mod.Agent365Adapter(_StubPlatformConfig())
 
-    def test_unscoped_gateway_refuses_a_conflicting_per_agent_list(
+    def test_unscoped_gateway_ignores_conflicting_per_agent_list(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
@@ -35851,13 +35871,10 @@ class TestSenderAllowlistAgreement:
             home / "agents" / "inbox-helper" / ".env",
             "A365_ALLOWED_USERS=user-b\nA365_TENANT_ID=t\n",
         )
-        from hermes_a365.activity_bridge import BridgeConfigError
+        adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig(extra={}))
+        assert adapter._allowed_users == ("user-a",)
 
-        with pytest.raises(BridgeConfigError, match="sender allowlists disagree") as raised:
-            adapter_mod.Agent365Adapter(_StubPlatformConfig(extra={}))
-        assert "user-b" not in str(raised.value)
-
-    def test_symlinked_agent_dir_conflict_refuses_gateway_and_serve(
+    def test_symlinked_agent_dir_conflict_refuses_serve_not_gateway(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
         from hermes_a365.activity_bridge import BridgeConfigError, load_bridge_config
@@ -35881,31 +35898,17 @@ class TestSenderAllowlistAgreement:
             '{"agentBlueprintId":"bp","agentBlueprintClientSecret":"sek"}\n',
         )
 
-        def serve() -> str:
-            try:
-                load_bridge_config(
-                    slug="inbox-helper",
-                    webhook_url="https://hook.test/responder",
-                    hermes_home=home,
-                    generated_config_path=generated,
-                )
-            except BridgeConfigError as exc:
-                return str(exc)
-            raise AssertionError("serve accepted a conflicting symlinked agent env")
-
-        def gateway() -> str:
-            try:
-                adapter_mod.Agent365Adapter(_StubPlatformConfig(extra={}))
-            except BridgeConfigError as exc:
-                return str(exc)
-            raise AssertionError("gateway accepted a conflicting symlinked agent env")
-
-        serve_error = serve()
-        gateway_error = gateway()
-        assert serve_error == gateway_error
-        assert "sender allowlists disagree" in serve_error
-        assert "user-a" not in serve_error
-        assert "user-b" not in serve_error
+        with pytest.raises(BridgeConfigError, match="sender allowlists disagree") as raised:
+            load_bridge_config(
+                slug="inbox-helper",
+                webhook_url="https://hook.test/responder",
+                hermes_home=home,
+                generated_config_path=generated,
+            )
+        assert "user-a" not in str(raised.value)
+        assert "user-b" not in str(raised.value)
+        adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig(extra={}))
+        assert adapter._allowed_users == ("user-a",)
 
     def test_hermes_allow_cannot_widen_the_shared_policy(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
@@ -35955,7 +35958,7 @@ class TestSenderAllowlistAgreement:
     def test_gateway_and_serve_resolve_the_same_matrix(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        """One profile drives both runtimes. Refusal text matches too."""
+        """Gateway scoped policy vs serve file loaders; shared refusal cases align."""
         import httpx
         from fastapi.testclient import TestClient
 
@@ -35966,62 +35969,71 @@ class TestSenderAllowlistAgreement:
         )
 
         tenant = "2699fca3-dac6-40a2-bcea-62ce05e2ee9b"
+        deny_all = ("allow", (), False, False)
         cases = [
             {
                 "name": "neither file nor process",
                 "process": {},
                 "profile": None,
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("allow", (), False, False),
+                "serve_expect": deny_all,
+                "gateway_expect": deny_all,
             },
             {
                 "name": "file and process list",
                 "process": {"A365_ALLOWED_USERS": "user-a,user-b"},
                 "profile": "A365_ALLOWED_USERS=User-A, user-b\n",
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("allow", ("user-a", "user-b"), False, True),
+                "serve_expect": ("allow", ("user-a", "user-b"), False, True),
+                "gateway_expect": ("allow", ("user-a", "user-b"), False, True),
             },
             {
                 "name": "file present process absent",
                 "process": {},
                 "profile": "A365_ALLOWED_USERS=user-a\n",
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("allow", ("user-a",), False, True),
+                "serve_expect": ("allow", ("user-a",), False, True),
+                "gateway_expect": deny_all,
             },
             {
                 "name": "file absent process set",
                 "process": {"A365_ALLOW_ALL_USERS": "true"},
                 "profile": None,
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("refuse", "does not state the process allowlist"),
+                "serve_expect": ("refuse", "does not state the process allowlist"),
+                "gateway_expect": ("refuse", "does not state the process allowlist"),
             },
             {
                 "name": "empty file process set",
                 "process": {"A365_ALLOWED_USERS": "user-a"},
                 "profile": "",
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("refuse", "does not state the process allowlist"),
+                "serve_expect": ("refuse", "does not state the process allowlist"),
+                "gateway_expect": ("refuse", "does not state the process allowlist"),
             },
             {
                 "name": "file and process disagree",
                 "process": {"A365_ALLOWED_USERS": "user-a"},
                 "profile": "A365_ALLOW_ALL_USERS=true\n",
                 "agent": f"A365_TENANT_ID={tenant}\n",
-                "expect": ("refuse", "process allowlist disagree"),
+                "serve_expect": ("refuse", "process allowlist disagree"),
+                "gateway_expect": ("refuse", "process allowlist disagree"),
             },
             {
                 "name": "agent disagrees",
                 "process": {"A365_ALLOWED_USERS": "user-a"},
                 "profile": "A365_ALLOWED_USERS=user-a\n",
                 "agent": f"A365_TENANT_ID={tenant}\nA365_ALLOWED_USERS=user-b\n",
-                "expect": ("refuse", "sender allowlists disagree"),
+                "serve_expect": ("refuse", "sender allowlists disagree"),
+                "gateway_expect": ("allow", ("user-a",), False, True),
             },
             {
                 "name": "agent matches",
                 "process": {"A365_ALLOW_ALL_USERS": "true"},
                 "profile": "A365_ALLOW_ALL_USERS=true\n",
                 "agent": f"A365_TENANT_ID={tenant}\nA365_ALLOW_ALL_USERS=yes\n",
-                "expect": ("allow", (), True, True),
+                "serve_expect": ("allow", (), True, True),
+                "gateway_expect": ("allow", (), True, True),
             },
             {
                 "name": "unscoped gateway sees the conflicting agent",
@@ -36029,11 +36041,20 @@ class TestSenderAllowlistAgreement:
                 "profile": "A365_ALLOWED_USERS=user-a\n",
                 "agent": f"A365_TENANT_ID={tenant}\nA365_ALLOWED_USERS=user-b\n",
                 "gateway_slug": None,
-                "expect": ("refuse", "sender allowlists disagree"),
+                "serve_expect": ("refuse", "sender allowlists disagree"),
+                "gateway_expect": ("allow", ("user-a",), False, True),
             },
         ]
 
-        def outcome(case: dict[str, Any]) -> tuple[Any, ...]:
+        def _assert_policy(result: tuple[Any, ...], expect: tuple[Any, ...], label: str) -> None:
+            if expect[0] == "refuse":
+                assert result[0] == "refuse", label
+                assert expect[1] in result[1], label
+                assert "user-a" not in result[1] and "user-b" not in result[1]
+            else:
+                assert result == expect, label
+
+        for case in cases:
             home = tmp_path / case["name"].replace(" ", "-")
             monkeypatch.delenv("A365_ALLOWED_USERS", raising=False)
             monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
@@ -36052,58 +36073,43 @@ class TestSenderAllowlistAgreement:
             hermes_constants.get_hermes_home = lambda bound=home: bound
             monkeypatch.setitem(sys.modules, "hermes_constants", hermes_constants)
 
-            def serve() -> tuple[Any, ...]:
-                try:
-                    cfg = load_bridge_config(
-                        slug="inbox-helper",
-                        webhook_url="https://hook.test/responder",
-                        hermes_home=home,
-                        generated_config_path=generated,
-                        skip_jwt_validation=True,
-                    )
-                except BridgeConfigError as exc:
-                    return ("refuse", str(exc))
-                return (
+            try:
+                cfg = load_bridge_config(
+                    slug="inbox-helper",
+                    webhook_url="https://hook.test/responder",
+                    hermes_home=home,
+                    generated_config_path=generated,
+                    skip_jwt_validation=True,
+                )
+                serve_result: tuple[Any, ...] = (
                     "allow",
                     cfg.allowed_users,
                     cfg.allow_all_users,
                     cfg.sender_allowlist_configured,
                 )
+            except BridgeConfigError as exc:
+                serve_result = ("refuse", str(exc))
+            _assert_policy(serve_result, case["serve_expect"], f"{case['name']} serve")
 
-            def gateway() -> tuple[Any, ...]:
-                extra: dict[str, Any] = {}
-                if case.get("gateway_slug", "inbox-helper") is not None:
-                    extra["slug"] = case.get("gateway_slug", "inbox-helper")
-                try:
-                    adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig(extra=extra))
-                except BridgeConfigError as exc:
-                    return ("refuse", str(exc))
-                return (
+            extra: dict[str, Any] = {}
+            if case.get("gateway_slug", "inbox-helper") is not None:
+                extra["slug"] = case.get("gateway_slug", "inbox-helper")
+            try:
+                gw_adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig(extra=extra))
+                gateway_result: tuple[Any, ...] = (
                     "allow",
-                    adapter._allowed_users,
-                    adapter._allow_all_users,
-                    adapter._sender_allowlist_configured,
+                    gw_adapter._allowed_users,
+                    gw_adapter._allow_all_users,
+                    gw_adapter._sender_allowlist_configured,
                 )
+            except BridgeConfigError as exc:
+                gateway_result = ("refuse", str(exc))
+            _assert_policy(gateway_result, case["gateway_expect"], f"{case['name']} gateway")
 
-            serve_result = serve()
-            gateway_result = gateway()
-            assert serve_result == gateway_result, case["name"]
-            return serve_result
-
-        for case in cases:
-            result = outcome(case)
-            expect = case["expect"]
-            if expect[0] == "refuse":
-                assert result[0] == "refuse", case["name"]
-                assert expect[1] in result[1], case["name"]
-                assert "user-a" not in result[1] and "user-b" not in result[1]
-            else:
-                assert result == expect, case["name"]
-
-        # HTTP admission from the profile file with a silent process.
+        # HTTP admission with scoped gateway policy matching the profile file.
         home = tmp_path / "http"
         monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
-        monkeypatch.delenv("A365_ALLOWED_USERS", raising=False)
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-allowed")
         monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
         monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
         monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "fake-secret")
@@ -36191,6 +36197,199 @@ class TestSenderAllowlistAgreement:
         assert admitted_response.status_code == 200
         assert adapter._handled_events
 
+    def test_gateway_policy_uses_only_hermes_scoped_values(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from unittest.mock import patch
+
+        from fastapi.testclient import TestClient
+
+        from hermes_a365.activity_bridge import BridgeConfigError, load_bridge_config
+
+        home = self._home(monkeypatch)
+        generated = tmp_path / "gen.json"
+        self._write(
+            generated,
+            '{"agentBlueprintId":"bp","agentBlueprintClientSecret":"sek"}\n',
+        )
+        allowed = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
+        monkeypatch.setenv("A365_ALLOWED_USERS", allowed)
+        monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+        monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "fake-secret")
+        self._write(home / ".env", f"A365_ALLOWED_USERS={allowed}\n")
+        self._write(
+            home / "agents" / "inbox-helper" / ".env",
+            "A365_ALLOWED_USERS=other-user\nA365_TENANT_ID=t\n",
+        )
+        bridge = adapter_mod._import_bridge()
+
+        def _trap(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("gateway must not load sender policy from bridge files")
+
+        with (
+            patch.object(bridge, "load_profile_env", side_effect=_trap),
+            patch.object(bridge, "load_agent_env", side_effect=_trap),
+            patch.object(bridge, "_agent_envs_for_sender_policy", side_effect=_trap),
+            patch.object(bridge, "resolve_runtime_sender_allowlist", side_effect=_trap),
+            patch.object(bridge, "resolve_allow_client_bf_channels", side_effect=_trap),
+        ):
+            adapter = adapter_mod.Agent365Adapter(
+                _StubPlatformConfig(
+                    extra={
+                        "slug": "inbox-helper",
+                        "conversations_path": str(tmp_path / "conversations.json"),
+                    }
+                )
+            )
+        assert adapter._allowed_users == (allowed,)
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        adapter._is_sender_authorized = lambda *_args: True
+        client = TestClient(adapter.build_app())
+        denied = _make_inbound()
+        denied["from"] = {"id": "intruder", "name": "Intruder"}
+        admitted = _make_inbound()
+        admitted["from"] = {"id": allowed, "name": "Listed"}
+        assert client.post(
+            "/api/messages", json=denied, headers={"Authorization": "Bearer a.b.c"}
+        ).status_code == 403
+        assert client.post(
+            "/api/messages", json=admitted, headers={"Authorization": "Bearer a.b.c"}
+        ).status_code == 200
+
+        with pytest.raises(BridgeConfigError, match="sender allowlists disagree"):
+            load_bridge_config(
+                slug="inbox-helper",
+                webhook_url="https://hook.test/responder",
+                hermes_home=home,
+                generated_config_path=generated,
+            )
+
+    def test_snapshot_policy_without_scoped_grant_stays_deny_all(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
+        monkeypatch.delenv("A365_ALLOWED_USERS", raising=False)
+        self._write(self._home(monkeypatch) / ".env", "A365_ALLOWED_USERS=user-a\n")
+        adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        assert adapter._allowed_users == ()
+        assert adapter._sender_allowlist_configured is False
+
+    def test_multiplex_scope_miss_ignores_process_env_for_policy_and_client_bf(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        class UnscopedSecretError(RuntimeError):
+            pass
+
+        secret_scope = sys.modules["agent.secret_scope"]
+        secret_scope.UnscopedSecretError = UnscopedSecretError
+        secret_scope.get_secret = lambda *_a, **_k: (_ for _ in ()).throw(
+            UnscopedSecretError()
+        )
+        secret_scope.is_multiplex_active = lambda: True
+        secret_scope.build_profile_secret_scope = lambda _home: {}
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        monkeypatch.setenv("A365_ALLOW_CLIENT_BF_CHANNELS", "true")
+        adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        assert adapter._allowed_users == ()
+        assert adapter._allow_client_bf_channels is False
+
+    def test_missing_snapshot_api_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        monkeypatch.delattr(secret_scope, "build_profile_secret_scope", raising=False)
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+        with pytest.raises(adapter_mod.HermesCredentialSdkUnavailableError):
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+
+    def test_build_profile_secret_scope_failure_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        secret_scope.build_profile_secret_scope = lambda _home: (_ for _ in ()).throw(
+            RuntimeError("boom")
+        )
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+        from hermes_a365.activity_bridge import BridgeConfigError
+
+        with pytest.raises(BridgeConfigError, match="secret scope could not be built") as raised:
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        import traceback
+
+        tb = "".join(
+            traceback.format_exception(
+                type(raised.value), raised.value, raised.value.__traceback__
+            )
+        )
+        assert "boom" not in tb
+
+    def test_non_mapping_secret_scope_snapshot_fails_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        secret_scope.build_profile_secret_scope = lambda _home: None
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+        from hermes_a365.activity_bridge import BridgeConfigError
+
+        with pytest.raises(BridgeConfigError, match="secret scope could not be built"):
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+
+    def test_secret_scope_home_verify_failure_suppresses_cause(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        home = self._home(monkeypatch)
+        secret_scope = sys.modules["agent.secret_scope"]
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(home / ".env", "A365_ALLOWED_USERS=user-a\n")
+
+        def _boom() -> str:
+            raise RuntimeError("home-boom")
+
+        secret_scope.current_secret_scope_home = _boom
+        from hermes_a365.activity_bridge import BridgeConfigError
+
+        with pytest.raises(
+            BridgeConfigError, match="secret scope home could not be verified"
+        ) as raised:
+            adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        import traceback
+
+        tb = "".join(
+            traceback.format_exception(
+                type(raised.value), raised.value, raised.value.__traceback__
+            )
+        )
+        assert "home-boom" not in tb
+
+    def test_client_bf_channel_opt_in_only_from_scope_or_extra(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("A365_ALLOW_CLIENT_BF_CHANNELS", raising=False)
+        monkeypatch.setenv("A365_ALLOWED_USERS", "user-a")
+        self._write(
+            self._home(monkeypatch) / ".env",
+            "A365_ALLOWED_USERS=user-a\nA365_ALLOW_CLIENT_BF_CHANNELS=true\n",
+        )
+        adapter = adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        assert adapter._allow_client_bf_channels is False
+        adapter_extra = adapter_mod.Agent365Adapter(
+            _StubPlatformConfig(extra={"allow_client_bf_channels": True})
+        )
+        assert adapter_extra._allow_client_bf_channels is True
+        monkeypatch.setenv("A365_ALLOW_CLIENT_BF_CHANNELS", "true")
+        adapter_scoped = adapter_mod.Agent365Adapter(_StubPlatformConfig())
+        assert adapter_scoped._allow_client_bf_channels is True
+
     @pytest.mark.parametrize(
         ("listed_key", "listed_value"),
         [
@@ -36215,7 +36414,7 @@ class TestSenderAllowlistAgreement:
         opaque = "29:opaque-paired"
         intruder = "29:opaque-intruder"
         monkeypatch.delenv("A365_ALLOW_ALL_USERS", raising=False)
-        monkeypatch.delenv("A365_ALLOWED_USERS", raising=False)
+        monkeypatch.setenv("A365_ALLOWED_USERS", listed_value)
         monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
         monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
         monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "fake-secret")
