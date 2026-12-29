@@ -46,13 +46,12 @@ secret fields, and OS keychain entries do **not** feed the gateway adapter.
 
 ### Standalone ``activity-bridge serve`` / ``verify``
 
-1. Update ``agentBlueprintClientSecret`` in ``a365.generated.config.json`` when
-   that file is your serve anchor (Path A reads generated config, not operator
-   ``.env``).
-2. Optionally mirror the value in the profile ``.env`` for non-gateway runtimes
-   that load it; otherwise use the #19 secrets provider when generated config has
-   no value.
-3. Restart ``activity-bridge serve`` or re-run ``verify``.
+1. Update ``agentBlueprintClientSecret`` in ``a365.generated.config.json``. If
+   you keep this secret in the #19 secrets provider instead, store the new value
+   there and leave the generated-config value empty.
+2. Restart ``activity-bridge serve`` or re-run ``verify``.
+
+For either procedure, remove superseded Entra password entries after traffic succeeds.
 
 ## Path B Bot Framework client secret
 
@@ -77,12 +76,16 @@ YAML ``extra`` BF secrets and keychain do not feed the gateway.
 
 ### Standalone ``activity-bridge serve`` / ``verify``
 
-1. Put the rotated secret in the per-agent ``~/.hermes/agents/<slug>/.env``
-   (``A365_BF_CLIENT_SECRET``), or in the profile ``.env`` when that is your
-   standalone anchor.
-2. Where configured, the #19 secrets provider tier still applies on miss for
-   non-gateway runtimes.
-3. Remove superseded Entra password entries after traffic succeeds.
+1. Write ``A365_BF_CLIENT_SECRET`` to the per-agent
+   ``~/.hermes/agents/<slug>/.env``. If you keep this secret in the #19 secrets
+   provider instead, store the new value there and leave the per-agent value empty.
+2. Restart ``activity-bridge serve`` or re-run ``verify``.
+
+A later ``hermes a365 instance create --apply`` copies ``A365_BF_CLIENT_SECRET``
+from the profile ``.env`` into the per-agent file, so keep both in step if you
+re-run it.
+
+For either procedure, remove superseded Entra password entries after traffic succeeds.
 
 ## Verification
 
@@ -93,8 +96,8 @@ hermes-a365 status --human --agent-name <slug>
 
 JSON output includes ``end_date_time`` and ``days_remaining`` for monitored apps.
 On Linux hosts without ``secret-tool``, doctor judges gateway credential coverage
-**only** from the active Hermes profile ``.env`` (not generated config, YAML
-``extra``, or keychain).
+using only secrets in the active Hermes profile ``.env`` (not generated config,
+YAML ``extra`` secrets, or keychain). Tenant and app IDs may still come from ``extra``.
 
 ## Related issues
 

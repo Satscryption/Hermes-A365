@@ -4,8 +4,8 @@ Pure local config-file writer. No cloud step. The server-side agent
 identity is created by ``a365 setup blueprint`` (driven by
 ``hermes a365 register``); this command only produces the ``.env``
 file that non-gateway consumers read for slug / owner / business-hours
-metadata — chiefly standalone ``activity-bridge serve`` (not the gateway adapter;
-which never reads per-agent ``.env`` files).
+metadata, chiefly standalone ``activity-bridge serve``. The gateway adapter
+never reads per-agent ``.env`` files.
 
 Inherits required values (``A365_APP_ID``, ``A365_TENANT_ID``) from
 ``~/.hermes/.env``. An existing ``AA_INSTANCE_ID`` in the agent .env is

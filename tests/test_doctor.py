@@ -2008,33 +2008,42 @@ class TestLinuxPlaintextCoverageControlsReadiness:
         work = tmp_path / "gw-cwd"
         work.mkdir(exist_ok=True)
         gen = work / "a365.generated.config.json"
-        _write_mode(gen, _generated_json())
         _write_mode(
             _linux_home / ".env",
             f"A365_TENANT_ID={_T1_TENANT}\nA365_APP_ID={_T1_APP}\n",
         )
         extra: dict[str, object] | None = None
-        if secret_source == "yaml_extra_blueprint_secret":
+        if secret_source == "generated_cwd_default":
+            _write_mode(gen, _generated_json())
+        elif secret_source == "yaml_extra_blueprint_secret":
             extra = {"blueprint_client_secret": _T1_BP_SECRET}
         _write_mode(_linux_home / "config.yaml", _agent365_config(extra=extra))
 
-        real_read_text = Path.read_text
-
-        def _guard_read_text(self: Path, *args: object, **kwargs: object) -> str:
-            if self.resolve() == gen.resolve():
-                raise AssertionError("generated config must not be opened for gateway coverage")
-            return real_read_text(self, *args, **kwargs)  # type: ignore[arg-type]
-
-        doctor_src = (Path(__file__).resolve().parents[1] / "src/hermes_a365/doctor.py").read_text()
-        assert "load_generated_config" not in doctor_src
-        assert "_selected_generated_config_path" not in doctor_src
-
-        with patch.object(Path, "read_text", _guard_read_text):
+        monkeypatch.setenv("HERMES_HOME", str(_linux_home))
+        monkeypatch.chdir(work)
+        for key in _DOCTOR_CRED_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        with (
+            patch("hermes_a365.doctor.sys.platform", "linux"),
+            patch("hermes_a365.doctor.shutil.which", return_value=None),
+        ):
             assert _gateway_has_plaintext_secret_coverage() is False
-            report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
+
+        report = _run_linux_keychain_report(monkeypatch, _linux_home, cwd=work)
         kc = _keychain_probe(report)
         assert kc.state == "error"
         assert kc.detail == _KEYCHAIN_MISSING_SECRET_TOOL_DETAIL
+
+        _write_mode(_linux_home / ".env", _path_a_profile())
+        monkeypatch.setenv("HERMES_HOME", str(_linux_home))
+        monkeypatch.chdir(work)
+        for key in _DOCTOR_CRED_ENV_KEYS:
+            monkeypatch.delenv(key, raising=False)
+        with (
+            patch("hermes_a365.doctor.sys.platform", "linux"),
+            patch("hermes_a365.doctor.shutil.which", return_value=None),
+        ):
+            assert _gateway_has_plaintext_secret_coverage() is True
 
     def test_sibling_home_secrets_do_not_cover_active_home(
         self, _linux_home: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path

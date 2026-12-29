@@ -767,7 +767,9 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "not the gateway adapter" in render_env_py.lower()
     instance_create_py = (ROOT / "src" / "hermes_a365" / "instance_create.py").read_text()
     assert "non-gateway consumers" in instance_create_py
-    assert "not the gateway adapter" in instance_create_py.lower()
+    assert "chiefly standalone ``activity-bridge serve``" in instance_create_py
+    assert "The gateway adapter" in instance_create_py
+    assert "never reads per-agent ``.env`` files" in instance_create_py
     doctor_py = (ROOT / "src" / "hermes_a365" / "doctor.py").read_text()
     assert "gateway credentials are present in the Hermes profile `.env`" in doctor_py
     assert "coverage is judged only from the profile `.env`" in doctor_py
@@ -775,6 +777,27 @@ def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
     assert "### Gateway (Hermes plugin)" in rotation
     assert "Standalone ``activity-bridge serve``" in rotation
     assert "judges gateway credential coverage" in rotation
+    assert "using only secrets in the active Hermes profile" in rotation
+    assert "Tenant and app IDs may still come from ``extra``" in rotation
+    restart_step = "Restart ``activity-bridge serve`` or re-run ``verify``"
+    cleanup = "remove superseded Entra password entries after traffic succeeds"
+    blueprint_standalone = rotation.split(
+        "## Blueprint (agent identity) client secret", 1
+    )[1].split("## Path B Bot Framework client secret", 1)[0]
+    path_b_standalone = rotation.split("## Path B Bot Framework client secret", 1)[1].split(
+        "## Verification", 1
+    )[0]
+    serve_profile_banned = (
+        "when that is your standalone anchor",
+        "mirror the value in the profile",
+    )
+    for standalone in (blueprint_standalone, path_b_standalone):
+        assert restart_step in standalone
+        assert cleanup in standalone
+        for phrase in serve_profile_banned:
+            assert phrase not in standalone
+    assert rotation.endswith("\n")
+    assert not rotation.endswith("\n\n")
     activity_bridge_py = (ROOT / "src" / "hermes_a365" / "activity_bridge.py").read_text()
     assert "activity-bridge serve uses" in activity_bridge_py
 
