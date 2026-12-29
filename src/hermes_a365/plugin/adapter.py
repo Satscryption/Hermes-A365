@@ -16849,24 +16849,11 @@ def _detect_drift(
     drift: list[dict[str, Any]] = []
     home_dir = home if home is not None else _Path.home()
     profile_home = hermes_home if hermes_home is not None else home_dir / ".hermes"
-    operator_env = profile_home / ".env"
     agents_dir = profile_home / "agents"
     a365_config = home_dir / "a365.config.json"
 
     # Helpers — kept inline so this function has no module-level deps
     # that could fail at gateway-load time.
-    def _read_env(path: _Path) -> dict[str, str]:
-        if not path.is_file():
-            return {}
-        out: dict[str, str] = {}
-        for raw in path.read_text().splitlines():
-            line = raw.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, _, v = line.partition("=")
-            out[k.strip()] = v.strip().strip('"').strip("'")
-        return out
-
     def _load_yaml_config() -> dict[str, Any] | None:
         if config is not None:
             return config
@@ -16886,7 +16873,6 @@ def _detect_drift(
         except (OSError, _json.JSONDecodeError):
             return None
 
-    env_vars = _read_env(operator_env)
     cfg = _load_yaml_config() or {}
     stanza = (
         cfg.get("gateway", {}).get("platforms", {}).get("agent365", {})
@@ -16895,34 +16881,7 @@ def _detect_drift(
     )
     extra = stanza.get("extra", {}) if isinstance(stanza, dict) else {}
 
-    # 1. Stale A365_APP_ID — operator .env vs the latest generated
-    #    config's agentBlueprintId. Indicates a prior register's
-    #    output never propagated into the bootstrap env, so the
-    #    bridge would authenticate against the wrong app.
-    generated_path_hint = (
-        env_vars.get("A365_GENERATED_CONFIG_PATH")
-        or extra.get("generated_config_path")
-        or str(home_dir / "a365.generated.config.json")
-    )
-    generated = _load_json(_Path(generated_path_hint)) or {}
-    env_app = env_vars.get("A365_APP_ID", "")
-    gen_app = str(generated.get("agentBlueprintId") or "")
-    if env_app and gen_app and env_app != gen_app:
-        drift.append(
-            {
-                "key": "app_id_stale",
-                "message": (
-                    f"A365_APP_ID in ~/.hermes/.env is {env_app[:8]}… but "
-                    f"{generated_path_hint} carries {gen_app[:8]}… — "
-                    "operator .env is stale (a prior register's output didn't propagate)."
-                ),
-                # interactive_setup's regular flow re-reads the
-                # generated config + saves, so no auto-fixer needed.
-                "fixer": None,
-            }
-        )
-
-    # 2. Slug mismatch — config.yaml stanza references a slug that
+    # 1. Slug mismatch — config.yaml stanza references a slug that
     #    isn't present under ~/.hermes/agents/. Indicates the platform
     #    block survived a tenant change.
     stanza_slug = extra.get("slug")
@@ -16941,7 +16900,7 @@ def _detect_drift(
             }
         )
 
-    # 3. ~/a365.config.json sweep collateral — missing or empty
+    # 2. ~/a365.config.json sweep collateral — missing or empty
     #    tenantId / clientAppId. Causes `update-endpoint --apply`
     #    to exit early with config-validation errors.
     cfg_json = _load_json(a365_config) if a365_config.is_file() else None
@@ -16971,7 +16930,7 @@ def _detect_drift(
             pass
 
     if needs_reseed:
-        target_tenant = detected_tenant or env_vars.get("A365_TENANT_ID", "")
+        target_tenant = detected_tenant
 
         def _reseed() -> None:
             cur = _load_json(a365_config) or {}
@@ -16993,83 +16952,6 @@ def _detect_drift(
                 "fixer": _reseed if (target_tenant and a365_config.is_file()) else None,
             }
         )
-
-    # Slice 19r-bis (#25). 5. XDG symlink for the generated config.
-    #    The GA `a365` CLI reads ~/.config/a365/a365.generated.config.json
-    #    and does NOT honour A365_GENERATED_CONFIG_PATH. If our generated
-    #    config lives elsewhere, the XDG path must symlink to it or
-    #    `a365 publish` fails with "agentBlueprintId missing".
-    target_path = _Path(generated_path_hint)
-    xdg_path = _xdg_generated_config_path(home_dir)
-    if target_path.is_file() and target_path.resolve() != xdg_path.absolute():
-
-        def _fix_xdg() -> None:
-            _ensure_xdg_generated_config_symlink(target_path, home=home_dir)
-
-        if not xdg_path.exists() and not xdg_path.is_symlink():
-            drift.append(
-                {
-                    "key": "xdg_symlink_missing",
-                    "message": (
-                        f"GA `a365` CLI expects {xdg_path} but it's missing; "
-                        f"your generated config lives at {target_path}. "
-                        "`a365 publish` will fail with 'agentBlueprintId missing'."
-                    ),
-                    "fixer": _fix_xdg,
-                }
-            )
-        elif xdg_path.is_symlink():
-            try:
-                current = xdg_path.readlink()
-                current_abs = current if current.is_absolute() else xdg_path.parent / current
-                if current_abs.resolve() != target_path.resolve():
-                    drift.append(
-                        {
-                            "key": "xdg_symlink_wrong_target",
-                            "message": (
-                                f"{xdg_path} symlinks to {current_abs} but your generated "
-                                f"config lives at {target_path}. The GA CLI may read stale data."
-                            ),
-                            "fixer": _fix_xdg,
-                        }
-                    )
-            except OSError:
-                pass
-        # If xdg_path is a real (non-symlink) file, we don't flag drift
-        # — the operator may have deliberately seeded it. Surface in
-        # doctor instead if needed.
-
-    # 4. generated_config_path in config.yaml stanza is unreachable
-    #    or has an empty blueprint id. Indicates the stanza was
-    #    written before the file was emitted (or pointed at a
-    #    superseded path).
-    stanza_gpath = extra.get("generated_config_path")
-    if stanza_gpath:
-        gp = _Path(stanza_gpath)
-        if not gp.is_file():
-            drift.append(
-                {
-                    "key": "generated_config_missing",
-                    "message": (
-                        f"config.yaml generated_config_path={stanza_gpath} doesn't exist — "
-                        "stanza points at a superseded path or register never wrote it."
-                    ),
-                    "fixer": None,
-                }
-            )
-        else:
-            gen_at_stanza = _load_json(gp) or {}
-            if not gen_at_stanza.get("agentBlueprintId"):
-                drift.append(
-                    {
-                        "key": "generated_config_blank",
-                        "message": (
-                            f"{stanza_gpath} exists but agentBlueprintId is empty — "
-                            "register apply must have failed or this is a stale empty seed."
-                        ),
-                        "fixer": None,
-                    }
-                )
 
     return drift
 
