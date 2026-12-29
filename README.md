@@ -952,8 +952,9 @@ Closures from v0.7.3 on are recorded per release in [CHANGELOG.md](CHANGELOG.md)
   sends on a Path B target) was validated on the v0.7.5 live walk
   ([#67](../../issues/67)).
 - ~~#25~~ — Setup wizard XDG symlink gap. **Closed 2026-05-12**
-  in v0.4.0 (slice 19r-bis). The setup wizard no longer creates or
-  repairs a symlink at `~/.config/a365/a365.generated.config.json`.
+  in v0.4.0 (slice 19r-bis), which made the wizard create / repair a
+  symlink at `~/.config/a365/a365.generated.config.json`. The current
+  setup wizard no longer creates, repairs or retargets that symlink.
 - ~~#24~~ — Custom Engine Agent publish path for Copilot Chat
   surface. **Closed 2026-05-12** in v0.4.0 (slice 19u-a).
   `hermes a365 publish --copilot-chat` opened the Copilot Chat manifest
