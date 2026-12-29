@@ -697,10 +697,11 @@ class TestDetectDrift:
         watched: set[Path] = {profile_env, default_gen, stanza_gen}
 
         def _normalize(p: os.PathLike[str] | str | bytes) -> Path:
+            decoded = os.fsdecode(os.fspath(p))
             try:
-                return Path(os.fspath(p)).resolve()
+                return Path(decoded).resolve()
             except (OSError, TypeError, ValueError):
-                return Path(os.fspath(p))
+                return Path(decoded)
 
         watched_resolved = {_normalize(w) for w in watched}
 
@@ -749,30 +750,71 @@ class TestDetectDrift:
             _guard_path(_normalize(path), "open")
             return original_os_open(path, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "read_text", guarded_read_text)
-        monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
-        monkeypatch.setattr(Path, "open", guarded_path_open)
-        monkeypatch.setattr(builtins, "open", guarded_open)
-        monkeypatch.setattr(io, "open", guarded_io_open)
-        monkeypatch.setattr(os, "open", guarded_os_open)
         monkeypatch.setattr(
             "subprocess.run",
             MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="")),
         )
 
         trap_probe = profile_env
-        with pytest.raises(AssertionError):
-            trap_probe.read_text()
-        with pytest.raises(AssertionError):
-            trap_probe.read_bytes()
-        with pytest.raises(AssertionError), trap_probe.open():
-            pass
-        with pytest.raises(AssertionError), builtins.open(trap_probe):
-            pass
-        with pytest.raises(AssertionError), io.open(trap_probe):  # noqa: UP020
-            pass
-        with pytest.raises(AssertionError):
-            os.open(trap_probe)
+        drift_guard = "_detect_drift must not"
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(Path, "read_text", guarded_read_text)
+            with pytest.raises(AssertionError, match=drift_guard):
+                trap_probe.read_text()
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(Path, "read_bytes", guarded_read_bytes)
+            with pytest.raises(AssertionError, match=drift_guard):
+                trap_probe.read_bytes()
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(Path, "open", guarded_path_open)
+            with pytest.raises(AssertionError, match=drift_guard), trap_probe.open():
+                pass
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(builtins, "open", guarded_open)
+            with pytest.raises(AssertionError, match=drift_guard), builtins.open(trap_probe):
+                pass
+            with pytest.raises(AssertionError, match=drift_guard), builtins.open(
+                os.fsencode(trap_probe)
+            ):
+                pass
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(io, "open", guarded_io_open)
+            with pytest.raises(AssertionError, match=drift_guard), io.open(trap_probe):  # noqa: UP020
+                pass
+
+        with monkeypatch.context() as isolated:
+            isolated.setattr(os, "open", guarded_os_open)
+            with pytest.raises(AssertionError, match=drift_guard):
+                os.open(trap_probe, os.O_RDONLY)
+            with pytest.raises(AssertionError, match=drift_guard):
+                os.open(os.fsencode(trap_probe), os.O_RDONLY)
+
+        monkeypatch.setattr(Path, "read_text", guarded_read_text)
+        monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+        monkeypatch.setattr(Path, "open", guarded_path_open)
+        monkeypatch.setattr(builtins, "open", guarded_open)
+        monkeypatch.setattr(io, "open", guarded_io_open)
+        monkeypatch.setattr(os, "open", guarded_os_open)
+
+        assert Path.read_text is guarded_read_text
+        assert Path.read_bytes is guarded_read_bytes
+        assert Path.open is guarded_path_open
+        assert builtins.open is guarded_open
+        assert io.open is guarded_io_open
+        assert os.open is guarded_os_open
+
+        unwatched_bytes_file = tmp_path / "unwatched-bytes-probe.txt"
+        unwatched_bytes_file.write_text("ok", encoding="utf-8")
+        unwatched_bytes = os.fsencode(unwatched_bytes_file)
+        with builtins.open(unwatched_bytes, encoding="utf-8") as handle:
+            assert handle.read() == "ok"
+        fd = os.open(unwatched_bytes, os.O_RDONLY)
+        os.close(fd)
 
         drift = adapter_mod._detect_drift(home=home, config=cfg)
         keys = [d["key"] for d in drift]
