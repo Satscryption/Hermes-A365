@@ -663,6 +663,8 @@ class TestDetectDrift:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import builtins
+        import io
+        import os
 
         home = tmp_path
         profile_env = home / ".hermes" / ".env"
@@ -694,33 +696,83 @@ class TestDetectDrift:
 
         watched: set[Path] = {profile_env, default_gen, stanza_gen}
 
-        def _normalize(p: Path | str) -> Path:
+        def _normalize(p: os.PathLike[str] | str | bytes) -> Path:
             try:
-                return Path(p).resolve()
-            except OSError:
-                return Path(p)
+                return Path(os.fspath(p)).resolve()
+            except (OSError, TypeError, ValueError):
+                return Path(os.fspath(p))
+
+        watched_resolved = {_normalize(w) for w in watched}
+
+        def _path_from_open_arg(file: Any) -> Path | None:
+            if isinstance(file, (str, bytes, os.PathLike)):
+                return _normalize(file)
+            name = getattr(file, "name", None)
+            if name is None:
+                return None
+            if isinstance(name, (str, bytes, os.PathLike)):
+                return _normalize(name)
+            return None
+
+        def _guard_path(path: Path | None, verb: str) -> None:
+            if path is not None and path in watched_resolved:
+                raise AssertionError(f"_detect_drift must not {verb} {path}")
 
         original_read_text = Path.read_text
+        original_read_bytes = Path.read_bytes
+        original_path_open = Path.open
+        original_builtins_open = builtins.open
+        original_io_open = io.open
+        original_os_open = os.open
 
         def guarded_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
-            if _normalize(self) in {_normalize(w) for w in watched}:
-                raise AssertionError(f"_detect_drift must not read {self}")
+            _guard_path(_normalize(self), "read")
             return original_read_text(self, *args, **kwargs)
 
-        original_open = builtins.open
+        def guarded_read_bytes(self: Path, *args: Any, **kwargs: Any) -> bytes:
+            _guard_path(_normalize(self), "read")
+            return original_read_bytes(self, *args, **kwargs)
+
+        def guarded_path_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+            _guard_path(_normalize(self), "open")
+            return original_path_open(self, *args, **kwargs)
 
         def guarded_open(file: Any, *args: Any, **kwargs: Any) -> Any:
-            path = file if isinstance(file, (str, Path)) else getattr(file, "name", None)
-            if path is not None and _normalize(path) in {_normalize(w) for w in watched}:
-                raise AssertionError(f"_detect_drift must not open {path}")
-            return original_open(file, *args, **kwargs)
+            _guard_path(_path_from_open_arg(file), "open")
+            return original_builtins_open(file, *args, **kwargs)
+
+        def guarded_io_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+            _guard_path(_path_from_open_arg(file), "open")
+            return original_io_open(file, *args, **kwargs)
+
+        def guarded_os_open(path: os.PathLike[str] | str | bytes, *args: Any, **kwargs: Any) -> int:
+            _guard_path(_normalize(path), "open")
+            return original_os_open(path, *args, **kwargs)
 
         monkeypatch.setattr(Path, "read_text", guarded_read_text)
+        monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+        monkeypatch.setattr(Path, "open", guarded_path_open)
         monkeypatch.setattr(builtins, "open", guarded_open)
+        monkeypatch.setattr(io, "open", guarded_io_open)
+        monkeypatch.setattr(os, "open", guarded_os_open)
         monkeypatch.setattr(
             "subprocess.run",
             MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="")),
         )
+
+        trap_probe = profile_env
+        with pytest.raises(AssertionError):
+            trap_probe.read_text()
+        with pytest.raises(AssertionError):
+            trap_probe.read_bytes()
+        with pytest.raises(AssertionError), trap_probe.open():
+            pass
+        with pytest.raises(AssertionError), builtins.open(trap_probe):
+            pass
+        with pytest.raises(AssertionError), io.open(trap_probe):  # noqa: UP020
+            pass
+        with pytest.raises(AssertionError):
+            os.open(trap_probe)
 
         drift = adapter_mod._detect_drift(home=home, config=cfg)
         keys = [d["key"] for d in drift]

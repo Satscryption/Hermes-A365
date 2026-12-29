@@ -649,8 +649,9 @@ toggle. It patches `~/.hermes/.env` (env vars) and
 `gateway.platforms.agent365` block) and is fully idempotent —
 re-running detects existing values, offers update-vs-keep, and
 surfaces drift (orphan slugs, missing `tenantId` / `clientAppId` in
-`~/a365.config.json`) with auto-fixers where possible. The `config.yaml` write is skipped when the
-agent365 stanza hasn't materially changed, keeping the file
+`~/a365.config.json`) with auto-fixers where possible. The
+`config.yaml` write is skipped when the agent365 stanza hasn't
+materially changed, keeping the file
 git-reviewable across wizard re-runs.
 
 After the wizard, start the gateway. The gateway reads sender policy from
