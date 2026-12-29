@@ -17246,7 +17246,7 @@ def interactive_setup() -> None:
         except ValueError:
             print_warning(f"Invalid port {port_raw!r} — keeping 3978")
 
-    # 6. Blueprint client secret bootstrap.
+    # 6. Blueprint client secret guidance.
     print()
     print_info("🔑 Blueprint client secret")
     print_info(_SCOPED_BLUEPRINT_SECRET_GUIDANCE)

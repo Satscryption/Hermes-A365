@@ -317,7 +317,7 @@ Hermes profile for Path A gateway use. `.gitignore` blocks generated configs;
 per-agent `.env` never carries the blueprint secret (Path B may carry
 `A365_BF_CLIENT_SECRET`). `--auto-recover-secret` is only for unexpected
 Microsoft#408 when the provider store is also empty—not deliberate provider-backed
-null (setup probes the provider first).
+null (check the provider store yourself first).
 
 **D24 credential handoff.** `setup permissions` rewrites
 `a365.generated.config.json` and can drop the blueprint secret. Before those
@@ -643,7 +643,7 @@ hermes gateway setup --platform agent365
 
 The wizard (slice 19r in v0.2.0; hardened in v0.4.0 by 19r-bis +
 19r-a-bis) prompts through the generated-config path, tenant id,
-blueprint app id, slug, port, secret bootstrap, and allow-all
+blueprint app id, slug, port, secret guidance, and allow-all
 toggle. It patches `~/.hermes/.env` (env vars) and
 `~/.hermes/config.yaml` (`plugins.enabled` +
 `gateway.platforms.agent365` block) and is fully idempotent —
