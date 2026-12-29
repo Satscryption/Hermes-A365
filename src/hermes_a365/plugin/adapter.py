@@ -17422,8 +17422,9 @@ def interactive_setup() -> None:
                 )
         else:
             print_info(
-                "Skipped. Export A365_BLUEPRINT_CLIENT_SECRET in the gateway "
-                "shell manually before `hermes gateway run`."
+                "Skipped. Generated config remains the gateway Path A source "
+                "unless you export or save A365_BLUEPRINT_CLIENT_SECRET to the "
+                "profile before `hermes gateway run`."
             )
     else:
         # #19: a null here used to mean exactly one thing — Microsoft#408 —

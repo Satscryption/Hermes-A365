@@ -307,10 +307,14 @@ sender aliases read from the activity body as body-supplied data.
 
 The blueprint client secret is the most sensitive artefact this skill handles.
 Windows `a365 setup blueprint` can DPAPI-protect generated config; on macOS/Linux
-the GA CLI leaves plaintext (mode `0600` after `register --apply`) until you move
-it via the [secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
+the GA CLI leaves plaintext (mode `0600` after `register --apply`). For
+`activity-bridge serve`/`verify` and other non-gateway runtimes, you may move it
+via the [secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
 (`python -m hermes_a365.keychain store`, plaintext tier cleared — see
-[Secrets at rest](#secrets-at-rest)). `.gitignore` blocks generated configs;
+[Secrets at rest](#secrets-at-rest)); the Hermes gateway adapter does not read
+keychain-only storage — keep profile-scoped env,
+`gateway.platforms.agent365` `extra`, or `a365.generated.config.json` plaintext
+for Path A. `.gitignore` blocks generated configs;
 per-agent `.env` never carries the blueprint secret (Path B may carry
 `A365_BF_CLIENT_SECRET`). `--auto-recover-secret` is only for unexpected
 Microsoft#408 when the provider store is also empty—not deliberate provider-backed
@@ -319,16 +323,15 @@ null (setup probes the provider first).
 **D24 credential handoff.** `setup permissions` rewrites
 `a365.generated.config.json` and can drop the blueprint secret. Before those
 steps, copy the secret into profile `A365_BLUEPRINT_CLIENT_SECRET` for
-`hermes gateway run`, or follow
-[secret-storage procedure](docs/security-model.md#secret-inventory-and-storage)
-and **verify the selected profile's credential** before starting the gateway.
+`hermes gateway run` and **verify the selected profile's credential** before
+starting the gateway.
 
 Deliberate inbound authentication limits:
 [Inbound webhook accepted residuals (#86)](#inbound-webhook-accepted-residuals-86).
 
 ### Secrets at rest
 
-Blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). **Gateway (compact chain):** Path A — profile env → `extra.blueprint_client_secret` → `a365.generated.config.json`; Path B — profile env → `extra.bf_client_secret` only (no fall-through to generated config). `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; **stale plaintext beats a newer keychain value**—clear every tier. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
+For `activity-bridge serve`/`verify` and other non-gateway runtimes, blueprint and Bot Framework client secrets resolve **plaintext for the active runtime/identity, then the pluggable provider on a miss** (#19). **Gateway (compact chain):** Path A — profile env → `extra.blueprint_client_secret` → `a365.generated.config.json`; Path B — profile env → `extra.bf_client_secret` only (no fall-through to generated config). `activity-bridge serve`/`verify`: generated config (Path A) or per-agent `.env` (Path B). Plaintext files must be `0600`; **stale plaintext beats a newer keychain value**—clear every tier. Single-profile gateways use profile env; multiplex isolates to active `HERMES_HOME`. macOS keychain writes need `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` (argv). Restart or reconnect after rotation; backups/history may retain old credentials. Details: [Secret inventory and storage](docs/security-model.md#secret-inventory-and-storage). Overlap rotation: [Client secret rotation](references/client-secret-rotation.md) (not via `register --apply`).
 
 ### Inbound webhook accepted residuals (#86)
 

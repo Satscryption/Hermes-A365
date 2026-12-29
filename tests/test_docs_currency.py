@@ -16,6 +16,7 @@ REFERENCES_README = ROOT / "references" / "README.md"
 PROTOCOL_SHAPES = ROOT / "references" / "activity-protocol-shapes.md"
 ERROR_CODES = ROOT / "references" / "error-codes.md"
 SECURITY_MODEL = ROOT / "docs" / "security-model.md"
+CLIENT_SECRET_ROTATION = ROOT / "references" / "client-secret-rotation.md"
 PATH_A_QUICKSTART = ROOT / "docs" / "quickstart-path-a.md"
 PATH_B_QUICKSTART = ROOT / "docs" / "quickstart-path-b.md"
 LIVE_RUNBOOK = ROOT / "docs" / "live-tenant.md"
@@ -578,6 +579,44 @@ def test_security_model_secrets_storage_and_rotation_s3() -> None:
     assert "not general `register --apply`" in rotation.lower() or (
         "not general" in rotation and "register --apply" in rotation
     )
+
+
+def test_gateway_credentials_scope_rejects_provider_fill_on_miss_docs() -> None:
+    """C2: gateway docs must not claim keychain/provider fill-on-miss for the gateway."""
+    security = SECURITY_MODEL.read_text()
+    readme = README.read_text()
+    rotation = CLIENT_SECRET_ROTATION.read_text()
+    secrets = _security_paragraph(security, "## Secret inventory and storage")
+    readme_security = _section(readme, "## Security model", "### Secrets at rest")
+    secrets_at_rest = _section(
+        readme,
+        "### Secrets at rest",
+        "### Inbound webhook accepted residuals (#86)",
+    )
+
+    banned = (
+        "keychain on miss",
+        "same fill-on-miss contract",
+        "OS secret store your gateway uses",
+    )
+    for phrase in banned:
+        assert phrase not in security.lower(), phrase
+        assert phrase not in rotation.lower(), phrase
+
+    d24 = readme_security.split("**D24 credential handoff.**", 1)[-1]
+    assert "or follow" not in d24.split("Deliberate inbound", 1)[0]
+
+    assert "miss fails" in secrets.lower()
+    assert "no provider lookup" in secrets.lower()
+    assert "Gateway plaintext tiers (miss fails)" in secrets
+    readme_sec_lower = readme_security.lower()
+    assert "keychain-only storage" in readme_sec_lower
+    assert "does not read" in readme_sec_lower and "keychain-only" in readme_sec_lower
+    assert secrets_at_rest.strip().startswith("For `activity-bridge serve`")
+    assert "Gateway (compact chain):" in secrets_at_rest
+    rot_compact = re.sub(r"\s+", " ", rotation)
+    assert "wins over generated config for the gateway" in rot_compact
+    assert "extra.bf_client_secret" in rotation
 
 
 def _skill_section(heading: str, *, until: str = "### ") -> str:

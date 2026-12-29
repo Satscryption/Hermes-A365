@@ -117,8 +117,8 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 
 | Secret / cache | Purpose | Consumer | Persistence | Storage owner |
 | --- | --- | --- | --- | --- |
-| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Operator tiers below + keychain on miss; GA `a365` on Windows may DPAPI blueprint secrets ([`v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)) |
-| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Operator tiers below; same fill-on-miss contract |
+| Blueprint client id + secret | Path A inbound `aud`, Path A outbound T1/T2/FIC | Gateway adapter, `activity-bridge serve` | At rest until rotated | Gateway: plaintext tiers in table below only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss; GA `a365` on Windows may DPAPI blueprint secrets ([`v1-compatibility-matrix.md`](../references/v1-compatibility-matrix.md)) |
+| BF app id + client secret (`A365_BF_*`) | Path B inbound `aud` (when set), Path B outbound S2S | Same runtimes | At rest until rotated | Gateway: plaintext tiers below only (miss fails); `activity-bridge serve`/`verify` and other non-gateway: operator tiers below + keychain/provider fill-on-miss |
 | T1 / T2 FMI pair | Path A outbound exchange | Bridge token mint | In-process TTL cache (`_FmiCache`) | Process memory |
 | Per-user messaging token | Path A reply bearer | Bridge reply POST | In-process TTL cache (`_UserTokenCache`) | Process memory |
 | BF S2S access token | Path B reply bearer | Bridge reply POST | In-process TTL cache (`_BfTokenCache`) | Process memory |
@@ -126,7 +126,7 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 | Delivery idempotency records | Connector retry suppression | Gateway cache / serve cache | In-process TTL + entry cap | Process memory |
 | `a365` CLI MSAL token cache | Upstream `a365` operator CLI auth | Operator workstation | CLI app data path ([`a365-cli-reference.md`](../references/a365-cli-reference.md)) | Operator host |
 
-**Plaintext-before-provider** (before `resolve_secret` / `resolve_secret_state`):
+**Gateway plaintext tiers (miss fails); non-gateway plaintext-before-provider** (before `resolve_secret` / `resolve_secret_state` for non-gateway runtimes):
 
 | Runtime | Identity | Plaintext tier (first match wins) |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 | `activity-bridge serve` / `verify` | Path A blueprint | `a365.generated.config.json` only (not operator `.env`) |
 | `activity-bridge serve` / `verify` | Path B BF | Per-agent `~/.hermes/agents/<slug>/.env` |
 
-- **0600 / provider:** Runtime enforces `0600` on generated config, profile and per-agent `.env` (adapter, `activity-bridge`); not on `gateway.extra` in `config.yaml`. Provider fills plaintext miss only; stale plaintext overrides newer keychain—clear every tier.
+- **0600 / provider:** Runtime enforces `0600` on generated config, profile and per-agent `.env` (adapter, `activity-bridge`); not on `gateway.extra` in `config.yaml`. For `activity-bridge serve`/`verify` and other non-gateway runtimes, the provider fills plaintext miss only; stale plaintext overrides newer keychain—clear every tier. The gateway adapter uses only its plaintext tiers and fails on a miss (no provider lookup).
 - **Multiplex / instance / rotation:** Single-profile gateways use process profile env; multiplex reads only the active `HERMES_HOME`. Per-agent `.env` is Path B for `serve` (not blueprint); `instance create --apply` copies BF values from operator `~/.hermes/.env`. Restart/reconnect after rotation; backups and shell history may retain old values.
 - **macOS keychain writes:** `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` required (`security add-generic-password` uses argv).
 - **Microsoft#408 vs provider null / composite register:** Provider-backed null blueprint secret is expected at rest; setup probes before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.

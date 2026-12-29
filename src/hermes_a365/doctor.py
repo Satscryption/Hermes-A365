@@ -949,7 +949,7 @@ def _gateway_has_plaintext_secret_coverage() -> bool:
 
 _KEYCHAIN_SKIP_PLAINTEXT_DETAIL = (
     "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0); "
-    "configured gateway credentials have plaintext coverage; provider lookup is not required"
+    "configured gateway credentials have plaintext coverage"
 )
 
 
