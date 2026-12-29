@@ -1265,7 +1265,7 @@ _T1_GEN_SECRET = "canary-generated-secret-GAMMA"
 
 _KEYCHAIN_SKIP_DETAIL = (
     "Linux `secret-tool` not found (install libsecret-tools / libsecret-1-0); "
-    "configured gateway credentials have plaintext coverage; provider lookup is not required"
+    "configured gateway credentials have plaintext coverage"
 )
 
 _DOCTOR_CRED_ENV_KEYS = (

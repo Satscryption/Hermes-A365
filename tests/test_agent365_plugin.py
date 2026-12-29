@@ -1365,7 +1365,7 @@ class TestAdapterConstruction:
         cfg_path.chmod(0o600)
         cfg = _StubPlatformConfig(extra={"generated_config_path": str(cfg_path)})
         a = adapter_mod.Agent365Adapter(cfg)
-        with pytest.raises(RuntimeError, match="missing"):
+        with pytest.raises(RuntimeError, match="A365_BLUEPRINT_CLIENT_SECRET"):
             a._make_bridge_config()
 
     def test_make_bridge_config_allowlist_env_beats_extra(
@@ -35308,17 +35308,12 @@ class TestGateEnvSecretWrite:
 
 
 # ---------------------------------------------------------------------------
-# #19 — secrets-at-rest provider wiring on the gateway (plugin) runtime
+# Gateway credential scope (plugin runtime)
 # ---------------------------------------------------------------------------
 
 
-class TestGatewaySecretsProviderWiring:
-    """The adapter must CONSULT the provider for both identities.
-
-    Drives the real adapter construction / `_ensure_secret` rather than the
-    provider in isolation — a passing unit test proves nothing if the
-    runtime seam never calls it.
-    """
+class TestGatewayScopedCredentials:
+    """Gateway secrets resolve from Hermes scoped credentials only (slice C2)."""
 
     _TENANT = "11111111-1111-1111-1111-111111111111"
     _BLUEPRINT_APP = "22222222-2222-2222-2222-222222222222"
@@ -35350,23 +35345,47 @@ class TestGatewaySecretsProviderWiring:
         set_default_provider(fake)
         return fake
 
-    def test_bf_secret_filled_from_provider_when_env_empty(
-        self, monkeypatch: pytest.MonkeyPatch
+    def test_gateway_scoped_miss_never_queries_provider(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
-        # #19 walk §5b, Path B on the gateway: no A365_BF_CLIENT_SECRET in
-        # env/config — the provider supplies it.
-        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
-        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
-        fake = self._provider({(self._TENANT, self._BF_APP): "bf-from-keychain"})
+        monkeypatch.setenv("A365_TENANT_ID", self._TENANT)
+        monkeypatch.setenv("A365_APP_ID", self._BLUEPRINT_APP)
+        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
+        cfg_path = tmp_path / "a365.generated.config.json"
+        fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "would-win"})
+        _write_matching_allow_all_profile()
+        adapter = adapter_mod.Agent365Adapter(
+            _StubPlatformConfig(
+                extra={
+                    "slug": "test-agent",
+                    "port": 0,
+                    "generated_config_path": str(cfg_path),
+                }
+            )
+        )
 
-        a = _make_adapter(monkeypatch)
+        with pytest.raises(RuntimeError, match="A365_BLUEPRINT_CLIENT_SECRET"):
+            adapter._make_bridge_config()
 
-        # Construction runs on the gateway loop and must not perform sync I/O.
         assert fake.asked == []
-        assert a._ensure_bf_secret() == "bf-from-keychain"
-        assert fake.asked == [(self._TENANT, self._BF_APP)]
 
-    def test_env_bf_secret_still_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_gateway_scoped_bf_miss_never_queries_provider(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
+        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
+        fake = self._provider({(self._TENANT, self._BF_APP): "would-win-bf"})
+        adapter = _make_adapter(
+            monkeypatch,
+            generated_config_path=str(tmp_path / "no.generated.config.json"),
+        )
+
+        with pytest.raises(RuntimeError, match="A365_BF_CLIENT_SECRET"):
+            adapter._make_bridge_config()
+
+        assert fake.asked == []
+
+    def test_env_bf_secret_from_scope_only(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
         monkeypatch.setenv("A365_BF_CLIENT_SECRET", "bf-from-env")
         fake = self._provider({(self._TENANT, self._BF_APP): "bf-from-keychain"})
@@ -35376,23 +35395,9 @@ class TestGatewaySecretsProviderWiring:
         assert a._ensure_bf_secret() == "bf-from-env"
         assert fake.asked == []
 
-    def test_blueprint_secret_filled_from_provider_on_ensure(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # _ensure_secret consults the provider only after env AND the
-        # generated config have both missed.
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        self._provider({(self._TENANT, self._BLUEPRINT_APP): "bp-from-keychain"})
-        a = _make_adapter(monkeypatch)
-        a.blueprint_client_secret = ""  # env miss
-        monkeypatch.setattr(a, "_load_secret_from_generated_config", lambda: "")
-
-        assert a._ensure_secret() == "bp-from-keychain"
-
     def test_generated_config_blueprint_secret_still_wins(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # Rotation safety on the gateway path.
         monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
         fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "STALE"})
         a = _make_adapter(monkeypatch)
@@ -35400,12 +35405,11 @@ class TestGatewaySecretsProviderWiring:
         monkeypatch.setattr(a, "_load_secret_from_generated_config", lambda: "FRESH")
 
         assert a._ensure_secret() == "FRESH"
-        assert (self._TENANT, self._BLUEPRINT_APP) not in fake.asked
+        assert fake.asked == []
 
     def test_path_a_only_adapter_unaffected_by_empty_bf_key(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        # bf_app_id="" — unusable provider key must degrade to a miss.
         monkeypatch.delenv("A365_BF_APP_ID", raising=False)
         monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
         self._provider({})
@@ -35427,62 +35431,12 @@ class TestGatewaySecretsProviderWiring:
         with pytest.raises(RuntimeError, match="A365_BF_CLIENT_SECRET"):
             adapter._make_bridge_config()
 
-    def test_reconnect_clears_provider_hits_for_rotation(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
-        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
-        values = {
-            (self._TENANT, self._BLUEPRINT_APP): "blueprint-v1",
-            (self._TENANT, self._BF_APP): "bf-v1",
-        }
-        self._provider(values)
-        adapter = _make_adapter(monkeypatch)
-        adapter.blueprint_client_secret = ""
-        monkeypatch.setattr(adapter, "_load_secret_from_generated_config", lambda: "")
-
-        assert adapter._ensure_secret() == "blueprint-v1"
-        assert adapter._ensure_bf_secret() == "bf-v1"
-        values[(self._TENANT, self._BLUEPRINT_APP)] = "blueprint-v2"
-        values[(self._TENANT, self._BF_APP)] = "bf-v2"
-
-        adapter._clear_provider_secret_cache()
-
-        assert adapter._ensure_secret() == "blueprint-v2"
-        assert adapter._ensure_bf_secret() == "bf-v2"
-
     def test_connect_offloads_secret_resolution_from_the_gateway_loop(self) -> None:
         import inspect
 
         source = inspect.getsource(adapter_mod.Agent365Adapter.connect)
         source += inspect.getsource(adapter_mod.Agent365Adapter._connect)
         assert "await asyncio.to_thread(self._make_bridge_config)" in source
-        assert "self._clear_provider_secret_cache()" in source
-
-    def test_provider_secret_never_shadows_a_later_rotation(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Round-1 finding: _ensure_secret used to write the provider result
-        # back into `blueprint_client_secret`, so the NEXT call short-circuited
-        # on the cached keychain value and a secret rotated into the generated
-        # config afterwards could never win — falsifying the rotation-safety
-        # property the precedence exists to provide.
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-        self._provider({(self._TENANT, self._BLUEPRINT_APP): "from-keychain"})
-        a = _make_adapter(monkeypatch)
-        a.blueprint_client_secret = ""
-        rotated: dict[str, str] = {"value": ""}
-        monkeypatch.setattr(a, "_load_secret_from_generated_config", lambda: rotated["value"])
-
-        # First call: generated config empty -> provider fills the miss.
-        assert a._ensure_secret() == "from-keychain"
-
-        # `register --apply` now rotates a fresh secret into the config.
-        rotated["value"] = "FRESH-ROTATED"
-
-        # It must win on the next call, not lose to the cached provider value.
-        assert a._ensure_secret() == "FRESH-ROTATED"
 
     def test_generated_config_rotation_is_seen_after_first_file_hit(
         self, monkeypatch: pytest.MonkeyPatch
@@ -35502,92 +35456,6 @@ class TestGatewaySecretsProviderWiring:
         generated["value"] = "file-v2"
 
         assert adapter._ensure_secret() == "file-v2"
-
-    def test_transient_provider_failure_is_not_pinned_for_the_adapter(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Round-3 finding: `resolve_secret` degrades a transient provider
-        # failure (keychain locked, backend down, lookup timed out) to the
-        # same "" a genuine miss returns. Caching that "" pinned the failure
-        # for this object's life, so a second `connect()` on the same adapter
-        # — an embedder retrying, rather than the gateway, which builds a
-        # fresh adapter per attempt — could never recover.
-        monkeypatch.delenv("A365_BLUEPRINT_CLIENT_SECRET", raising=False)
-
-        calls: list[int] = []
-        available = {"value": False}
-
-        class Flaky:
-            name = "flaky-store"
-
-            def resolve(self, tenant: str, app_id: str) -> str | None:
-                calls.append(1)
-                if not available["value"]:
-                    raise RuntimeError("keychain locked")
-                return "recovered-secret"
-
-        from hermes_a365.secrets_provider import set_default_provider
-
-        set_default_provider(Flaky())
-        a = _make_adapter(monkeypatch)
-        a.blueprint_client_secret = ""
-        monkeypatch.setattr(a, "_load_secret_from_generated_config", lambda: "")
-
-        # First connect: the provider is down, so the read misses.
-        assert a._ensure_secret() == ""
-        assert len(calls) == 1
-
-        # Operator unlocks the keychain and the gateway reconnects onto this
-        # same adapter. The provider must be consulted again.
-        available["value"] = True
-        assert a._ensure_secret() == "recovered-secret"
-        assert len(calls) == 2
-
-        # A hit IS cached — no second subprocess per connect after success.
-        assert a._ensure_secret() == "recovered-secret"
-        assert len(calls) == 2
-
-    def test_transient_bf_provider_failure_is_not_pinned_for_the_adapter(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        # Path B analog of the Path A lock above. `_ensure_bf_secret` caches a
-        # HIT only — the CHANGELOG claims "Both Path A and Path B cache
-        # provider hits only; a miss is re-consulted on the next connect", and
-        # without this test a regression that pinned a Path B miss (e.g. a
-        # None-init + `is not None` guard) would pass the whole suite green.
-        monkeypatch.delenv("A365_BF_CLIENT_SECRET", raising=False)
-        monkeypatch.setenv("A365_BF_APP_ID", self._BF_APP)
-
-        calls: list[int] = []
-        available = {"value": False}
-
-        class Flaky:
-            name = "flaky-store"
-
-            def resolve(self, tenant: str, app_id: str) -> str | None:
-                calls.append(1)
-                if not available["value"]:
-                    raise RuntimeError("keychain locked")
-                return "bf-recovered"
-
-        from hermes_a365.secrets_provider import set_default_provider
-
-        set_default_provider(Flaky())
-        a = _make_adapter(monkeypatch)
-        a.bf_client_secret = ""  # env miss
-
-        # First connect: provider down -> miss, not pinned.
-        assert a._ensure_bf_secret() == ""
-        assert len(calls) == 1
-
-        # Reconnect onto the same adapter after the keychain unlocks.
-        available["value"] = True
-        assert a._ensure_bf_secret() == "bf-recovered"
-        assert len(calls) == 2
-
-        # A hit IS cached — no re-ask after success.
-        assert a._ensure_bf_secret() == "bf-recovered"
-        assert len(calls) == 2
 
     # -- round-2 regressions: the setup wizard's Microsoft#408 branch --------
 
@@ -35649,7 +35517,7 @@ class TestGatewaySecretsProviderWiring:
         # never in a comment — deleting any one branch fails this test. (An
         # earlier version keyed the empty branch off "--auto-recover-secret",
         # which also appears in a comment, so that branch was not pinned.)
-        assert "likely nothing to bootstrap" in source  # found
+        assert "not used by the gateway" in source  # found (provider-only)
         assert "could not be consulted" in source  # unreachable
         assert "Manual secret replacement is disabled" in source
         assert "has nothing stored for this tenant/app" in source  # empty

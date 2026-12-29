@@ -1,5 +1,8 @@
 """Secrets-at-rest provider seam (#19).
 
+The Hermes gateway ``Agent365Adapter`` does **not** call this provider.
+Non-gateway runtimes and wizard diagnostics use it for fill-on-miss reads.
+
 Both A365 client secrets — ``A365_BLUEPRINT_CLIENT_SECRET`` (Path A
 blueprint) and ``A365_BF_CLIENT_SECRET`` (the separate non-agentic Path B
 Bot Framework app, #36) — currently live in plaintext on disk: the operator

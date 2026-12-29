@@ -2,13 +2,12 @@
 
 The output is the file written to ``~/.hermes/agents/<slug>/.env``.
 Note that the blueprint client secret is **never** written to this
-file; the activity bridge reads it from ``a365.generated.config.json``
-(per slice 18i's gitignore), falling back to the #19 secrets provider —
-the OS keychain by default — only when that file has no value. Path B's
-optional Bot Framework client secret **is** written here when
-configured, because the gateway needs that per-agent runtime credential
-for BF S2S outbound; it is subject to the same ordering, so a value in
-this file wins over anything stored at rest.
+file; standalone ``activity-bridge serve`` reads it from
+``a365.generated.config.json`` (per slice 18i's gitignore), falling back
+to the #19 secrets provider — the OS keychain by default — only when that
+file has no value. Path B's optional Bot Framework client secret **is**
+written here when configured for per-agent Path B on ``activity-bridge
+serve`` (not the gateway adapter). A value here wins over anything stored at rest.
 
 Programmatic use::
 

@@ -156,14 +156,10 @@ from gateway.session import SessionSource, build_session_key  # noqa: E402
 from hermes_a365 import invoke  # noqa: E402
 from hermes_a365._common import quote_path_segment, validate_slug  # noqa: E402
 
-# #19: secrets-at-rest provider. Fills a MISS only — env/config/
-# generated-config values still win, so wiring it cannot change which
-# credential a running deployment uses.
+# Setup-wizard diagnostics only (_probe_secret_at_rest); the gateway runtime
+# never resolves credentials from the secrets provider.
 from hermes_a365.secrets_provider import (  # noqa: E402
     probe_provider as _probe_provider,
-)
-from hermes_a365.secrets_provider import (  # noqa: E402
-    resolve_secret as _resolve_secret_at_rest,
 )
 
 # Plugin-local imports — these don't depend on the Hermes harness.
@@ -177,6 +173,13 @@ _CREDENTIAL_SDK_GUIDANCE = (
     "Agent365 requires Hermes's agent.secret_scope credential SDK "
     "(Hermes Agent >=0.17.0 / calendar tag v2026.6.19). Upgrade the gateway "
     "Hermes install; standalone CLI paths may still run on older hosts."
+)
+
+_SCOPED_BLUEPRINT_SECRET_GUIDANCE = (
+    "Agent365 requires A365_BLUEPRINT_CLIENT_SECRET in the active Hermes "
+    "profile. Configure it through Hermes credential settings and restart "
+    "the gateway. Vendor keychain and secrets-provider entries are not "
+    "gateway credential sources."
 )
 
 
@@ -1973,14 +1976,6 @@ class Agent365Adapter(BasePlatformAdapter):
         self.bf_client_secret: str = _profile_env("A365_BF_CLIENT_SECRET") or str(
             extra.get("bf_client_secret") or ""
         )
-        # #19: provider-resolved secrets are lazy and cached separately from
-        # their plaintext slots. Adapter construction runs synchronously on
-        # the gateway event loop, so it must never launch a keychain process.
-        # Both lookups happen from `_make_bridge_config`, which `connect`
-        # offloads to a worker thread.
-        self._provider_secret: str = ""
-        self._provider_bf_secret: str = ""
-
         generated_config_default = (
             self._hermes_home / "a365.generated.config.json"
             if _multiplex_active()
@@ -2433,56 +2428,11 @@ class Agent365Adapter(BasePlatformAdapter):
     def _ensure_secret(self) -> str:
         if self.blueprint_client_secret:
             return self.blueprint_client_secret
-        secret = self._load_secret_from_generated_config()
-        if secret:
-            return secret
-        # #19: the provider tier, consulted only after env AND the generated
-        # config have both missed.
-        #
-        # The result is cached in its OWN field, never written back into
-        # `blueprint_client_secret`. Writing it back would put a keychain
-        # value in the slot the plaintext tiers own, so the very next call
-        # would short-circuit on it and a secret rotated into the generated
-        # config afterwards could never win — falsifying the rotation-safety
-        # property this precedence exists to provide.
-        #
-        # Only a HIT is cached. `resolve_secret` degrades a transient provider
-        # failure — backend down, keychain locked, lookup timed out — to the
-        # same "" a genuine miss returns, so caching "" would pin that failure
-        # for the life of this object. Re-consulting instead costs one keychain
-        # subprocess per connect attempt, not per turn: `_make_bridge_config`
-        # has a single call site, in `connect`.
-        #
-        # This does not depend on how the gateway retries. It happens to build
-        # a fresh adapter per reconnect attempt, so a cached "" would be
-        # discarded anyway — but that is the harness's choice, not a contract
-        # this module can lean on, and an embedder calling `connect()` twice on
-        # one instance still recovers from a transient outage. Note the
-        # converse does not hold: a HIT is pinned for the object's life, so
-        # such an embedder will not see a secret rotated at rest until it
-        # builds a new adapter. That is the same trade the plaintext tiers
-        # make, and rotation into the generated config still wins immediately.
-        cached = self._provider_secret
-        if cached:
-            return cached
-        found = _resolve_secret_at_rest(self.tenant_id, self.blueprint_app_id, existing="")
-        self._provider_secret = found
-        return found
+        return self._load_secret_from_generated_config()
 
     def _ensure_bf_secret(self) -> str:
-        """Resolve the Path B secret with the same fill-a-miss contract."""
-        if self.bf_client_secret:
-            return self.bf_client_secret
-        if self._provider_bf_secret:
-            return self._provider_bf_secret
-        found = _resolve_secret_at_rest(self.tenant_id, self.bf_app_id, existing="")
-        self._provider_bf_secret = found
-        return found
-
-    def _clear_provider_secret_cache(self) -> None:
-        """Force a reconnect to observe provider-only credential rotation."""
-        self._provider_secret = ""
-        self._provider_bf_secret = ""
+        """Resolve the Path B client secret from scoped Hermes credentials."""
+        return self.bf_client_secret
 
     def _load_sender_allowlist(self) -> Any:
         """Resolve the sender policy shared with ``activity-bridge serve``."""
@@ -2519,12 +2469,13 @@ class Agent365Adapter(BasePlatformAdapter):
         self._validate_generated_config_permissions()
         secret = self._ensure_secret()
         bf_secret = self._ensure_bf_secret()
-        if not (self.tenant_id and self.blueprint_app_id and secret):
+        if not (self.tenant_id and self.blueprint_app_id):
             raise RuntimeError(
-                "agent365 adapter is missing tenant_id / blueprint_app_id / "
-                "blueprint_client_secret — check A365_TENANT_ID, A365_APP_ID, "
-                "and A365_BLUEPRINT_CLIENT_SECRET (or generated config path)"
+                "agent365 adapter is missing tenant_id or blueprint_app_id — "
+                "check A365_TENANT_ID and A365_APP_ID in the active Hermes profile"
             )
+        if not secret:
+            raise RuntimeError(_SCOPED_BLUEPRINT_SECRET_GUIDANCE)
         if bool(self.bf_app_id) != bool(bf_secret):
             missing = "A365_BF_CLIENT_SECRET" if self.bf_app_id else "A365_BF_APP_ID"
             raise RuntimeError(
@@ -3796,11 +3747,6 @@ class Agent365Adapter(BasePlatformAdapter):
             logger.error("%s", _UNSUPPORTED_MULTIPLEX)
             self._set_fatal_error("unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False)
             return False
-        if is_reconnect:
-            # Provider hits are intentionally cached during one connection,
-            # but a reconnect is the operator-visible boundary for picking up
-            # a keychain/Vault rotation without replacing the adapter object.
-            self._clear_provider_secret_cache()
         self._lifecycle_generation += 1
         bridge = _import_bridge()
         try:
@@ -3812,10 +3758,9 @@ class Agent365Adapter(BasePlatformAdapter):
             return False
 
         try:
-            # Keychain providers are synchronous and may wait for an OS
-            # credential prompt up to their timeout. Keep that wait off the
-            # shared gateway loop so other platforms and the gateway connect
-            # watchdog continue to run.
+            # _make_bridge_config performs generated-config file I/O and
+            # configuration validation; keep that work off the shared gateway
+            # loop so connect and other platforms stay responsive.
             self._bridge_cfg = await asyncio.to_thread(self._make_bridge_config)
             if not self._allow_all_users and any("@" in entry for entry in self._allowed_users):
                 self._upn_resolver = bridge.UpnObjectIdResolver(self._bridge_cfg)
@@ -17458,7 +17403,7 @@ def interactive_setup() -> None:
         if prompt_yes_no(
             f"Use secret from {generated_path}? "
             "(writes plaintext to the active Hermes profile .env; choose No "
-            "to keep provider-only storage)",
+            "to keep using the generated config)",
             True,
         ):
             # #110 / CS-002: never add the secret to a permissive .env.
@@ -17477,8 +17422,9 @@ def interactive_setup() -> None:
                 )
         else:
             print_info(
-                "Skipped. Export A365_BLUEPRINT_CLIENT_SECRET in the gateway "
-                "shell manually before `hermes gateway run`."
+                "Skipped. Generated config remains the gateway Path A source "
+                "unless you export or save A365_BLUEPRINT_CLIENT_SECRET to the "
+                "profile before `hermes gateway run`."
             )
     else:
         # #19: a null here used to mean exactly one thing — Microsoft#408 —
@@ -17510,12 +17456,14 @@ def interactive_setup() -> None:
             manual_secret = ""
         else:
             if found:
-                print_success(
+                print_warning(
                     "agentBlueprintClientSecret is null in the generated config, "
                     f"but a secret for this tenant/app resolves from the secrets "
-                    f"provider ({label}) — likely nothing to bootstrap. Its "
-                    "validity was not checked; paste a replacement below only if "
-                    "you know the stored one is stale."
+                    f"provider ({label}). The gateway requires "
+                    "A365_BLUEPRINT_CLIENT_SECRET in the active Hermes profile; "
+                    "a keychain or provider entry alone is not used by the gateway. "
+                    "Paste a replacement below (or set the profile secret) if the "
+                    "gateway should start."
                 )
             else:
                 print_warning(
@@ -17637,7 +17585,7 @@ def interactive_setup() -> None:
     print_info(
         "  - Source the per-agent .env into the gateway shell, export "
         "A365_BLUEPRINT_CLIENT_SECRET (unless it resolves from the generated "
-        "config or the secrets provider), then `hermes gateway run`."
+        "config), then `hermes gateway run`."
     )
 
 
