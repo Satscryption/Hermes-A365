@@ -1775,6 +1775,37 @@ def test_protocol_transport_and_error_recovery() -> None:
         )
 
 
+def _assert_no_setup_probes_or_secret_bootstrap(readme_text: str, security_text: str) -> None:
+    banned = ("setup probes", "secret bootstrap")
+    for label, body in (("README.md", readme_text), ("docs/security-model.md", security_text)):
+        lower = body.lower()
+        for phrase in banned:
+            assert phrase not in lower, f"{label} must not contain {phrase!r}"
+        assert "check the provider store yourself" in lower, (
+            f"{label} must contain 'check the provider store yourself'"
+        )
+
+
+def test_readme_and_security_model_provider_store_wording() -> None:
+    readme = README.read_text()
+    security = SECURITY_MODEL.read_text()
+    _assert_no_setup_probes_or_secret_bootstrap(readme, security)
+
+    reverted_readme = readme.replace(
+        "(check the provider store yourself first)",
+        "(setup probes the provider first)",
+    ).replace("secret guidance", "secret bootstrap", 1)
+    with pytest.raises(AssertionError):
+        _assert_no_setup_probes_or_secret_bootstrap(reverted_readme, security)
+
+    reverted_security = security.replace(
+        "check the provider store yourself before blaming #408",
+        "setup probes before blaming #408",
+    )
+    with pytest.raises(AssertionError):
+        _assert_no_setup_probes_or_secret_bootstrap(readme, reverted_security)
+
+
 def test_cli_snapshot_errata_and_reference_navigation() -> None:
     """S9: CLI snapshot errata in references README; SKILL points to corrections first."""
     refs = REFERENCES_README.read_text(encoding="utf-8")

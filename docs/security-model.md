@@ -140,7 +140,7 @@ Hermes owns the profile **runtime, config, skills, memory, and secrets**. Hermes
 - **0600 / provider:** The gateway adapter enforces `0600` on the active profile `.env`; `activity-bridge` enforces `0600` on generated config and per-agent `.env`; not on `gateway.extra` in `config.yaml`. For `activity-bridge serve`/`verify` and other non-gateway runtimes, the provider fills plaintext miss only; stale plaintext overrides newer keychain—clear every tier. The gateway adapter reads only profile-scoped `A365_BLUEPRINT_CLIENT_SECRET` / `A365_BF_CLIENT_SECRET` and fails on a miss (no provider lookup).
 - **Multiplex / instance / rotation:** Single-profile gateways use process profile env; multiplex reads only the active `HERMES_HOME`. Per-agent `.env` is Path B for `serve` (not blueprint); `instance create --apply` copies BF values from operator `~/.hermes/.env`. Restart/reconnect after rotation; backups and shell history may retain old values.
 - **macOS keychain writes:** `HERMES_A365_ALLOW_INSECURE_MACOS_KEYCHAIN_CLI=1` required (`security add-generic-password` uses argv).
-- **Microsoft#408 vs provider null / composite register:** On non-gateway runtimes, provider-backed null blueprint secret is expected at rest; setup probes before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.
+- **Microsoft#408 vs provider null / composite register:** On non-gateway runtimes, provider-backed null blueprint secret is expected at rest; check the provider store yourself before blaming #408. `register --apply` has no pause between blueprint and permissions—verify recovery first.
 
 See also [`README.md` → Secrets at rest](../README.md#secrets-at-rest).
 

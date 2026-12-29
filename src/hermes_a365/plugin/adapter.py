@@ -154,12 +154,6 @@ from gateway.session import SessionSource, build_session_key  # noqa: E402
 from hermes_a365 import invoke  # noqa: E402
 from hermes_a365._common import quote_path_segment, validate_slug  # noqa: E402
 
-# Setup-wizard diagnostics only (_probe_secret_at_rest); the gateway runtime
-# never resolves credentials from the secrets provider.
-from hermes_a365.secrets_provider import (  # noqa: E402
-    probe_provider as _probe_provider,
-)
-
 # Plugin-local imports — these don't depend on the Hermes harness.
 from .conversations import (  # noqa: E402
     ConversationRef,
@@ -17009,34 +17003,6 @@ def _gate_env_secret_write(
     )
 
 
-def _probe_secret_at_rest(
-    tenant: str,
-    app_id: str,
-    *,
-    provider: Any = None,
-) -> tuple[bool, bool, str]:
-    """#19: what does the secrets provider know about this identity?
-
-    The wizard's ``agentBlueprintClientSecret is null`` branch predates the
-    provider tier and reads a null there as Microsoft#408. Once an operator
-    has moved the secret to rest that null is the *expected* state, and the
-    remedy the wizard prints — ``register --apply --auto-recover-secret`` —
-    mints a fresh secret that then outranks the stored one.
-
-    Returns ``(found, reachable, label)``; never the secret itself. The
-    wizard only needs to know one exists, and #5d forbids the value reaching
-    a console line — keeping it out of the return type makes that structural.
-    ``reachable`` is what stops the fix from creating a worse bug than it
-    solves: a locked keychain must not be reported as an empty one, or the
-    operator is sent to re-mint over a credential they already have.
-
-    Extracted as a module-level helper for the same reason as
-    ``_gate_env_secret_write``: ``interactive_setup`` lazy-imports the
-    ``hermes_cli`` harness, which is not importable under bare ``pytest``.
-    """
-    return _probe_provider(tenant, app_id, provider=provider)
-
-
 def interactive_setup() -> None:
     """``hermes gateway setup --platform agent365`` wizard.
 
@@ -17062,7 +17028,6 @@ def interactive_setup() -> None:
     from pathlib import Path
 
     from hermes_cli.setup import (
-        get_env_path,
         get_env_value,
         print_header,
         print_info,
@@ -17164,7 +17129,6 @@ def interactive_setup() -> None:
         return
 
     detected_app = str(gen.get("agentBlueprintId") or "")
-    detected_secret = str(gen.get("agentBlueprintClientSecret") or "")
     detected_endpoint = str(gen.get("messagingEndpoint") or "")
 
     # 2. Tenant id — prefer az context.
@@ -17282,98 +17246,10 @@ def interactive_setup() -> None:
         except ValueError:
             print_warning(f"Invalid port {port_raw!r} — keeping 3978")
 
-    # 6. Blueprint client secret bootstrap.
+    # 6. Blueprint client secret guidance.
     print()
     print_info("🔑 Blueprint client secret")
-    if detected_secret:
-        if prompt_yes_no(
-            f"Use secret from {generated_path}? "
-            "(writes plaintext to the active Hermes profile for gateway use)",
-            True,
-        ):
-            # #110 / CS-002: never add the secret to a permissive .env.
-            if _gate_env_secret_write(
-                get_env_path(),
-                prompt_yes_no=prompt_yes_no,
-                print_warning=print_warning,
-            ):
-                save_env_value("A365_BLUEPRINT_CLIENT_SECRET", detected_secret)
-                print_success("Secret bootstrap saved to ~/.hermes/.env")
-            else:
-                print_info(
-                    "Secret NOT saved. Fix the .env permissions (chmod 600) "
-                    "and re-run the wizard, or export "
-                    "A365_BLUEPRINT_CLIENT_SECRET in the gateway shell."
-                )
-        else:
-            print_info(
-                "Skipped. Save A365_BLUEPRINT_CLIENT_SECRET to the active "
-                "Hermes profile before `hermes gateway run`."
-            )
-    else:
-        # #19: a null here used to mean exactly one thing — Microsoft#408 —
-        # and the wizard said so. It can now also mean the operator moved the
-        # secret to rest, where `--auto-recover-secret` would mint a fresh one
-        # that outranks theirs. Consult the provider and report accordingly.
-        #
-        # The paste prompt remains available when the provider answers: it can
-        # tell us a secret EXISTS, never that it is the right one. Suppress the
-        # prompt when unreachable so plaintext cannot shadow an unknown item.
-        found, reachable, label = _probe_secret_at_rest(tenant, app)
-        if not reachable:
-            # Do NOT print the #408 remedy here: the store may well hold the
-            # secret and we simply could not read it. For the same reason, do
-            # not offer a plaintext replacement that would shadow it.
-            print_warning(
-                f"agentBlueprintClientSecret is null, and the secrets provider "
-                f"({label}) could not be consulted — an unavailable or locked "
-                "keychain, not necessarily an empty one. Fix that first "
-                "(`python -m hermes_a365.keychain get --tenant "
-                f"{tenant} --app-id {app} --output-fd 3 3>/dev/null` should "
-                "succeed) before assuming "
-                "the secret needs re-minting."
-            )
-            print_info(
-                "Manual secret replacement is disabled while the provider "
-                "is unreachable. Restore access and re-run the wizard."
-            )
-            manual_secret = ""
-        else:
-            if found:
-                print_warning(
-                    "agentBlueprintClientSecret is null in the generated config, "
-                    f"but a secret for this tenant/app resolves from the secrets "
-                    f"provider ({label}). The gateway requires "
-                    "A365_BLUEPRINT_CLIENT_SECRET in the active Hermes profile; "
-                    "a keychain or provider entry alone is not used by the gateway. "
-                    "Paste a replacement below (or set the profile secret) if the "
-                    "gateway should start."
-                )
-            else:
-                print_warning(
-                    f"agentBlueprintClientSecret is null and the secrets provider "
-                    f"({label}) has nothing stored for this tenant/app — most "
-                    "likely Microsoft#408 on this CLI release. Re-run "
-                    "`hermes a365 register --apply --auto-recover-secret`."
-                )
-            manual_secret = prompt(
-                "Or paste the 40-char client secret now (skipped if blank)",
-                password=True,
-            )
-        if manual_secret:
-            # #110 / CS-002: same gate on the manual-paste branch.
-            if _gate_env_secret_write(
-                get_env_path(),
-                prompt_yes_no=prompt_yes_no,
-                print_warning=print_warning,
-            ):
-                save_env_value("A365_BLUEPRINT_CLIENT_SECRET", manual_secret)
-            else:
-                print_info(
-                    "Secret NOT saved. Fix the .env permissions (chmod 600) "
-                    "and re-run the wizard, or export "
-                    "A365_BLUEPRINT_CLIENT_SECRET in the gateway shell."
-                )
+    print_info(_SCOPED_BLUEPRINT_SECRET_GUIDANCE)
 
     # 7. Allow-all toggle.
     print()
