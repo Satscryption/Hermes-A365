@@ -648,11 +648,8 @@ toggle. It patches `~/.hermes/.env` (env vars) and
 `~/.hermes/config.yaml` (`plugins.enabled` +
 `gateway.platforms.agent365` block) and is fully idempotent —
 re-running detects existing values, offers update-vs-keep, and
-surfaces drift (stale `A365_APP_ID`, orphan slugs, missing
-`tenantId` / `clientAppId` in `~/a365.config.json`, unreachable
-`generated_config_path`, **missing or wrong-target XDG symlink at
-`~/.config/a365/a365.generated.config.json`**) with auto-fixers
-where possible. The `config.yaml` write is skipped when the
+surfaces drift (orphan slugs, missing `tenantId` / `clientAppId` in
+`~/a365.config.json`) with auto-fixers where possible. The `config.yaml` write is skipped when the
 agent365 stanza hasn't materially changed, keeping the file
 git-reviewable across wizard re-runs.
 
@@ -956,9 +953,7 @@ Closures from v0.7.3 on are recorded per release in [CHANGELOG.md](CHANGELOG.md)
 - ~~#25~~ — Setup wizard XDG symlink gap. **Closed 2026-05-12**
   in v0.4.0 (slice 19r-bis). Wizard now creates / repairs a
   symlink at `~/.config/a365/a365.generated.config.json` pointing
-  at the operator's `A365_GENERATED_CONFIG_PATH`. Drift check
-  surfaces `xdg_symlink_missing` / `xdg_symlink_wrong_target`
-  with auto-fixer.
+  at the operator's `A365_GENERATED_CONFIG_PATH`.
 - ~~#24~~ — Custom Engine Agent publish path for Copilot Chat
   surface. **Closed 2026-05-12** in v0.4.0 (slice 19u-a).
   `hermes a365 publish --copilot-chat` opened the Copilot Chat manifest

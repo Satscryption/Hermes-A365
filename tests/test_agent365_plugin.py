@@ -559,34 +559,6 @@ class TestDetectDrift:
         drift = adapter_mod._detect_drift(home=home, config={})
         assert drift == []
 
-    def test_app_id_stale_detected(self, tmp_path: Path) -> None:
-        # Operator .env app id != generated config blueprint id.
-        home = self._make_home(
-            tmp_path,
-            env="A365_APP_ID=00000000-aaaa-aaaa-aaaa-aaaaaaaaaaaa\n",
-            generated={"agentBlueprintId": "11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb"},
-        )
-        drift = adapter_mod._detect_drift(home=home, config={})
-        keys = [d["key"] for d in drift]
-        assert "app_id_stale" in keys
-        msg = next(d["message"] for d in drift if d["key"] == "app_id_stale")
-        assert "00000000" in msg
-        assert "11111111" in msg
-
-    def test_app_id_matching_no_drift(self, tmp_path: Path) -> None:
-        home = self._make_home(
-            tmp_path,
-            env="A365_APP_ID=11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb\n",
-            generated={"agentBlueprintId": "11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb"},
-        )
-        # Seed the XDG symlink so slice 19r-bis (#25)'s drift check
-        # doesn't surface xdg_symlink_missing here.
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir(parents=True)
-        (xdg_dir / "a365.generated.config.json").symlink_to(home / "a365.generated.config.json")
-        drift = adapter_mod._detect_drift(home=home, config={})
-        assert [d["key"] for d in drift] == []
-
     def test_slug_orphan_detected(self, tmp_path: Path) -> None:
         # Stanza points at a slug not present under ~/.hermes/agents/.
         home = self._make_home(tmp_path, agents=["inbox-helper-r8"])
@@ -619,10 +591,38 @@ class TestDetectDrift:
         keys = [d["key"] for d in drift]
         assert "a365_config_empty" in keys
 
-    def test_a365_config_empty_fixer_reseeds(self, tmp_path: Path) -> None:
-        # Fixer should fill in clientAppId; tenant fill depends on
-        # whether `az account show` is available in the test env.
-        # We test the unambiguous half here.
+    def test_a365_config_empty_fixer_reseeds(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        az_tenant = "33333333-dddd-dddd-dddd-dddddddddddd"
+        mock_run = MagicMock(
+            return_value=MagicMock(returncode=0, stdout=f"{az_tenant}\n", stderr="")
+        )
+        monkeypatch.setattr("subprocess.run", mock_run)
+        home = self._make_home(
+            tmp_path,
+            a365_config={"tenantId": "", "clientAppId": ""},
+        )
+        drift = adapter_mod._detect_drift(home=home, config={})
+        item = next(d for d in drift if d["key"] == "a365_config_empty")
+        fixer = item.get("fixer")
+        assert fixer is not None
+        fixer()
+        cur = json.loads((home / "a365.config.json").read_text())
+        assert cur["clientAppId"] == adapter_mod._AGENT365_CLI_APP_ID
+        assert cur["tenantId"] == az_tenant
+
+    def test_a365_config_empty_no_fixer_when_az_fails_despite_profile_tenant(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
+
+        monkeypatch.setattr(
+            "subprocess.run",
+            MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="no login")),
+        )
         home = self._make_home(
             tmp_path,
             env="A365_TENANT_ID=22222222-cccc-cccc-cccc-cccccccccccc\n",
@@ -630,20 +630,7 @@ class TestDetectDrift:
         )
         drift = adapter_mod._detect_drift(home=home, config={})
         item = next(d for d in drift if d["key"] == "a365_config_empty")
-        fixer = item.get("fixer")
-        if fixer is None:
-            # az not available in test env — skip the reseed assertion.
-            import pytest as _pytest
-
-            _pytest.skip("az not in PATH; fixer was not constructed")
-        fixer()
-        import json as _json
-
-        cur = _json.loads((home / "a365.config.json").read_text())
-        # clientAppId always reseeds to the well-known GUID.
-        assert cur["clientAppId"] == adapter_mod._AGENT365_CLI_APP_ID
-        # tenantId may have come from operator env (preferred) or detected.
-        assert cur["tenantId"] != ""
+        assert item.get("fixer") is None
 
     def test_a365_config_present_no_drift(self, tmp_path: Path) -> None:
         home = self._make_home(
@@ -653,46 +640,91 @@ class TestDetectDrift:
         drift = adapter_mod._detect_drift(home=home, config={})
         assert "a365_config_empty" not in [d["key"] for d in drift]
 
-    def test_generated_config_missing_detected(self, tmp_path: Path) -> None:
-        # Stanza points at a path that doesn't exist on disk.
-        home = self._make_home(tmp_path)
-        bad_path = str(tmp_path / "nope.json")
-        cfg = {
-            "gateway": {"platforms": {"agent365": {"extra": {"generated_config_path": bad_path}}}}
-        }
-        drift = adapter_mod._detect_drift(home=home, config=cfg)
-        keys = [d["key"] for d in drift]
-        assert "generated_config_missing" in keys
+    def test_drift_keys_are_unique_per_run(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from unittest.mock import MagicMock
 
-    def test_generated_config_blank_detected(self, tmp_path: Path) -> None:
-        # Path exists but agentBlueprintId is empty.
-        gen_path = tmp_path / "stale.json"
-        import json as _json
-
-        gen_path.write_text(_json.dumps({"agentBlueprintId": ""}))
-        home = self._make_home(tmp_path)
-        cfg = {
-            "gateway": {
-                "platforms": {"agent365": {"extra": {"generated_config_path": str(gen_path)}}}
-            }
-        }
-        drift = adapter_mod._detect_drift(home=home, config=cfg)
-        keys = [d["key"] for d in drift]
-        assert "generated_config_blank" in keys
-
-    def test_drift_keys_are_unique_per_run(self, tmp_path: Path) -> None:
-        # Each drift item is reported at most once.
+        monkeypatch.setattr(
+            "subprocess.run",
+            MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="")),
+        )
         home = self._make_home(
             tmp_path,
-            env="A365_APP_ID=00000000-aaaa-aaaa-aaaa-aaaaaaaaaaaa\n",
             agents=["inbox-helper-r8"],
             a365_config={"tenantId": "", "clientAppId": ""},
-            generated={"agentBlueprintId": "11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb"},
         )
         cfg = {"gateway": {"platforms": {"agent365": {"extra": {"slug": "orphan-slug"}}}}}
         drift = adapter_mod._detect_drift(home=home, config=cfg)
         keys = [d["key"] for d in drift]
         assert len(set(keys)) == len(keys)
+
+    def test_drift_does_not_read_profile_or_generated_credentials(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import builtins
+
+        home = tmp_path
+        profile_env = home / ".hermes" / ".env"
+        profile_env.parent.mkdir(parents=True)
+        profile_env.write_text("A365_APP_ID=00000000-aaaa-aaaa-aaaa-aaaaaaaaaaaa\n")
+        agents_root = home / ".hermes" / "agents"
+        agents_root.mkdir()
+        (agents_root / "real-slug").mkdir()
+
+        default_gen = home / "a365.generated.config.json"
+        default_gen.write_text(
+            json.dumps({"agentBlueprintId": "11111111-bbbb-bbbb-bbbb-bbbbbbbbbbbb"})
+        )
+        stanza_gen = home / "stanza-blank.generated.json"
+        stanza_gen.write_text(json.dumps({"agentBlueprintId": ""}))
+
+        cfg = {
+            "gateway": {
+                "platforms": {
+                    "agent365": {
+                        "extra": {
+                            "slug": "missing-slug-not-in-agents",
+                            "generated_config_path": str(stanza_gen),
+                        }
+                    }
+                }
+            }
+        }
+
+        watched: set[Path] = {profile_env, default_gen, stanza_gen}
+
+        def _normalize(p: Path | str) -> Path:
+            try:
+                return Path(p).resolve()
+            except OSError:
+                return Path(p)
+
+        original_read_text = Path.read_text
+
+        def guarded_read_text(self: Path, *args: Any, **kwargs: Any) -> str:
+            if _normalize(self) in {_normalize(w) for w in watched}:
+                raise AssertionError(f"_detect_drift must not read {self}")
+            return original_read_text(self, *args, **kwargs)
+
+        original_open = builtins.open
+
+        def guarded_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+            path = file if isinstance(file, (str, Path)) else getattr(file, "name", None)
+            if path is not None and _normalize(path) in {_normalize(w) for w in watched}:
+                raise AssertionError(f"_detect_drift must not open {path}")
+            return original_open(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", guarded_read_text)
+        monkeypatch.setattr(builtins, "open", guarded_open)
+        monkeypatch.setattr(
+            "subprocess.run",
+            MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="")),
+        )
+
+        drift = adapter_mod._detect_drift(home=home, config=cfg)
+        keys = [d["key"] for d in drift]
+        assert keys == ["slug_orphan"]
 
 
 class TestEnsureXdgGeneratedConfigSymlink:
@@ -773,78 +805,6 @@ class TestEnsureXdgGeneratedConfigSymlink:
         result = adapter_mod._ensure_xdg_generated_config_symlink(target, home=home)
         assert result["status"] == "created"
         assert (home / ".config" / "a365").is_dir()
-
-
-class TestDetectDriftXdgSymlink:
-    """Slice 19r-bis (#25): _detect_drift surfaces XDG-symlink gaps."""
-
-    def _make_home(
-        self,
-        tmp_path: Path,
-        *,
-        generated_at: str = "a365.generated.config.json",
-    ) -> Path:
-        (tmp_path / ".hermes").mkdir()
-        (tmp_path / ".hermes" / ".env").write_text("")
-        (tmp_path / ".hermes" / "agents").mkdir()
-        (tmp_path / generated_at).write_text('{"agentBlueprintId": "x"}')
-        return tmp_path
-
-    def test_xdg_symlink_missing_detected(self, tmp_path: Path) -> None:
-        home = self._make_home(tmp_path)
-        # No ~/.config/a365/ at all.
-        drift = adapter_mod._detect_drift(home=home, config={})
-        keys = [d["key"] for d in drift]
-        assert "xdg_symlink_missing" in keys
-
-    def test_xdg_symlink_wrong_target_detected(self, tmp_path: Path) -> None:
-        home = self._make_home(tmp_path)
-        # XDG symlink points at a stale generated config.
-        other = tmp_path / "other-generated.json"
-        other.write_text('{"agentBlueprintId": "stale"}')
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir(parents=True)
-        xdg = xdg_dir / "a365.generated.config.json"
-        xdg.symlink_to(other)
-        drift = adapter_mod._detect_drift(home=home, config={})
-        keys = [d["key"] for d in drift]
-        assert "xdg_symlink_wrong_target" in keys
-
-    def test_no_drift_when_xdg_symlink_correct(self, tmp_path: Path) -> None:
-        home = self._make_home(tmp_path)
-        xdg_dir = home / ".config" / "a365"
-        xdg_dir.mkdir(parents=True)
-        xdg = xdg_dir / "a365.generated.config.json"
-        xdg.symlink_to(home / "a365.generated.config.json")
-        drift = adapter_mod._detect_drift(home=home, config={})
-        keys = [d["key"] for d in drift]
-        assert "xdg_symlink_missing" not in keys
-        assert "xdg_symlink_wrong_target" not in keys
-
-    def test_no_drift_when_generated_is_xdg_itself(self, tmp_path: Path) -> None:
-        # Operator keeps the generated config directly at the XDG path.
-        (tmp_path / ".hermes").mkdir()
-        (tmp_path / ".hermes" / ".env").write_text(
-            f"A365_GENERATED_CONFIG_PATH={tmp_path}/.config/a365/a365.generated.config.json\n"
-        )
-        (tmp_path / ".hermes" / "agents").mkdir()
-        xdg_dir = tmp_path / ".config" / "a365"
-        xdg_dir.mkdir(parents=True)
-        (xdg_dir / "a365.generated.config.json").write_text('{"agentBlueprintId": "x"}')
-        drift = adapter_mod._detect_drift(home=tmp_path, config={})
-        keys = [d["key"] for d in drift]
-        assert "xdg_symlink_missing" not in keys
-        assert "xdg_symlink_wrong_target" not in keys
-
-    def test_xdg_drift_fixer_repairs_symlink(self, tmp_path: Path) -> None:
-        home = self._make_home(tmp_path)
-        drift = adapter_mod._detect_drift(home=home, config={})
-        item = next(d for d in drift if d["key"] == "xdg_symlink_missing")
-        assert callable(item["fixer"])
-        item["fixer"]()
-        xdg = home / ".config" / "a365" / "a365.generated.config.json"
-        assert xdg.is_symlink()
-        assert xdg.resolve() == (home / "a365.generated.config.json").resolve()
 
 
 class TestCheckRequirements:
