@@ -188,6 +188,7 @@ class TestDelegatedUserHandoffStillWorks:
                 "scp": "User.Read",
             },
             path_tag="B",
+            authorized_sender_id=_HANDOFF_USER,
         )
         assert ctx.token_user_oid == _HANDOFF_USER
         response = await adapter._handle_handoff_action(ctx)

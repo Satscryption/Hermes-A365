@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from typing import Any
 from unittest.mock import AsyncMock
@@ -465,6 +466,7 @@ class TestHandoffIdentityThroughHandler:
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id=_HANDOFF_USER,
         )
         response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200
@@ -474,7 +476,7 @@ class TestHandoffIdentityThroughHandler:
 
     @pytest.mark.asyncio
     async def test_empty_oid_and_empty_body_keeps_continuation(
-        self, monkeypatch: pytest.MonkeyPatch
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:
         from test_agent365_plugin import _settle_handoff
 
@@ -484,16 +486,24 @@ class TestHandoffIdentityThroughHandler:
             {
                 "type": "invoke",
                 "name": "handoff/action",
+                "channelId": "msteams",
                 "value": {"continuation": token},
-                "conversation": {"id": "conv-teams", "tenantId": _HANDOFF_TENANT},
+                "conversation": {
+                    "id": "conv-teams",
+                    "conversationType": "personal",
+                    "tenantId": _HANDOFF_TENANT,
+                },
                 "from": {"id": "29:user"},
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id="29:user",
         )
-        response = await adapter._handle_handoff_action(ctx)
+        with caplog.at_level(logging.WARNING, logger="hermes_a365.plugin.adapter"):
+            response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200
         assert token in adapter._handoff_tokens
+        assert "identity mismatch" in caplog.text
         await _settle_handoff(adapter)
         assert adapter._handled_events == []
 
@@ -603,6 +613,7 @@ class TestHandoffActionContinuation:
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id=_HANDOFF_USER,
         )
         response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200

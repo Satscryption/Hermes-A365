@@ -85,7 +85,7 @@ import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar, Token
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -2326,6 +2326,8 @@ class Agent365Adapter(BasePlatformAdapter):
         # #82 — "continue in Teams" deep-link affordance on degraded Copilot Chat
         # replies. Default OFF (a UX-changing surface that needs walk validation
         # and could read as noise); operators opt in with A365_HANDOFF_LINK=1.
+        # Link minting also requires a supported external continuation route; see
+        # ``_handoff_external_pin_supported``.
         self._handoff_link_enabled = (
             _profile_env("A365_HANDOFF_LINK", "0") or "0"
         ).strip().lower() in ("1", "true", "yes", "on")
@@ -2841,7 +2843,17 @@ class Agent365Adapter(BasePlatformAdapter):
                 # HTTP 500 that Microsoft reads as an outage.
                 try:
                     path_tag = validated_path if validated_path in ("A", "B") else "unknown"
-                    ctx = invoke.build_invoke_context(activity, claims=claims, path_tag=path_tag)
+                    invoke_auth_id = (
+                        authorized_sender_id
+                        if bridge._activity_requires_end_user_auth(activity)
+                        else ""
+                    )
+                    ctx = invoke.build_invoke_context(
+                        activity,
+                        claims=claims,
+                        path_tag=path_tag,
+                        authorized_sender_id=invoke_auth_id,
+                    )
                     resp = await invoke.dispatch_invoke(ctx, registry=self._invoke_registry)
                 except Exception as e:
                     logger.error("agent365 invoke handler failed: name=%s %s", invoke_name, e)
@@ -13688,6 +13700,32 @@ class Agent365Adapter(BasePlatformAdapter):
         finally:
             self._close_handoff_session_db(db)
 
+    def _handoff_external_pin_supported(self) -> bool:
+        """Whether Hermes can admit a session-pinned handoff as an external event.
+
+        No supported Hermes host currently offers a public route for an
+        externally admitted, session-pinned continuation: native external
+        admission rejects the pin metadata. The adapter does not probe private
+        Hermes internals and exposes no configuration switch for this.
+        """
+        return False
+
+    def _handoff_external_admission_allowed(self, ctx: invoke.InvokeContext) -> bool:
+        if not (ctx.authorized_sender_id or "").strip():
+            return False
+        if ctx.path_tag not in ("A", "B"):
+            return False
+        bridge = _import_bridge()
+        if bridge._activity_channel_id(ctx.activity) != "msteams":
+            return False
+        raw_conv_type = ctx.conv.get("conversationType")
+        if raw_conv_type is None:
+            return False
+        conv_type = str(raw_conv_type).strip().lower()
+        if conv_type not in ("personal", "dm"):
+            return False
+        return self._handoff_external_pin_supported()
+
     def _handoff_token_expired(self, record: dict[str, Any]) -> bool:
         minted = record.get("minted_at")
         if isinstance(minted, bool) or not isinstance(minted, (int, float)):
@@ -13734,11 +13772,16 @@ class Agent365Adapter(BasePlatformAdapter):
         deep link, or None if we can't resolve the conversation. Used to append
         a "continue in Teams" affordance to a degraded Copilot Chat reply.
 
+        Returns None when ``_handoff_external_pin_supported`` is false — current
+        Hermes hosts cannot admit the pin as an external event.
+
         The token stores the live Hermes session id for that Copilot origin
         when ``SessionDB.find_session_by_origin`` returns one that is still
-        open for this tenant and Entra user. A miss still mints the link —
-        the click acks and does not rebind.
+        open for this tenant and Entra user. A miss still mints the link when
+        external pin is supported — the click acks and does not rebind.
         """
+        if not self._handoff_external_pin_supported():
+            return None
         ref = self._conversations.get(chat_id)
         if ref is None:
             return None
@@ -13821,12 +13864,12 @@ class Agent365Adapter(BasePlatformAdapter):
         *,
         reply_activity_id: str,
     ) -> MessageEvent:
-        """Internal Teams event that pins the Copilot session onto this 1:1.
+        """External Teams event that pins the Copilot session onto this 1:1.
 
-        The source is the Teams conversation, so Hermes' routing key for
-        later messages in that chat is the key ``switch_session`` rewrites.
-        ``metadata["gateway_session_id"]`` is the only pin field: strict
-        and proven keys would keep the fresh Teams row instead of switching.
+        Admitted as an ordinary external ``MessageEvent`` carrying the
+        authenticated click identity in ``source.user_id``. Hermes' routing
+        key for later messages in that chat is the key ``switch_session``
+        rewrites. ``metadata["gateway_session_id"]`` is the pin field.
         ``message_id`` is a cached user message when one is replyable.
         The invoke activity id is never that field: Hermes passes it to
         ``send`` as ``reply_to``.
@@ -13851,26 +13894,27 @@ class Agent365Adapter(BasePlatformAdapter):
             chat_id=chat_id,
             chat_name=chat_id,
             chat_type=_import_bridge()._activity_chat_type(activity),
-            user_id=self._origin_lookup_user_id(
-                str(record.get("conversation_id") or ""),
-                _normalized_token(record.get("user_aad")),
-            ),
+            user_id=str(ctx.authorized_sender_id or ""),
             user_name=str(sender.get("name") or ""),
             message_id=reply_activity_id,
         )
-        return MessageEvent(
-            text=(
+        event_fields = {field.name for field in fields(MessageEvent)}
+        kwargs: dict[str, Any] = {
+            "text": (
                 "The user continued this Copilot conversation in Teams. "
                 "The prior transcript is this session; continue from it."
             ),
-            message_type=MessageType.TEXT,
-            source=source,
-            raw_message=raw_message,
-            message_id=message_id,
-            internal=True,
-            metadata={"gateway_session_id": str(record.get("hermes_session_id") or "")},
-            timestamp=datetime.now(),
-        )
+            "message_type": MessageType.TEXT,
+            "source": source,
+            "raw_message": raw_message,
+            "message_id": message_id,
+            "internal": False,
+            "metadata": {"gateway_session_id": str(record.get("hermes_session_id") or "")},
+            "timestamp": datetime.now(),
+        }
+        if "allow_gateway_control" in event_fields:
+            kwargs["allow_gateway_control"] = False
+        return MessageEvent(**kwargs)
 
     def _schedule_handoff_dispatch(self, ctx: invoke.InvokeContext, record: dict[str, Any]) -> None:
         """Queue the pin to run after this invoke returns its 200.
@@ -13907,6 +13951,9 @@ class Agent365Adapter(BasePlatformAdapter):
         chat_id = str(getattr(source, "chat_id", "") or "")
         if not chat_id or self._disconnecting or chat_id in self._retiring_chats:
             logger.warning("agent365 handoff pin skipped: chat retiring")
+            return
+        if not self._handoff_external_pin_supported():
+            logger.warning("agent365 handoff pin skipped: no external pin route")
             return
         sk = self._session_key_for(event)
         admission_key = sk or f"agent365:{chat_id}"
@@ -14004,6 +14051,12 @@ class Agent365Adapter(BasePlatformAdapter):
         record = self._handoff_tokens.get(token)
         if record is None:
             logger.warning("agent365 handoff/action unknown token=%s", token[:8])
+            return invoke.InvokeResponse(status=200, body={})
+        if not self._handoff_external_admission_allowed(ctx):
+            logger.warning(
+                "agent365 handoff/action refused token=%s reason=external_admission",
+                token[:8],
+            )
             return invoke.InvokeResponse(status=200, body={})
         teams_chat = str(ctx.conv.get("id") or "")
         origin_chat = str(record.get("conversation_id") or "")

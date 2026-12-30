@@ -115,6 +115,7 @@ class InvokeContext:
     conv: dict[str, Any]  # raw activity.conversation — NOT a ConversationRef
     chat_type: str  # "dm" | "group" | "channel" | "copilot_chat"
     path_tag: str  # "A" | "B" | "unknown"
+    authorized_sender_id: str = ""
     # 19w-b seam: the TokenFactory a tool-backed handler mints tokens with.
     # None for token-free names like task/fetch; wired when a v0.8.1 name needs it.
     delegated_token: Any | None = None
@@ -154,6 +155,7 @@ def build_invoke_context(
     *,
     claims: dict[str, Any] | None,
     path_tag: str,
+    authorized_sender_id: str = "",
 ) -> InvokeContext:
     """Assemble an ``InvokeContext`` from a *validated* invoke activity + the
     decoded JWT claims.
@@ -185,6 +187,7 @@ def build_invoke_context(
         conv=conv,
         chat_type=classify_chat_type(activity, path_tag),
         path_tag=path_tag,
+        authorized_sender_id=authorized_sender_id,
     )
 
 
