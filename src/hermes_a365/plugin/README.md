@@ -59,6 +59,8 @@ origin binding and reply targeting. When a session is already busy,
 recursive runner-drained queued follow-ups and concurrent messages from
 another origin that arrive before the active turn finishes do **not** get
 per-follow-up origin re-binding or cross-origin pending-merge isolation.
+Copilot-to-Teams continuations are refused, rather than merged, when either
+conversation is busy.
 See [#414](https://github.com/satscryption/Hermes-A365/issues/414) (from
 [#278](https://github.com/satscryption/Hermes-A365/issues/278)).
 
