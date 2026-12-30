@@ -237,6 +237,23 @@ def test_readme_what_works_file_consent() -> None:
     assert "docs/SURFACE.md" not in file_row
 
 
+def test_readme_pins_busy_session_reaction_wording() -> None:
+    text = README.read_text()
+    limits = _section(text, "## Known limitations", "## Security model")
+    assert "Other senders' reactions record without a turn (HTTP 200)" in limits
+    reverted = limits.replace(
+        " Other senders' reactions record without a turn (HTTP 200).",
+        "",
+    )
+
+    def _assert_reaction_busy_wording(section: str) -> None:
+        assert "Other senders' reactions record without a turn (HTTP 200)" in section
+
+    _assert_reaction_busy_wording(limits)
+    with pytest.raises(AssertionError):
+        _assert_reaction_busy_wording(reverted)
+
+
 def test_readme_known_limitations_invoke_and_busy() -> None:
     text = README.read_text()
     limits = _section(text, "## Known limitations", "## Security model")
@@ -755,7 +772,7 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     assert "Copilot-to-Teams continuations are refused, rather than merged, when either" in text
     assert "conversation is busy" in text
     assert "origin_busy" in text
-    assert "Reactions record without a turn (HTTP 200)" in text
+    assert "Other senders' reactions record without a turn (HTTP 200)" in text
     assert "HTTP 200" in text
 
     reverted = text.replace(

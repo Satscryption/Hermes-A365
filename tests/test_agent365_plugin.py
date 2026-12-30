@@ -32988,6 +32988,23 @@ class TestTurnFrame:
         handled_before = len(a._handled_events)
         admissions_before = set(a._agent_turn_admissions)
         guards_before = dict(a._agent_turn_guards)
+        handle_calls: list[Any] = []
+        real_handle = a.handle_message
+
+        async def track_handle(event: Any) -> None:
+            handle_calls.append(event)
+            await real_handle(event)
+
+        monkeypatch.setattr(a, "handle_message", track_handle)
+        reserve_calls = 0
+        real_reserve = a._reserve_agent_turn_admission
+
+        def counting_reserve(*args: Any, **kwargs: Any) -> bool:
+            nonlocal reserve_calls
+            reserve_calls += 1
+            return real_reserve(*args, **kwargs)
+
+        monkeypatch.setattr(a, "_reserve_agent_turn_admission", counting_reserve)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=a.build_app()), base_url="http://testserver"
         ) as client:
@@ -32998,6 +33015,8 @@ class TestTurnFrame:
             )
         assert response.status_code == 200
         assert len(a._handled_events) == handled_before
+        assert handle_calls == []
+        assert reserve_calls == 0
         assert not any(
             str(record.user_id) == "user-b"
             for record in a._turn_authority_ledger.values()
@@ -33008,7 +33027,17 @@ class TestTurnFrame:
             str(reaction.get("id") or ""), str(reaction["conversation"]["id"])
         ) is None
 
-    @pytest.mark.parametrize("busy_kind", ["session_task", "runner_sentinel", "media_pause"])
+    @pytest.mark.parametrize(
+        "busy_kind",
+        [
+            "session_task",
+            "runner_sentinel",
+            "media_pause",
+            "unbound_frame",
+            "active_sessions_only",
+            "pending_without_authority",
+        ],
+    )
     async def test_busy_session_without_proven_owner_refuses_http(
         self,
         runtime: Any,
@@ -33036,6 +33065,14 @@ class TestTurnFrame:
                     self._running_agents = {session_key: sentinel}
 
             a.gateway_runner = _Runner()
+        elif busy_kind == "unbound_frame":
+            a._turn_frame_stack_tokens[session_key] = [adapter_mod._UNBOUND_TURN_FRAME]
+        elif busy_kind == "active_sessions_only":
+            a._active_sessions[session_key] = asyncio.Event()
+        elif busy_kind == "pending_without_authority":
+            a._pending_messages[session_key] = _StubMessageEvent(
+                text="pending", message_id="pending-no-auth"
+            )
         else:
 
             async def hold_media(*_args: Any, **_kwargs: Any) -> Any:
@@ -33113,6 +33150,157 @@ class TestTurnFrame:
         assert a._ledger_record_for_message("fb-blocked", conv_id) is None
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
+
+    async def test_busy_fallback_session_key_refuses_same_sender(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        conv_id = "conv-fallback-busy-same"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: None)
+        fallback_key = f"agent365:{conv_id}"
+        owner = asyncio.create_task(asyncio.Event().wait())
+        a._session_tasks[fallback_key] = owner
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            inbound_a = _make_inbound(conv_id=conv_id, activity_id="fb-same", text="follow-up")
+            inbound_a["from"]["id"] = "user-a"
+            inbound_a["conversation"]["conversationType"] = "groupChat"
+            response = await client.post(
+                "/api/messages",
+                json=inbound_a,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json() == {"status": "unavailable", "reason": "origin_busy"}
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    @pytest.mark.parametrize("busy_kind", ["unbound_frame", "active_sessions_only"])
+    async def test_busy_cross_origin_reaction_refuses_before_admission(
+        self,
+        runtime: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        busy_kind: str,
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = f"busy-reaction-{busy_kind}"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        a._reactions_dispatch_agent_turn = True
+        TestMessageReaction()._seed(a)
+        if busy_kind == "unbound_frame":
+            a._turn_frame_stack_tokens[session_key] = [adapter_mod._UNBOUND_TURN_FRAME]
+        else:
+            a._active_sessions[session_key] = asyncio.Event()
+        reaction = _reaction_activity(added=[{"type": "like"}])
+        reaction["from"]["id"] = "user-b"
+        handle_calls: list[Any] = []
+        real_handle = a.handle_message
+
+        async def track_handle(event: Any) -> None:
+            handle_calls.append(event)
+            await real_handle(event)
+
+        monkeypatch.setattr(a, "handle_message", track_handle)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=a.build_app()), base_url="http://testserver"
+        ) as client:
+            response = await client.post(
+                "/api/messages",
+                json=reaction,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 200
+        assert handle_calls == []
+        assert a._ledger_record_for_message(
+            str(reaction.get("id") or ""), str(reaction["conversation"]["id"])
+        ) is None
+
+    async def test_busy_handle_message_zero_proven_refuses_cross_sender(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = runtime.adapter
+        session_key = "busy-hm-zero-proven"
+        a._active_sessions[session_key] = asyncio.Event()
+        base_calls: list[Any] = []
+
+        async def counting_super(base: Any, event: Any) -> None:
+            base_calls.append(event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", counting_super)
+        inbound_b = _make_inbound(activity_id="hm-blocked", conv_id="conv-1")
+        inbound_b["from"]["id"] = "user-b"
+        assert a.admit_turn_authority(
+            inbound_b, session_key, message_id="hm-blocked", authorized_user_id="user-b"
+        )
+        event = a._activity_to_event(inbound_b, media=([], [], adapter_mod.MessageType.TEXT))
+        await a.handle_message(event)
+        assert base_calls == []
+
+    async def test_busy_handle_message_rejects_same_user_different_conversation(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = runtime.adapter
+        session_key = "busy-hm-conv-mismatch"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        owner = asyncio.create_task(asyncio.Event().wait())
+        a._session_tasks[session_key] = owner
+        inbound_a = _make_inbound(activity_id="owner-a", conv_id="conv-1")
+        inbound_a["from"]["id"] = "user-a"
+        assert a.admit_turn_authority(
+            inbound_a, session_key, message_id="owner-a", authorized_user_id="user-a"
+        )
+        owner_record = a._ledger_record_for_message("owner-a", "conv-1")
+        assert owner_record is not None
+        a._own_turn_authority(owner_record, owner)
+        inbound_b = _make_inbound(activity_id="same-user-other-conv", conv_id="conv-2")
+        inbound_b["from"]["id"] = "user-a"
+        assert a.admit_turn_authority(
+            inbound_b, session_key, message_id="same-user-other-conv", authorized_user_id="user-a"
+        )
+        event = a._activity_to_event(inbound_b, media=([], [], adapter_mod.MessageType.TEXT))
+        base_calls: list[Any] = []
+
+        async def counting_super(base: Any, event: Any) -> None:
+            base_calls.append(event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", counting_super)
+        await a.handle_message(event)
+        assert base_calls == []
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    async def test_active_turns_full_forgets_delivery_id_for_retry(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = runtime.adapter
+        a._active_sessions["occupied-for-retry"] = asyncio.Event()
+        inbound = _make_inbound(conv_id="conv-active-retry", activity_id="retry-active-full")
+        inbound["from"]["id"] = "user-a"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            blocked = await client.post(
+                "/api/messages",
+                json=inbound,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert blocked.status_code == 503
+            assert blocked.json()["reason"] == "active_turns_full"
+            a._active_sessions.pop("occupied-for-retry", None)
+            retry = await client.post(
+                "/api/messages",
+                json=inbound,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
 
     async def test_origin_busy_forgets_delivery_id_for_retry(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch

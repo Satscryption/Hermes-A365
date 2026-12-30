@@ -3062,7 +3062,7 @@ class Agent365Adapter(BasePlatformAdapter):
             admission_key = sk or f"agent365:{chat_id}"
             busy_key = sk if sk is not None else admission_key
             incoming_authority = self._incoming_admission_authority_key(
-                admission_event, sk or admission_key, authorized_sender_id
+                admission_event, sk, authorized_sender_id
             )
             if self._busy_session_origin_conflict(busy_key, incoming_authority):
                 logger.warning("agent365 inbound refused: origin_busy while session busy")
@@ -3239,7 +3239,6 @@ class Agent365Adapter(BasePlatformAdapter):
                 if isinstance(owner, asyncio.Task):
                     self._note_session_task_chat(sk)
                     self._watch_agent_turn_owner(sk, turn_guard, owner)
-                    self._release_agent_turn_admission(admission_key)
                 elif sk not in getattr(self, "_active_sessions", {}):
                     self._agent_turn_guards.pop(sk, None)
                     self._release_request_media_leases(sk, request_media_leases)
@@ -3771,6 +3770,8 @@ class Agent365Adapter(BasePlatformAdapter):
             self._set_fatal_error("unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False)
             return False
         self._lifecycle_generation += 1
+        if is_reconnect:
+            self._agent_turn_admissions.clear()
         bridge = _import_bridge()
         try:
             import httpx
@@ -4846,28 +4847,9 @@ class Agent365Adapter(BasePlatformAdapter):
         sk = str(session_key or "").strip()
         if not sk:
             return set()
-        pending_record_ids: set[int] = set()
-        slot = self._pending_messages.get(sk)
-        if slot is not None:
-            carried = self._event_turn_authority(slot)
-            if carried is not None:
-                pending_record_ids.add(id(carried))
-        for pending_event in self._pending_turn_fifo.get(sk, ()):
-            carried = self._event_turn_authority(pending_event)
-            if carried is not None:
-                pending_record_ids.add(id(carried))
-        tasks = getattr(self, "_session_tasks", None) or {}
-        admissions = getattr(self, "_agent_turn_admissions", None) or {}
-        t, a = tasks.get(sk), admissions.get(sk)
-        inflight = (isinstance(t, asyncio.Task) and not t.done()) or (
-            isinstance(a, asyncio.Task) and not a.done())
         proven: set[tuple[str, ...]] = set()
         for record in self._turn_authority_ledger.values():
             if record.session_key != sk or not self._is_own_turn_authority(record):
-                continue
-            owner = self._turn_authority_owners.get((record.conversation_id, record.message_id))
-            held = owner is not None and not owner.done()
-            if not held and id(record) not in pending_record_ids and not inflight:
                 continue
             key = self._authority_key(record)
             if key:
@@ -4885,13 +4867,31 @@ class Agent365Adapter(BasePlatformAdapter):
         if not self._handoff_session_key_busy(sk):
             return False
         if not incoming_key:
-            return True
+            return str(sk or "").startswith("agent365:")
         proven = self._proven_busy_session_authority_keys(sk)
         if exclude_record is not None:
-            proven.discard(self._authority_key(exclude_record))
-            same_sender = incoming_key and any(k[0] == incoming_key[0] for k in proven)
-            return bool(proven) and not same_sender and incoming_key not in proven
+            own_key = self._authority_key(exclude_record)
+            was_sole = bool(own_key) and proven == {own_key}
+            proven.discard(own_key)
+            if proven:
+                return incoming_key not in proven
+            sole_entering = was_sole and incoming_key == own_key and sk not in (
+                getattr(self, "_active_sessions", None) or {}
+            ) and not (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk)
+            return not sole_entering
         if not proven:
+            if (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk):
+                return True
+            if sk in (getattr(self, "_active_sessions", None) or {}):
+                return True
+            pending = self._pending_messages.get(sk)
+            if pending is not None and self._event_turn_authority(pending) is None:
+                return True
+            if any(
+                self._event_turn_authority(ev) is None
+                for ev in self._pending_turn_fifo.get(sk, ())
+            ):
+                return True
             ledger = getattr(self, "_turn_authority_ledger", None) or {}
             running = getattr(getattr(self, "gateway_runner", None), "_running_agents", None)
             t, a = (getattr(self, "_session_tasks", None) or {}).get(sk), (
@@ -13419,7 +13419,7 @@ class Agent365Adapter(BasePlatformAdapter):
             admission_key = sk or f"agent365:{conv_id}"
             busy_key = sk if sk is not None else admission_key
             incoming_authority = self._incoming_admission_authority_key(
-                event, sk or admission_key, authorized_sender_id
+                event, sk, authorized_sender_id
             )
             origin_busy = self._busy_session_origin_conflict(busy_key, incoming_authority)
             if origin_busy and incoming_authority != batch_authority:
