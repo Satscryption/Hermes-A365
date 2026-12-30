@@ -613,7 +613,8 @@ class TestHandoffProfileBusyIsolation:
         _seed_copilot_origin(adapter)
         _bind_origin_db(adapter, _FakeOriginDb({_live_origin_row()["id"]: _live_origin_row()}))
         dest_key = _dest_handoff_session_key(adapter)
-        task = asyncio.create_task(asyncio.Event().wait())
+        hold = asyncio.Event()
+        task = asyncio.create_task(hold.wait())
         adapter._session_tasks[dest_key] = task
         adapter._session_key_to_conv[dest_key] = "conv-teams"
         link = adapter._mint_handoff_link("conv-cc", reason="test")
@@ -621,11 +622,17 @@ class TestHandoffProfileBusyIsolation:
         token = link.split("continuation=")[1]
         handle = AsyncMock()
         adapter.handle_message = handle
-        response = await adapter._handle_handoff_action(_handoff_ctx(token))
-        assert response.status == 200
-        assert token not in adapter._handoff_tokens
-        await _settle_handoff(adapter)
-        handle.assert_not_called()
+        try:
+            response = await adapter._handle_handoff_action(_handoff_ctx(token))
+            assert response.status == 200
+            assert token not in adapter._handoff_tokens
+            await _settle_handoff(adapter)
+            handle.assert_not_called()
+        finally:
+            hold.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     @pytest.mark.asyncio
     async def test_busy_unrelated_profile_chat_does_not_block_handoff(
@@ -649,7 +656,8 @@ class TestHandoffProfileBusyIsolation:
         other_key = (
             "agent:main:agent365:dm:conv-other:profile:other-profile"
         )
-        task = asyncio.create_task(asyncio.Event().wait())
+        hold = asyncio.Event()
+        task = asyncio.create_task(hold.wait())
         adapter._session_tasks[other_key] = task
         task._agent365_chat_id = "conv-other"  # type: ignore[attr-defined]
         link = adapter._mint_handoff_link("conv-cc", reason="test")
@@ -661,7 +669,13 @@ class TestHandoffProfileBusyIsolation:
             handled.append(event)
 
         adapter.handle_message = capture
-        response = await adapter._handle_handoff_action(_handoff_ctx(token))
-        assert response.status == 200
-        await _settle_handoff(adapter)
-        assert len(handled) == 1
+        try:
+            response = await adapter._handle_handoff_action(_handoff_ctx(token))
+            assert response.status == 200
+            await _settle_handoff(adapter)
+            assert len(handled) == 1
+        finally:
+            hold.set()
+            if not task.done():
+                task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
