@@ -961,7 +961,11 @@ class TestTurnBufferPlainFlushRetry:
         plugin_tests.TestEditMessage._patch_token_mint(monkeypatch)
         monkeypatch.setattr(a, "_await_outbound", lambda _c, coro: coro)
         handoff_suffix = "\n\n[Continue in Teams](https://teams.microsoft.com/l/chat/0/0?users=bot)"
-        monkeypatch.setattr(a, "_turn_buffer_handoff_suffix", lambda _cid: handoff_suffix)
+        monkeypatch.setattr(
+            a,
+            "_turn_buffer_handoff_suffix",
+            lambda _cid, _auth=None: handoff_suffix,
+        )
 
         async def force_plain_fallback(*_a: Any, **_k: Any) -> tuple[str, None]:
             return "fallback", None
@@ -1408,7 +1412,11 @@ class TestTurnBufferPlainFlushRetry:
         )
         plugin_tests.TestEditMessage._patch_token_mint(monkeypatch)
         monkeypatch.setattr(a, "_await_outbound", lambda _c, coro: coro)
-        monkeypatch.setattr(a, "_turn_buffer_handoff_suffix", lambda _cid: handoff_suffix)
+        monkeypatch.setattr(
+            a,
+            "_turn_buffer_handoff_suffix",
+            lambda _cid, _auth=None: handoff_suffix,
+        )
 
         async def force_plain_fallback(*_a: Any, **_k: Any) -> tuple[str, None]:
             return "fallback", None
