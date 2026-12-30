@@ -13922,59 +13922,75 @@ class Agent365Adapter(BasePlatformAdapter):
             if not sk:
                 return False
             tasks = getattr(self, "_session_tasks", None) or {}
-            for task in (
-                tasks.get(sk),
-                (getattr(self, "_agent_turn_admissions", None) or {}).get(sk),
-            ):
+            admissions = (getattr(self, "_agent_turn_admissions", None) or {}).get(sk)
+            for task in (tasks.get(sk), admissions):
                 if isinstance(task, asyncio.Task) and not task.done():
                     return True
-            if sk in (getattr(self, "_active_sessions", None) or {}):
+            for attr in ("_active_sessions", "_pending_messages"):
+                if sk in (getattr(self, attr, None) or {}):
+                    return True
+            if (getattr(self, "_pending_turn_fifo", None) or {}).get(sk) or (
+                getattr(self, "_turn_frame_stack_tokens", None) or {}
+            ).get(sk):
                 return True
-            if sk in (getattr(self, "_pending_messages", None) or {}):
-                return True
-            fifo = (getattr(self, "_pending_turn_fifo", None) or {}).get(sk)
-            if fifo:
-                return True
-            stack = (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk)
-            if stack:
-                return True
-            runner = getattr(self, "gateway_runner", None)
-            agents = getattr(runner, "_running_agents", None) if runner else None
+            agents = getattr(getattr(self, "gateway_runner", None), "_running_agents", None)
             if agents is not None and agents.get(sk) is not None:
                 return True
-            for record in (getattr(self, "_turn_authority_ledger", None) or {}).values():
-                if (
-                    isinstance(record, TurnAuthorityRecord)
-                    and record.session_key == sk
-                    and self._is_own_turn_authority(record)
-                ):
-                    return True
-            return False
+            return any(
+                isinstance(record, TurnAuthorityRecord)
+                and record.session_key == sk
+                and self._is_own_turn_authority(record)
+                for record in (getattr(self, "_turn_authority_ledger", None) or {}).values()
+            )
         except Exception:
             return True
 
     def _handoff_chat_busy(self, chat_id: str) -> bool:
-        target = str(chat_id)
-        keys: list[str] = []
-        seen: set[str] = set()
-        tasks = getattr(self, "_session_tasks", None) or {}
-        mapping = getattr(self, "_session_key_to_conv", None) or {}
+        try:
+            target, seen = str(chat_id), set()
+            tail, mid = f":{target}", f":{target}:"
+            mapping = getattr(self, "_session_key_to_conv", None) or {}
+            tasks = getattr(self, "_session_tasks", None) or {}
+            ledger = getattr(self, "_turn_authority_ledger", None) or {}
+            bags = (
+                "_active_sessions", "_session_tasks", "_agent_turn_admissions", "_pending_messages",
+                "_pending_turn_fifo", "_turn_frame_stack_tokens",
+            )
 
-        def note(session_key: str) -> None:
-            sk = str(session_key)
-            if sk and sk not in seen:
+            def busy(raw: object) -> bool:
+                sk = str(raw or "").strip()
+                if not sk or sk in seen:
+                    return False
                 seen.add(sk)
-                keys.append(sk)
+                task = tasks.get(sk)
+                own = (
+                    mapping.get(sk) == target
+                    or sk.endswith(tail)
+                    or mid in sk
+                    or (
+                        isinstance(task, asyncio.Task)
+                        and not task.done()
+                        and getattr(task, "_agent365_chat_id", None) == target
+                    )
+                )
+                if not own:
+                    own = any(
+                        isinstance(record, TurnAuthorityRecord)
+                        and record.session_key == sk
+                        and record.conversation_id == target
+                        for record in ledger.values()
+                    )
+                return own and self._handoff_session_key_busy(sk)
 
-        for session_key, task in tasks.items():
-            if isinstance(task, asyncio.Task) and not task.done():
-                stamped = getattr(task, "_agent365_chat_id", None) or mapping.get(session_key)
-                if stamped == target:
-                    note(session_key)
-        for session_key, owner in mapping.items():
-            if owner == target:
-                note(session_key)
-        return any(self._handoff_session_key_busy(sk) for sk in keys)
+            keys = [key for bag in bags for key in (getattr(self, bag, None) or {})]
+            keys.extend(
+                r.session_key for r in ledger.values() if isinstance(r, TurnAuthorityRecord)
+            )
+            if running := getattr(getattr(self, "gateway_runner", None), "_running_agents", None):
+                keys.extend(running)
+            return any(busy(key) for key in keys)
+        except Exception:
+            return True
 
     def _handoff_refuse_continuation(
         self, ctx: invoke.InvokeContext, record: dict[str, Any]
@@ -14022,9 +14038,7 @@ class Agent365Adapter(BasePlatformAdapter):
         task.add_done_callback(self._handoff_dispatch_tasks.discard)
 
     async def _dispatch_handoff_continuation(
-        self,
-        ctx: invoke.InvokeContext,
-        record: dict[str, Any],
+        self, ctx: invoke.InvokeContext, record: dict[str, Any]
     ) -> None:
         try:
             await asyncio.sleep(0)
@@ -14038,9 +14052,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 return
             reply_activity_id = self._remember_handoff_destination(ctx)
             event = self._build_handoff_message_event(
-                ctx,
-                record,
-                reply_activity_id=reply_activity_id,
+                ctx, record, reply_activity_id=reply_activity_id
             )
             await self._run_handoff_turn(event, admission_key=admission_key)
         except asyncio.CancelledError:
@@ -14048,12 +14060,7 @@ class Agent365Adapter(BasePlatformAdapter):
         except Exception:
             logger.warning("agent365 handoff dispatch failed", exc_info=True)
 
-    async def _run_handoff_turn(
-        self,
-        event: MessageEvent,
-        *,
-        admission_key: str,
-    ) -> None:
+    async def _run_handoff_turn(self, event: MessageEvent, *, admission_key: str) -> None:
         """Run the pin through the inbound turn lifecycle.
 
         Admission, ``_session_key_to_conv``, and ``_AGENT_TURN_LIFECYCLE``
