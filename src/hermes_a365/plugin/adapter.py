@@ -3060,6 +3060,16 @@ class Agent365Adapter(BasePlatformAdapter):
             )
             sk = self._session_key_for(admission_event)
             admission_key = sk or f"agent365:{chat_id}"
+            busy_key = sk if sk is not None else admission_key
+            incoming_authority = self._incoming_admission_authority_key(
+                admission_event, sk, authorized_sender_id
+            )
+            if self._busy_session_origin_conflict(busy_key, incoming_authority):
+                logger.warning("agent365 inbound refused: origin_busy while session busy")
+                return JSONResponse(
+                    {"status": "unavailable", "reason": "origin_busy"},
+                    status_code=503,
+                )
             if not self._reserve_agent_turn_admission(admission_key):
                 return JSONResponse(
                     {"status": "unavailable", "reason": "active_turns_full"},
@@ -4814,6 +4824,67 @@ class Agent365Adapter(BasePlatformAdapter):
             record.session_key,
         )
 
+    def _incoming_admission_authority_key(
+        self,
+        event: Any,
+        session_key: str | None,
+        authorized_user_id: str,
+    ) -> tuple[str, ...]:
+        if session_key is None:
+            return ()
+        user_id = str(authorized_user_id or "").strip().lower()
+        conv_id = self._chat_id_from_processing_event(event)
+        sk = str(session_key or "").strip()
+        if not user_id or not conv_id or not sk:
+            return ()
+        return (user_id, conv_id, self.tenant_id.lower(), sk)
+
+    def _proven_busy_session_authority_keys(self, session_key: str) -> set[tuple[str, ...]]:
+        sk = str(session_key or "").strip()
+        if not sk:
+            return set()
+        pending_record_ids: set[int] = set()
+        slot = self._pending_messages.get(sk)
+        if slot is not None:
+            carried = self._event_turn_authority(slot)
+            if carried is not None:
+                pending_record_ids.add(id(carried))
+        for pending_event in self._pending_turn_fifo.get(sk, ()):
+            carried = self._event_turn_authority(pending_event)
+            if carried is not None:
+                pending_record_ids.add(id(carried))
+        proven: set[tuple[str, ...]] = set()
+        for record in self._turn_authority_ledger.values():
+            if record.session_key != sk or not self._is_own_turn_authority(record):
+                continue
+            owner = self._turn_authority_owners.get((record.conversation_id, record.message_id))
+            held = owner is not None and not owner.done()
+            if not held and id(record) not in pending_record_ids:
+                continue
+            key = self._authority_key(record)
+            if key:
+                proven.add(key)
+        return proven
+
+    def _busy_session_origin_conflict(
+        self,
+        session_key: str,
+        incoming_key: tuple[str, ...],
+        *,
+        exclude_record: TurnAuthorityRecord | None = None,
+    ) -> bool:
+        sk = str(session_key or "").strip()
+        if not self._handoff_session_key_busy(sk):
+            return False
+        if not incoming_key:
+            return True
+        proven = self._proven_busy_session_authority_keys(sk)
+        if exclude_record is not None:
+            proven.discard(self._authority_key(exclude_record))
+        if not proven:
+            return False
+        return not (len(proven) == 1 and incoming_key in proven)
+
     @contextlib.contextmanager
     def _turn_frame_scope(
         self,
@@ -4918,9 +4989,19 @@ class Agent365Adapter(BasePlatformAdapter):
         return _UNBOUND_TURN_FRAME
 
     def _pending_turn_origins_compatible(self, existing: Any, incoming: Any) -> bool:
-        return self._authority_key(self._event_turn_authority(existing)) == self._authority_key(
-            self._event_turn_authority(incoming)
-        )
+        existing_record = self._event_turn_authority(existing)
+        incoming_record = self._event_turn_authority(incoming)
+        if existing_record is None or incoming_record is None:
+            return False
+        if not self._is_own_turn_authority(existing_record) or not self._is_own_turn_authority(
+            incoming_record
+        ):
+            return False
+        existing_key = self._authority_key(existing_record)
+        incoming_key = self._authority_key(incoming_record)
+        if not existing_key or not incoming_key:
+            return False
+        return existing_key == incoming_key
 
     def _pending_turn_fifo_for(self, session_key: str) -> deque[Any]:
         return self._pending_turn_fifo.setdefault(session_key, deque())
@@ -5081,6 +5162,14 @@ class Agent365Adapter(BasePlatformAdapter):
         record = self._event_turn_authority(event)
         if record is None:
             logger.warning("agent365 dispatch rejected: event has no turn authority ledger entry")
+            return
+        if self._busy_session_origin_conflict(
+            record.session_key,
+            self._authority_key(record),
+            exclude_record=record,
+        ):
+            self._release_turn_authority_owner(record)
+            logger.warning("agent365 dispatch rejected: origin_busy while session busy")
             return
         key = (record.conversation_id, record.message_id)
         current = asyncio.current_task()
@@ -13308,6 +13397,16 @@ class Agent365Adapter(BasePlatformAdapter):
                 source.message_id = user_activity_id
             sk = self._session_key_for(event)
             admission_key = sk or f"agent365:{conv_id}"
+            busy_key = sk if sk is not None else admission_key
+            incoming_authority = self._incoming_admission_authority_key(
+                event, sk, authorized_sender_id
+            )
+            if self._busy_session_origin_conflict(busy_key, incoming_authority):
+                logger.warning(
+                    "agent365 messageReaction recorded without a turn: "
+                    "origin_busy while session busy"
+                )
+                continue
             if not self._reserve_agent_turn_admission(admission_key):
                 logger.warning(
                     "agent365 messageReaction recorded without a turn: active turns full"

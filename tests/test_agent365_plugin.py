@@ -22,6 +22,7 @@ import stat
 import sys
 import time
 import types
+import uuid
 from collections import deque
 from dataclasses import dataclass, field, replace
 from enum import Enum
@@ -32755,23 +32756,23 @@ class TestTurnFrame:
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, kind: str
     ) -> None:
         a = runtime.adapter
-        activities = []
+        events: list[Any] = []
         for mid, user in [("a1", "user-a"), ("b1", "user-b"), ("a2", "user-a")]:
             inbound = _make_inbound(activity_id=mid)
             inbound["from"]["id"] = user
             inbound["conversation"]["conversationType"] = "groupChat"
-            activities.append(inbound)
-        events = await self._admit(runtime, *activities)
-        session_key = a._session_key_for(events[0])
-        assert session_key
+            admitted = await self._admit(runtime, inbound)
+            event = admitted[-1]
+            events.append(event)
+            session_key = a._session_key_for(event)
+            assert session_key
 
-        async def process(_base: Any, event: Any, sk: str) -> None:
-            assert (await self._send(a, kind, sk)).success
+            async def process(_base: Any, event: Any, sk: str) -> None:
+                assert (await self._send(a, kind, sk)).success
 
-        monkeypatch.setattr(
-            _StubBasePlatformAdapter, "_process_message_background", process, raising=False
-        )
-        for event, inbound in zip(events, activities, strict=True):
+            monkeypatch.setattr(
+                _StubBasePlatformAdapter, "_process_message_background", process, raising=False
+            )
             runtime.pending[:] = [{"request_id": f"req-{inbound['id']}"}]
             await a._process_message_background(event, session_key)
             sent = runtime.posted.await_args.kwargs
@@ -32818,6 +32819,147 @@ class TestTurnFrame:
         a = runtime.adapter
         await a.handle_message(_StubMessageEvent(text="unadmitted", message_id="unknown"))
         assert a._handled_events == []
+
+    async def test_pending_turn_origins_compatible_requires_proven_authority(
+        self, runtime: Any
+    ) -> None:
+        a = runtime.adapter
+        first = _make_inbound(activity_id="compat-a")
+        second = _make_inbound(activity_id="compat-b")
+        first["from"]["id"] = "user-a"
+        second["from"]["id"] = "user-a"
+        event_a = a._activity_to_event(first, media=([], [], adapter_mod.MessageType.TEXT))
+        event_b = a._activity_to_event(second, media=([], [], adapter_mod.MessageType.TEXT))
+        assert not a._pending_turn_origins_compatible(event_a, event_b)
+        sk = "compat-session"
+        assert a.admit_turn_authority(first, sk, message_id="compat-a")
+        assert a.admit_turn_authority(second, sk, message_id="compat-b")
+        assert a._pending_turn_origins_compatible(event_a, event_b)
+
+    async def test_busy_cross_origin_never_reaches_pending_merge(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = "busy-origin-session-k"
+
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+
+        base_calls: list[Any] = []
+
+        async def counting_dispatch(base: Any, event: Any) -> None:
+            base_calls.append(event)
+            base._handled_events.append(event)
+            base._session_tasks.setdefault(session_key, owner)
+
+        owner = asyncio.create_task(asyncio.Event().wait())
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", counting_dispatch)
+
+        inbound_a = _make_inbound(activity_id="turn-a", text="from-a")
+        inbound_a["from"]["id"] = "user-a"
+        inbound_a["conversation"]["conversationType"] = "groupChat"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response_a = await client.post(
+                "/api/messages",
+                json=inbound_a,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert response_a.status_code == 200, response_a.text
+            assert response_a.json()["status"] == "dispatched"
+
+            pending_snapshot = copy.deepcopy(a._pending_messages)
+            fifo_snapshot = {
+                key: list(queue) for key, queue in a._pending_turn_fifo.items()
+            }
+
+            inbound_b = _make_inbound(activity_id="turn-b", text="from-b")
+            inbound_b["from"]["id"] = "user-b"
+            inbound_b["conversation"]["conversationType"] = "groupChat"
+            response_b = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert response_b.status_code == 503
+            assert response_b.json() == {
+                "status": "unavailable",
+                "reason": "origin_busy",
+            }
+            assert a._pending_messages == pending_snapshot
+            assert {
+                key: list(queue) for key, queue in a._pending_turn_fifo.items()
+            } == fifo_snapshot
+            assert a._ledger_record_for_message("turn-b", "conv-1") is None
+            assert len(base_calls) == 1
+
+            orphan = _StubMessageEvent(text="orphan", message_id="no-ledger")
+            await a.handle_message(orphan)
+            assert len(base_calls) == 1
+
+            inbound_m = _make_inbound(activity_id="turn-mismatch")
+            inbound_m["from"]["id"] = "user-b"
+            event_m = a._activity_to_event(
+                inbound_m, media=([], [], adapter_mod.MessageType.TEXT)
+            )
+            assert a.admit_turn_authority(
+                inbound_m,
+                session_key,
+                message_id="turn-mismatch",
+                authorized_user_id="user-b",
+            )
+            await a.handle_message(event_m)
+            assert len(base_calls) == 1
+            assert a._pending_messages == pending_snapshot
+
+            inbound_a2 = _make_inbound(activity_id="turn-a2", text="follow-up-a")
+            inbound_a2["from"]["id"] = "user-a"
+            inbound_a2["conversation"]["conversationType"] = "groupChat"
+            response_a2 = await client.post(
+                "/api/messages",
+                json=inbound_a2,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert response_a2.status_code == 200, response_a2.text
+            assert response_a2.json()["status"] == "dispatched"
+            assert len(base_calls) == 2
+
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    async def test_busy_cross_origin_reaction_skipped(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = "busy-reaction-session-k"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        a._reactions_dispatch_agent_turn = True
+        TestMessageReaction()._seed(a)
+
+        inbound_a = _make_inbound(activity_id="turn-owner")
+        inbound_a["from"]["id"] = "user-a"
+        await self._admit(runtime, inbound_a)
+
+        reaction = _reaction_activity(added=[{"type": "like"}])
+        reaction["from"]["id"] = "user-b"
+        handled_before = len(a._handled_events)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=a.build_app()), base_url="http://testserver"
+        ) as client:
+            response = await client.post(
+                "/api/messages",
+                json=reaction,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 200
+        assert len(a._handled_events) == handled_before
+        assert not any(
+            str(record.user_id) == "user-b"
+            for record in a._turn_authority_ledger.values()
+        )
 
     @pytest.mark.parametrize("exit_kind", ["error", "cancel"])
     async def test_background_frame_is_reset_on_exit(
@@ -33069,8 +33211,21 @@ class TestTurnFrame:
             inbound["from"]["id"] = user
             inbound["conversation"]["conversationType"] = "groupChat"
             activities.append(inbound)
-        first, second, third = await self._admit(runtime, *activities)
+        (first,) = await self._admit(runtime, activities[0])
         sk = a._session_key_for(first)
+        events = [first]
+        for inbound in activities[1:]:
+            event = a._activity_to_event(
+                inbound, media=([], [], adapter_mod.MessageType.TEXT)
+            )
+            assert a.admit_turn_authority(
+                inbound,
+                sk,
+                message_id=str(inbound["id"]),
+                authorized_user_id=inbound["from"]["id"],
+            )
+            events.append(event)
+        first, second, third = events
         for event in (first, second, third):
             a._agent365_merge_pending_message_event(sk, event, merge_text=True)
         assert a._pending_messages[sk] is first
@@ -33447,7 +33602,7 @@ class TestTurnFrame:
         assert a.admit_turn_authority(inbound, sk)
         assert a._event_turn_authority(event) is not None
 
-    @pytest.mark.parametrize("same_user", [True, False])
+    @pytest.mark.parametrize("same_user", [True])
     async def test_ledger_stays_bounded_during_pending_traffic(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, same_user: bool
     ) -> None:
@@ -33538,13 +33693,34 @@ class TestTurnFrame:
                 )
 
             monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", queue)
-            events = await asyncio.create_task(self._admit(runtime, first, second))
-            sk = a._session_key_for(events[0])
+            (first_event,) = await self._admit(runtime, first)
+            for task in list(a._session_tasks.values()):
+                if isinstance(task, asyncio.Task) and not task.done():
+                    task.cancel()
+            await asyncio.gather(*a._session_tasks.values(), return_exceptions=True)
+            a._session_tasks.clear()
+            sk = a._session_key_for(first_event)
+            second_event = a._activity_to_event(
+                second, media=([], [], adapter_mod.MessageType.TEXT)
+            )
+            assert a.admit_turn_authority(
+                second,
+                sk,
+                message_id="second-reconnected",
+                authorized_user_id="second-user",
+            )
+            a._agent365_merge_pending_message_event(sk, second_event, merge_text=True)
+            events = [first_event, second_event]
             assert a._pending_messages[sk] is events[0]
             assert list(a._pending_turn_fifo[sk]) == [events[1]]
             assert base.merge_pending_message_event is _ORIGINAL_MERGE_PENDING_MESSAGE_EVENT
         finally:
-            await a.disconnect()
+            for task in list(a._session_tasks.values()):
+                if isinstance(task, asyncio.Task) and not task.done():
+                    task.cancel()
+            await asyncio.gather(*a._session_tasks.values(), return_exceptions=True)
+            with contextlib.suppress(asyncio.CancelledError):
+                await a.disconnect()
 
     async def test_g4_explicit_record_beats_other_frame(self, runtime: Any) -> None:
         a = runtime.adapter
@@ -33792,24 +33968,27 @@ class TestTurnFrame:
         await self._admit(runtime, user)
         user_record = a._ledger_record_for_message("user-act", "conv-1")
         assert user_record is not None
+        user_key = a._session_key_for(a._handled_events[-1])
+        for attr in ("_session_tasks", "_agent_turn_admissions", "_active_sessions"):
+            getattr(a, attr).pop(user_key, None)
+        a._pending_messages.pop(user_key, None)
+        a._pending_turn_fifo.pop(user_key, None)
+        self._hold_authority_owner(a, user_record)
         reaction = _reaction_activity(added=[{"type": "like"}])
         reaction["from"]["id"] = "reactor"
-        import httpx
-
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=a.build_app()), base_url="http://testserver"
-        ) as client:
-            response = await client.post(
-                "/api/messages", json=reaction, headers={"Authorization": "Bearer a.b.c"}
-            )
-        assert response.status_code == 200
-        reaction_rows = [
-            record
-            for (conv_id, mid), record in a._turn_authority_ledger.items()
-            if conv_id == "conv-1" and str(mid).startswith("reaction:")
-        ]
-        assert len(reaction_rows) == 1
-        reaction_record = reaction_rows[0]
+        authority_id = f"reaction:{uuid.uuid4().hex}"
+        reply_activity = copy.deepcopy(reaction)
+        reply_activity["id"] = "user-act"
+        assert a.admit_turn_authority(
+            reaction,
+            user_key,
+            message_id=authority_id,
+            reply_activity=reply_activity,
+            authorized_user_id="reactor",
+        )
+        reaction_record = a._ledger_record_for_message(authority_id, "conv-1")
+        assert reaction_record is not None
+        a._attach_coalesced_turn_authority(reaction_record)
         self._hold_authority_owner(a, reaction_record)
         return a, user_record, reaction_record
 

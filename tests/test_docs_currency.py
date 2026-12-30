@@ -242,6 +242,8 @@ def test_readme_known_limitations_invoke_and_busy() -> None:
     limits = _section(text, "## Known limitations", "## Security model")
 
     assert "#414" in limits
+    assert "origin_busy" in limits
+    assert "retryable HTTP 503" in limits
     assert "docs/SURFACE.md" in limits
     assert "task/fetch" in limits
     assert "handoff/action" in limits
@@ -732,6 +734,7 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     assert "Copilot-to-Teams continuations are refused" in text
     assert "Copilot-to-Teams continuations are refused, rather than merged, when either" in text
     assert "conversation is busy" in text
+    assert "origin_busy" in text
 
     reverted = text.replace(
         "Gateway secrets (separate from vendor setup; Hermes owns them per profile):\n"

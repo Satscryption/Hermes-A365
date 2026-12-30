@@ -158,10 +158,12 @@ This release ships both paths GA: Path A (AI Teammate) and Path B
 are documented limits and known issues for this release, not regressions.
 
 - **Busy sessions (gateway plugin).** Single-turn and strictly sequential
-  turns keep their normal reply origin. A queued recursive follow-up while a
-  session is busy may lack a fresh origin binding, and concurrent messages
-  from different origins can lack isolation during pending-message merging.
-  Do not rely on cross-origin guarantees in shared-origin workflows. See the
+  turns keep their normal reply origin. While a conversation session is busy,
+  ordinary messages from a different sender or with unproven origin identity are
+  refused with a retryable HTTP 503 (`origin_busy`); only the same sender in the
+  same conversation and session can queue another turn. A queued recursive
+  follow-up while a session is busy may still lack a fresh origin binding. See
+  the
   [Rule 9 caveat](src/hermes_a365/plugin/README.md#busy-session-caveat-hermes-plugin-catalog-rule-9)
   and [#414](https://github.com/Satscryption/Hermes-A365/issues/414).
 - **Path B (Copilot Chat) requires Azure + a separate Entra app.** The
