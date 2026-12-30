@@ -729,6 +729,9 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     """C3: plugin README documents scoped gateway secrets and deprecated extras."""
     text = PLUGIN_README.read_text(encoding="utf-8")
     _assert_plugin_readme_gateway_scoped_secrets(text)
+    assert "Copilot-to-Teams continuations are refused" in text
+    assert "Copilot-to-Teams continuations are refused, rather than merged, when either" in text
+    assert "conversation is busy" in text
 
     reverted = text.replace(
         "Gateway secrets (separate from vendor setup; Hermes owns them per profile):\n"
@@ -1742,6 +1745,8 @@ def _assert_protocol_transport_and_error_recovery(
     assert "(`send_image`) at **1.6**" in protocol_text
     assert "(`_action_submit_card`) at **1.5**" in protocol_text
     assert "handoff/action" in protocol_text and "200" in protocol_text and "{}" in protocol_text
+    assert "refused without changing conversation routing" in protocol_text
+    assert "message the bot in Teams" in protocol_text
     assert "file-consent / handoff cards may use" not in protocol_text
 
     stale_protocol = (

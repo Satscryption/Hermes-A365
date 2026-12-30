@@ -162,7 +162,10 @@ Version follows the **producer**, not a single fleet-wide pin:
 
 `handoff/action` is not an Adaptive Card — it always returns HTTP **200** +
 JSON `{}` on the invoke turn (refusal and success alike; Teams treats non-200
-as a failed handoff).
+as a failed handoff). After that acknowledgement, a scheduled continuation is
+refused without changing conversation routing when the origin or destination
+conversation is busy, the destination session cannot be resolved, or the host
+cannot admit the pin; the user can message the bot in Teams instead.
 
 Host renderers still cap features per channel (Outlook ~1.5, Teams/Copilot
 ~1.6, Copilot `Action.Execute` / `adaptiveCard/action`).

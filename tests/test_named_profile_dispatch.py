@@ -589,3 +589,79 @@ class TestMultiplexTeamsMediaSourceReuse:
         assert response.json()["status"] == "dispatched"
         assert len(captured) == 1
         assert captured[0][1] == a._session_key_for(captured[0][0])
+
+
+class TestHandoffProfileBusyIsolation:
+    @pytest.mark.asyncio
+    async def test_busy_destination_profile_key_refuses_handoff(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from test_agent365_plugin import (
+            _bind_origin_db,
+            _dest_handoff_session_key,
+            _FakeOriginDb,
+            _handoff_ctx,
+            _live_origin_row,
+            _seed_copilot_origin,
+            _settle_handoff,
+        )
+
+        _install_profiled_session_hosts(monkeypatch)
+        adapter = _make_adapter(monkeypatch, group_sessions_per_user=False)
+        adapter._owner_profile = "handoff-dest"
+        adapter._handoff_external_pin_supported = types.MethodType(lambda _s: True, adapter)
+        _seed_copilot_origin(adapter)
+        _bind_origin_db(adapter, _FakeOriginDb({_live_origin_row()["id"]: _live_origin_row()}))
+        dest_key = _dest_handoff_session_key(adapter)
+        task = asyncio.create_task(asyncio.Event().wait())
+        adapter._session_tasks[dest_key] = task
+        adapter._session_key_to_conv[dest_key] = "conv-teams"
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        assert link is not None
+        token = link.split("continuation=")[1]
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_busy_unrelated_profile_chat_does_not_block_handoff(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from test_agent365_plugin import (
+            _bind_origin_db,
+            _FakeOriginDb,
+            _handoff_ctx,
+            _live_origin_row,
+            _seed_copilot_origin,
+            _settle_handoff,
+        )
+
+        _install_profiled_session_hosts(monkeypatch)
+        adapter = _make_adapter(monkeypatch, group_sessions_per_user=False)
+        adapter._owner_profile = "handoff-dest"
+        adapter._handoff_external_pin_supported = types.MethodType(lambda _s: True, adapter)
+        _seed_copilot_origin(adapter)
+        _bind_origin_db(adapter, _FakeOriginDb({_live_origin_row()["id"]: _live_origin_row()}))
+        other_key = (
+            "agent:main:agent365:dm:conv-other:profile:other-profile"
+        )
+        task = asyncio.create_task(asyncio.Event().wait())
+        adapter._session_tasks[other_key] = task
+        task._agent365_chat_id = "conv-other"  # type: ignore[attr-defined]
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        assert link is not None
+        token = link.split("continuation=")[1]
+        handled: list[Any] = []
+
+        async def capture(event: Any) -> None:
+            handled.append(event)
+
+        adapter.handle_message = capture
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        await _settle_handoff(adapter)
+        assert len(handled) == 1

@@ -22,6 +22,7 @@ import stat
 import sys
 import time
 import types
+from collections import deque
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -33125,6 +33126,14 @@ class TestTurnFrame:
         inbound = _make_inbound(conv_id="conv-teams", activity_id="handoff-user")
         inbound["from"]["aadObjectId"] = _HANDOFF_USER
         await self._admit(runtime, inbound)
+        admitted = a._handled_events[-1]
+        admit_key = a._session_key_for(admitted)
+        a._session_tasks.pop(admit_key, None)
+        a._agent_turn_admissions.pop(admit_key, None)
+        a._active_sessions.pop(admit_key, None)
+        for conv_id, _message_id in list(a._turn_authority_ledger):
+            if conv_id == "conv-teams":
+                a._turn_authority_ledger.pop((conv_id, _message_id), None)
         _seed_copilot_origin(a)
         _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
         link = a._mint_handoff_link("conv-cc", reason="test")
@@ -34475,6 +34484,18 @@ async def _settle_handoff(adapter: Any) -> None:
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def _dest_handoff_session_key(adapter: Any) -> str:
+    ctx = _handoff_ctx("unused")
+    record = {
+        "conversation_id": "conv-cc",
+        "hermes_session_id": "sess-cc",
+    }
+    event = adapter._build_handoff_message_event(ctx, record, reply_activity_id="")
+    key = adapter._session_key_for(event)
+    assert key is not None
+    return key
+
+
 class TestHandoffSessionPin:
     """#82 — resolve, pin, consume, and fail closed. No live Teams round trip."""
 
@@ -34975,6 +34996,216 @@ class TestHandoffSessionPin:
         assert token in adapter._handoff_tokens
         await _settle_handoff(adapter)
         assert adapter._handled_events == []
+
+    @staticmethod
+    def _dest_session_key(adapter: Any) -> str:
+        return _dest_handoff_session_key(adapter)
+
+    @staticmethod
+    def _origin_session_key(adapter: Any) -> str:
+        return _live_origin_row()["session_key"]
+
+    @staticmethod
+    def _routing_snapshot(adapter: Any, *, dest_conv: str = "conv-teams") -> dict[str, Any]:
+        ref = adapter._conversations.get(dest_conv)
+        return {
+            "dest_ref": copy.deepcopy(ref) if ref is not None else None,
+            "session_key_to_conv": dict(adapter._session_key_to_conv),
+            "ledger": dict(adapter._turn_authority_ledger),
+            "admissions": dict(adapter._agent_turn_admissions),
+        }
+
+    @staticmethod
+    def _assert_routing_unchanged(before: dict[str, Any], after: dict[str, Any]) -> None:
+        assert after["dest_ref"] == before["dest_ref"]
+        assert after["session_key_to_conv"] == before["session_key_to_conv"]
+        assert after["ledger"] == before["ledger"]
+        assert after["admissions"] == before["admissions"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("side", ["origin", "destination"])
+    @pytest.mark.parametrize("busy_kind", ["session_task", "admission", "runner_sentinel"])
+    async def test_handoff_refuses_busy_source_or_destination_after_ack(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        side: str,
+        busy_kind: str,
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        dest_key = self._dest_session_key(adapter)
+        origin_key = self._origin_session_key(adapter)
+        target_key = origin_key if side == "origin" else dest_key
+        if side == "origin" and busy_kind in ("runner_sentinel", "admission"):
+            adapter._session_key_to_conv[origin_key] = "conv-cc"
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        assert link is not None
+        token = link.split("continuation=")[1]
+        handle = AsyncMock()
+        hold = asyncio.Event()
+
+        def inject_busy_state() -> None:
+            if busy_kind == "session_task":
+                task = asyncio.create_task(hold.wait())
+                adapter._session_tasks[target_key] = task
+                task._agent365_chat_id = (
+                    "conv-cc" if side == "origin" else "conv-teams"
+                )  # type: ignore[attr-defined]
+            elif busy_kind == "admission":
+                task = asyncio.create_task(hold.wait())
+                adapter._agent_turn_admissions[target_key] = task
+            else:
+                sentinel = object()
+
+                class _Runner:
+                    _AGENT_PENDING_SENTINEL = sentinel
+
+                    def __init__(self) -> None:
+                        self._running_agents = {target_key: sentinel}
+
+                adapter.gateway_runner = _Runner()
+
+        real_refusal = adapter._handoff_refuse_continuation
+
+        def refusal_with_busy(
+            ctx: Any, record: dict[str, Any]
+        ) -> tuple[str | None, str | None]:
+            inject_busy_state()
+            return real_refusal(ctx, record)
+
+        adapter._handoff_refuse_continuation = types.MethodType(refusal_with_busy, adapter)
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert response.body == {}
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_unresolved_destination_key_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        adapter._session_key_for = types.MethodType(lambda _self, _event: None, adapter)
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_when_source_no_longer_live_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        calls = {"n": 0}
+        real_lookup = adapter._lookup_live_origin_session
+
+        def lookup(**kwargs: Any) -> str | None:
+            calls["n"] += 1
+            if calls["n"] <= 1:
+                return real_lookup(**kwargs)
+            return "ended-session"
+
+        adapter._lookup_live_origin_session = lookup
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_when_external_pin_disabled_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        real_sleep = asyncio.sleep
+
+        async def sleep_then_disable(delay: float) -> None:
+            if delay == 0:
+                adapter._handoff_external_pin_supported = types.MethodType(
+                    lambda _self: False, adapter
+                )
+            await real_sleep(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep_then_disable)
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_destination_pending_fifo_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        dest_key = self._dest_session_key(adapter)
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        real_sleep = asyncio.sleep
+
+        async def sleep_then_fifo(delay: float) -> None:
+            if delay == 0:
+                adapter._pending_turn_fifo[dest_key] = deque(["queued"])
+            await real_sleep(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep_then_fifo)
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_destination_frame_stack_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        dest_key = self._dest_session_key(adapter)
+        before = self._routing_snapshot(adapter)
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        real_sleep = asyncio.sleep
+
+        async def sleep_then_stack(delay: float) -> None:
+            if delay == 0:
+                adapter._turn_frame_stack_tokens[dest_key] = [adapter_mod._UNBOUND_TURN_FRAME]
+            await real_sleep(delay)
+
+        monkeypatch.setattr(asyncio, "sleep", sleep_then_stack)
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        assert token not in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        handle.assert_not_called()
+        self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
 
 
 # ---------------------------------------------------------------------------

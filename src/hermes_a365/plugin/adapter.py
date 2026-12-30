@@ -13916,6 +13916,98 @@ class Agent365Adapter(BasePlatformAdapter):
             kwargs["allow_gateway_control"] = False
         return MessageEvent(**kwargs)
 
+    def _handoff_session_key_busy(self, session_key: str) -> bool:
+        try:
+            sk = str(session_key or "").strip()
+            if not sk:
+                return False
+            tasks = getattr(self, "_session_tasks", None) or {}
+            for task in (
+                tasks.get(sk),
+                (getattr(self, "_agent_turn_admissions", None) or {}).get(sk),
+            ):
+                if isinstance(task, asyncio.Task) and not task.done():
+                    return True
+            if sk in (getattr(self, "_active_sessions", None) or {}):
+                return True
+            if sk in (getattr(self, "_pending_messages", None) or {}):
+                return True
+            fifo = (getattr(self, "_pending_turn_fifo", None) or {}).get(sk)
+            if fifo:
+                return True
+            stack = (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk)
+            if stack:
+                return True
+            runner = getattr(self, "gateway_runner", None)
+            agents = getattr(runner, "_running_agents", None) if runner else None
+            if agents is not None and agents.get(sk) is not None:
+                return True
+            for record in (getattr(self, "_turn_authority_ledger", None) or {}).values():
+                if (
+                    isinstance(record, TurnAuthorityRecord)
+                    and record.session_key == sk
+                    and self._is_own_turn_authority(record)
+                ):
+                    return True
+            return False
+        except Exception:
+            return True
+
+    def _handoff_chat_busy(self, chat_id: str) -> bool:
+        target = str(chat_id)
+        keys: list[str] = []
+        seen: set[str] = set()
+        tasks = getattr(self, "_session_tasks", None) or {}
+        mapping = getattr(self, "_session_key_to_conv", None) or {}
+
+        def note(session_key: str) -> None:
+            sk = str(session_key)
+            if sk and sk not in seen:
+                seen.add(sk)
+                keys.append(sk)
+
+        for session_key, task in tasks.items():
+            if isinstance(task, asyncio.Task) and not task.done():
+                stamped = getattr(task, "_agent365_chat_id", None) or mapping.get(session_key)
+                if stamped == target:
+                    note(session_key)
+        for session_key, owner in mapping.items():
+            if owner == target:
+                note(session_key)
+        return any(self._handoff_session_key_busy(sk) for sk in keys)
+
+    def _handoff_refuse_continuation(
+        self, ctx: invoke.InvokeContext, record: dict[str, Any]
+    ) -> tuple[str | None, str | None]:
+        if not self._handoff_external_pin_supported():
+            return "external_pin_unsupported", None
+        teams_chat = str(ctx.conv.get("id") or "")
+        origin_chat = str(record.get("conversation_id") or "")
+        if self._disconnecting:
+            return "disconnecting", None
+        if teams_chat in self._retiring_chats or origin_chat in self._retiring_chats:
+            return "retiring", None
+        session_id = str(record.get("hermes_session_id") or "")
+        live = self._lookup_live_origin_session(
+            conversation_id=origin_chat,
+            user_id=_normalized_token(record.get("user_aad")),
+            expected_session_id=session_id,
+        )
+        if live != session_id:
+            return "source_not_live", None
+        try:
+            provisional = self._build_handoff_message_event(ctx, record, reply_activity_id="")
+            destination_key = self._session_key_for(provisional)
+        except Exception:
+            destination_key = None
+        if not destination_key:
+            return "destination_key_unresolved", None
+        if self._handoff_chat_busy(origin_chat):
+            return "origin_busy", None
+        if self._handoff_session_key_busy(destination_key) or self._handoff_chat_busy(teams_chat):
+            return "destination_busy", None
+        return None, destination_key
+
     def _schedule_handoff_dispatch(self, ctx: invoke.InvokeContext, record: dict[str, Any]) -> None:
         """Queue the pin to run after this invoke returns its 200.
 
@@ -13924,22 +14016,44 @@ class Agent365Adapter(BasePlatformAdapter):
         agent turn. The token is already consumed; a dispatch failure does
         not mint another pin.
         """
-        reply_activity_id = self._remember_handoff_destination(ctx)
-        event = self._build_handoff_message_event(ctx, record, reply_activity_id=reply_activity_id)
-        task = asyncio.get_running_loop().create_task(self._dispatch_handoff_event(event))
+        loop = asyncio.get_running_loop()
+        task = loop.create_task(self._dispatch_handoff_continuation(ctx, record))
         self._handoff_dispatch_tasks.add(task)
         task.add_done_callback(self._handoff_dispatch_tasks.discard)
 
-    async def _dispatch_handoff_event(self, event: MessageEvent) -> None:
+    async def _dispatch_handoff_continuation(
+        self,
+        ctx: invoke.InvokeContext,
+        record: dict[str, Any],
+    ) -> None:
         try:
             await asyncio.sleep(0)
-            await self._run_handoff_turn(event)
+            refusal, admission_key = self._handoff_refuse_continuation(ctx, record)
+            if refusal is not None:
+                logger.warning("agent365 handoff continuation refused reason=%s", refusal)
+                return
+            assert admission_key is not None
+            if not self._reserve_agent_turn_admission(admission_key):
+                logger.warning("agent365 handoff continuation refused reason=admission_denied")
+                return
+            reply_activity_id = self._remember_handoff_destination(ctx)
+            event = self._build_handoff_message_event(
+                ctx,
+                record,
+                reply_activity_id=reply_activity_id,
+            )
+            await self._run_handoff_turn(event, admission_key=admission_key)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.warning("agent365 handoff dispatch failed", exc_info=True)
 
-    async def _run_handoff_turn(self, event: MessageEvent) -> None:
+    async def _run_handoff_turn(
+        self,
+        event: MessageEvent,
+        *,
+        admission_key: str,
+    ) -> None:
         """Run the pin through the inbound turn lifecycle.
 
         Admission, ``_session_key_to_conv``, and ``_AGENT_TURN_LIFECYCLE``
@@ -13949,19 +14063,12 @@ class Agent365Adapter(BasePlatformAdapter):
         """
         source = getattr(event, "source", None)
         chat_id = str(getattr(source, "chat_id", "") or "")
-        if not chat_id or self._disconnecting or chat_id in self._retiring_chats:
-            logger.warning("agent365 handoff pin skipped: chat retiring")
-            return
-        if not self._handoff_external_pin_supported():
-            logger.warning("agent365 handoff pin skipped: no external pin route")
-            return
-        sk = self._session_key_for(event)
-        admission_key = sk or f"agent365:{chat_id}"
-        if not self._reserve_agent_turn_admission(admission_key):
-            logger.warning("agent365 handoff pin skipped: active turns full")
+        sk = self._session_key_for(event) or admission_key
+        if not chat_id:
+            self._release_agent_turn_admission(admission_key)
             return
         turn_guard = asyncio.Event()
-        origin_key = sk if sk is not None else admission_key
+        origin_key = sk
         handoff_activity: dict[str, Any] = {}
         raw_message = getattr(event, "raw_message", None)
         if isinstance(raw_message, dict):
