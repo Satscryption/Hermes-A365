@@ -27,7 +27,9 @@ from test_agent365_plugin import (
     _HANDOFF_USER,
     _bind_origin_db,
     _FakeOriginDb,
+    _handoff_authority_for,
     _handoff_ctx,
+    _handoff_mint,
     _make_adapter,
     _make_inbound,
     _seed_copilot_origin,
@@ -589,7 +591,7 @@ class TestHandoffActionContinuation:
         adapter = _make_adapter(monkeypatch)
         _seed_copilot_origin(adapter)
         _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": self._live_origin_row()}))
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         ctx = invoke_mod.build_invoke_context(
@@ -632,7 +634,7 @@ class TestHandoffActionContinuation:
         adapter = _make_adapter(monkeypatch)
         _seed_copilot_origin(adapter)
         _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": self._live_origin_row()}))
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
@@ -650,7 +652,7 @@ class TestHandoffActionContinuation:
         adapter = _make_adapter(monkeypatch)
         _seed_copilot_origin(adapter)
         _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": self._live_origin_row()}))
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(_handoff_ctx(token))
@@ -806,14 +808,18 @@ class TestMintHandoffGuard:
     def test_mint_returns_none_without_aad_object_id(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc")
+        inbound["conversation"]["conversationType"] = "groupChat"
         adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert adapter._mint_handoff_link("conv-cc", reason="test") is None
+        auth = _handoff_authority_for(adapter, inbound)
+        assert adapter._mint_handoff_link("conv-cc", reason="test", authority=auth) is None
 
     def test_mint_returns_none_without_tenant(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc")
+        inbound["conversation"]["conversationType"] = "groupChat"
         inbound["from"]["aadObjectId"] = _HANDOFF_USER
         inbound["conversation"].pop("tenantId", None)
         inbound["recipient"].pop("tenantId", None)
         adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert adapter._mint_handoff_link("conv-cc", reason="test") is None
+        auth = _handoff_authority_for(adapter, inbound)
+        assert adapter._mint_handoff_link("conv-cc", reason="test", authority=auth) is None

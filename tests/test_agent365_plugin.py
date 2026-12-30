@@ -23,7 +23,7 @@ import sys
 import time
 import types
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
@@ -9843,10 +9843,8 @@ class TestEditMessage:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-G-buf", activity_id="act-1")
         inbound["conversation"]["conversationType"] = "groupChat"
-        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         post_mock = self._wire_adapter(a, inbound=inbound)
         self._patch_token_mint(monkeypatch)
-        a._handoff_link_enabled = True
         bridge = adapter_mod._import_bridge()
         send_reply_mock = AsyncMock(return_value=None)
         monkeypatch.setattr(bridge, "send_reply", send_reply_mock)
@@ -9856,6 +9854,7 @@ class TestEditMessage:
             source=_StubSessionSource(platform=None, chat_id="conv-G-buf"),
             message_id="act-1",
         )
+        _prime_processing_turn(a, inbound, event)
         a._seen_inbounds_this_lifetime.discard("conv-G-buf")
         await a.on_processing_start(event)
         assert "conv-G-buf" not in a._turn_buffers
@@ -9926,8 +9925,7 @@ class TestEditMessage:
         assert opener["type"] == "typing"
         assert opener["text"] == "Using the tool."
         assert final["type"] == "message"
-        text = final["text"]
-        assert text.startswith("Final answer\n\n[Continue in Teams](")
+        assert final["text"] == "Final answer"
         assert final["entities"][0]["streamType"] == "final"
         assert "streamSequence" not in final["entities"][0]
 
@@ -33136,7 +33134,10 @@ class TestTurnFrame:
                 a._turn_authority_ledger.pop((conv_id, _message_id), None)
         _seed_copilot_origin(a)
         _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
-        link = a._mint_handoff_link("conv-cc", reason="test")
+        inbound_cc = _make_inbound(conv_id="conv-cc")
+        inbound_cc["conversation"]["conversationType"] = "groupChat"
+        inbound_cc["from"]["aadObjectId"] = _HANDOFF_USER
+        link = _handoff_mint(a, "conv-cc", inbound=inbound_cc)
         response = await a._handle_handoff_action(_handoff_ctx(link.split("continuation=")[1]))
         assert response.status == 200
         await _settle_handoff(a)
@@ -34152,9 +34153,10 @@ class TestTurnFrame:
         monkeypatch.setenv("A365_HANDOFF_LINK", "1")
         a = runtime.adapter
         a._handoff_link_enabled = True
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row(chat_id="conv-1")}))
         start = _make_inbound(activity_id="handoff-snap")
         start["conversation"]["conversationType"] = "groupChat"
-        start["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        start["from"]["aadObjectId"] = _HANDOFF_USER
         ref = adapter_mod.ConversationRef.from_activity(start)
         assert ref is not None
         a._conversations.upsert(ref)
@@ -34215,9 +34217,11 @@ class TestHandoff:
     def test_mint_handoff_link(self, monkeypatch: pytest.MonkeyPatch) -> None:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc")
-        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        link = a._mint_handoff_link("conv-cc", reason="test")
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        link = _handoff_mint(a, "conv-cc", inbound=inbound)
         assert link is not None
         assert "continuation=" in link
         token = link.split("continuation=")[1]
@@ -34232,15 +34236,17 @@ class TestHandoff:
         # Single-identity deployment (no separate BF app) → blueprint id is used.
         a = _make_adapter(monkeypatch)
         a.bf_app_id = ""
-        inbound = _make_inbound(conv_id="conv-cc2")
-        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        inbound = _make_inbound(conv_id="conv-cc")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        link = a._mint_handoff_link("conv-cc2", reason="test")
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        link = _handoff_mint(a, "conv-cc", inbound=inbound)
         assert f"28:{a.blueprint_app_id}" in link
 
     def test_mint_handoff_link_unknown_conv(self, monkeypatch: pytest.MonkeyPatch) -> None:
         a = _make_adapter(monkeypatch)
-        assert a._mint_handoff_link("ghost", reason="x") is None
+        assert a._mint_handoff_link("ghost", reason="x", authority=None) is None
 
     def test_remember_handoff_stamps_validated_path_not_body(
         self, monkeypatch: pytest.MonkeyPatch
@@ -34308,7 +34314,7 @@ class TestHandoff:
         inbound = _make_inbound(conv_id="conv-cc")
         inbound["conversation"]["conversationType"] = "groupChat"
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert a._maybe_append_handoff_link("conv-cc", "body") == "body"
+        assert a._maybe_append_handoff_link("conv-cc", "body", None) == "body"
 
     def test_append_handoff_link_env_on_without_pin_route(
         self, monkeypatch: pytest.MonkeyPatch
@@ -34325,7 +34331,7 @@ class TestHandoff:
         inbound["conversation"]["conversationType"] = "groupChat"
         inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert a._maybe_append_handoff_link("conv-cc", "body") == "body"
+        assert a._maybe_append_handoff_link("conv-cc", "body", None) == "body"
         assert a._handoff_tokens == {}
 
     def test_append_handoff_link_enabled_nonpersonal(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -34333,9 +34339,10 @@ class TestHandoff:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc")
         inbound["conversation"]["conversationType"] = "groupChat"
-        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        out = a._maybe_append_handoff_link("conv-cc", "body")
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        out = _handoff_append(a, "conv-cc", "body", inbound=inbound)
         assert "Continue in Teams" in out
         assert "body" in out
 
@@ -34346,7 +34353,7 @@ class TestHandoff:
         a._conversations.upsert(
             adapter_mod.ConversationRef.from_activity(_make_inbound(conv_id="conv-dm"))
         )
-        assert a._maybe_append_handoff_link("conv-dm", "body") == "body"
+        assert a._maybe_append_handoff_link("conv-dm", "body", None) == "body"
 
     def test_append_handoff_link_never_exceeds_message_bound(
         self, monkeypatch: pytest.MonkeyPatch
@@ -34357,13 +34364,70 @@ class TestHandoff:
         inbound["conversation"]["conversationType"] = "groupChat"
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
         content = "x" * a.MAX_MESSAGE_LENGTH
-        assert a._maybe_append_handoff_link("conv-cc-full", content) == content
+        assert a._maybe_append_handoff_link("conv-cc-full", content, None) == content
 
 
 _HANDOFF_TENANT = "11111111-1111-1111-1111-111111111111"
 _HANDOFF_USER = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 _HANDOFF_OTHER_USER = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
 _HANDOFF_OTHER_TENANT = "22222222-2222-2222-2222-222222222222"
+
+
+def _handoff_authority_for(
+    adapter: Any,
+    inbound: dict[str, Any],
+    *,
+    session_key: str = "",
+    adapter_id: int | None = None,
+) -> adapter_mod.TurnAuthorityRecord:
+    activity = copy.deepcopy(inbound)
+    conv_id = str((activity.get("conversation") or {}).get("id") or "")
+    bridge = adapter_mod._import_bridge()
+    user_id = bridge._canonical_activity_user(activity).strip().lower()
+    aad = str((activity.get("from") or {}).get("aadObjectId") or "")
+    sk = session_key or f"agent:main:agent365:group:{conv_id}:{aad or user_id}"
+    return adapter_mod.TurnAuthorityRecord(
+        user_id=user_id,
+        conversation_id=conv_id,
+        tenant_id=str(adapter.tenant_id or "").lower(),
+        session_key=sk,
+        message_id=str(activity.get("id") or "act"),
+        reply_activity=activity,
+        adapter_id=adapter_id if adapter_id is not None else id(adapter),
+    )
+
+
+def _handoff_mint(
+    adapter: Any,
+    chat_id: str,
+    *,
+    reason: str = "test",
+    inbound: dict[str, Any] | None = None,
+    authority: adapter_mod.TurnAuthorityRecord | None = None,
+    auto_authority: bool = True,
+) -> str | None:
+    auth = authority
+    if auth is None and auto_authority:
+        if inbound is None:
+            inbound = _make_inbound(conv_id=chat_id)
+            inbound["conversation"]["conversationType"] = "groupChat"
+            inbound["from"]["aadObjectId"] = _HANDOFF_USER
+        auth = _handoff_authority_for(adapter, inbound)
+    return adapter._mint_handoff_link(chat_id, reason=reason, authority=auth)
+
+
+def _handoff_append(
+    adapter: Any,
+    chat_id: str,
+    content: str,
+    *,
+    inbound: dict[str, Any] | None = None,
+    authority: adapter_mod.TurnAuthorityRecord | None = None,
+) -> str:
+    auth = authority
+    if auth is None and inbound is not None:
+        auth = _handoff_authority_for(adapter, inbound)
+    return adapter._maybe_append_handoff_link(chat_id, content, auth)
 
 
 class _FakeOriginDb:
@@ -34528,7 +34592,11 @@ class TestHandoffSessionPin:
 
     def test_mint_stores_live_origin_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        inbound = _make_inbound(conv_id="conv-cc", activity_id="mint-act")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
+        auth = _handoff_authority_for(adapter, inbound)
+        link = _handoff_mint(adapter, "conv-cc", authority=auth)
         assert link is not None
         token = link.split("continuation=")[1]
         record = adapter._handoff_tokens[token]
@@ -34536,27 +34604,24 @@ class TestHandoffSessionPin:
         assert record["user_aad"] == _HANDOFF_USER
         assert record["tenant_id"] == _HANDOFF_TENANT
         assert record["conversation_id"] == "conv-cc"
+        assert record["session_key"] == auth.session_key
 
     def test_mint_without_live_session_stores_no_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, None)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
-        assert link is not None
-        token = link.split("continuation=")[1]
-        assert adapter._handoff_tokens[token]["hermes_session_id"] == ""
+        assert _handoff_mint(adapter, "conv-cc") is None
+        assert adapter._handoff_tokens == {}
 
     def test_mint_refuses_other_users_only_row(self, monkeypatch: pytest.MonkeyPatch) -> None:
         # find_session_by_origin returns the sole live row even when the
         # user id does not match. The adapter must not store that id.
         adapter = self._ready(monkeypatch, _live_origin_row(user_id=_HANDOFF_OTHER_USER))
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
-        assert link is not None
-        token = link.split("continuation=")[1]
-        assert adapter._handoff_tokens[token]["hermes_session_id"] == ""
+        assert _handoff_mint(adapter, "conv-cc") is None
+        assert adapter._handoff_tokens == {}
 
     @pytest.mark.asyncio
     async def test_validated_handoff_pins_after_ack(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(_handoff_ctx(token))
@@ -34588,7 +34653,7 @@ class TestHandoffSessionPin:
     @pytest.mark.asyncio
     async def test_identity_mismatch_does_not_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
@@ -34602,7 +34667,7 @@ class TestHandoffSessionPin:
     @pytest.mark.asyncio
     async def test_cross_tenant_does_not_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
@@ -34621,7 +34686,7 @@ class TestHandoffSessionPin:
     async def test_ended_session_is_not_resurrected(self, monkeypatch: pytest.MonkeyPatch) -> None:
         row = _live_origin_row()
         adapter = self._ready(monkeypatch, row)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         assert adapter._handoff_tokens[token]["hermes_session_id"] == "sess-cc"
@@ -34688,7 +34753,7 @@ class TestHandoffSessionPin:
     ) -> None:
         row = _live_origin_row()
         adapter = self._ready(monkeypatch, row)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         row.clear()
@@ -34703,7 +34768,7 @@ class TestHandoffSessionPin:
     @pytest.mark.asyncio
     async def test_expired_token_does_not_pin(self, monkeypatch: pytest.MonkeyPatch) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         adapter._handoff_tokens[token]["minted_at"] = (
@@ -34720,7 +34785,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         calls = {"n": 0}
@@ -34747,7 +34812,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         bridge = adapter_mod._import_bridge()
@@ -34795,7 +34860,7 @@ class TestHandoffSessionPin:
         adapter._conversations.upsert(ref)
         adapter._seen_inbounds_this_lifetime.add("conv-teams")
         adapter._capture_coalesced_turn_target(ref)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         bridge = adapter_mod._import_bridge()
@@ -34837,7 +34902,7 @@ class TestHandoffSessionPin:
     ) -> None:
         monkeypatch.setattr(adapter_mod, "_COALESCED_REPLY_SHUTDOWN_TIMEOUT_SEC", 0.2)
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         started = asyncio.Event()
@@ -34898,7 +34963,7 @@ class TestHandoffSessionPin:
     async def test_pin_skipped_when_admission_full(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 0)
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(_handoff_ctx(token))
@@ -34912,7 +34977,7 @@ class TestHandoffSessionPin:
         adapter = self._ready(monkeypatch, _live_origin_row())
         adapter.__dict__.pop("_handoff_external_pin_supported", None)
         assert adapter._handoff_external_pin_supported() is False
-        assert adapter._mint_handoff_link("conv-cc", reason="test") is None
+        assert _handoff_mint(adapter, "conv-cc") is None
         assert adapter._handoff_tokens == {}
 
     @pytest.mark.asyncio
@@ -34942,7 +35007,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
@@ -34958,7 +35023,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(_handoff_ctx(token, path_tag="unknown"))
         assert response.status == 200
@@ -34971,7 +35036,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
             _handoff_ctx(token, channel_id="copilotstudio")
@@ -34986,7 +35051,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
             _handoff_ctx(token, conversation_type="groupChat")
@@ -35001,7 +35066,7 @@ class TestHandoffSessionPin:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         response = await adapter._handle_handoff_action(
             _handoff_ctx(token, conversation_type=None)
@@ -35059,7 +35124,7 @@ class TestHandoffSessionPin:
         if busy_kind == "session_task":
             adapter._session_key_to_conv.setdefault(target_key, chat_stamp)
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         handle = AsyncMock()
@@ -35131,7 +35196,7 @@ class TestHandoffSessionPin:
         origin_key = self._origin_session_key(adapter)
         assert origin_key not in adapter._session_key_to_conv
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         handle = AsyncMock()
@@ -35189,7 +35254,7 @@ class TestHandoffSessionPin:
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         adapter._session_key_for = types.MethodType(lambda _self, _event: None, adapter)
         handle = AsyncMock()
@@ -35207,7 +35272,7 @@ class TestHandoffSessionPin:
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         calls = {"n": 0}
         real_lookup = adapter._lookup_live_origin_session
@@ -35234,7 +35299,7 @@ class TestHandoffSessionPin:
     ) -> None:
         adapter = self._ready(monkeypatch, _live_origin_row())
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         real_sleep = asyncio.sleep
 
@@ -35262,7 +35327,7 @@ class TestHandoffSessionPin:
         adapter = self._ready(monkeypatch, _live_origin_row())
         dest_key = self._dest_session_key(adapter)
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         real_sleep = asyncio.sleep
 
@@ -35288,7 +35353,7 @@ class TestHandoffSessionPin:
         adapter = self._ready(monkeypatch, _live_origin_row())
         dest_key = self._dest_session_key(adapter)
         before = self._routing_snapshot(adapter)
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         token = link.split("continuation=")[1]
         real_sleep = asyncio.sleep
 
@@ -35306,6 +35371,201 @@ class TestHandoffSessionPin:
         await _settle_handoff(adapter)
         handle.assert_not_called()
         self._assert_routing_unchanged(before, self._routing_snapshot(adapter))
+
+
+class TestHandoffTurnAuthorityBinding:
+    """Handoff minting must follow the reply turn's frozen authority, not the registry."""
+
+    @staticmethod
+    def _suffix(adapter: Any, chat_id: str, authority: Any) -> str:
+        fn = adapter._turn_buffer_handoff_suffix
+        try:
+            return fn(chat_id, authority)
+        except TypeError:
+            return fn(chat_id)
+
+    @staticmethod
+    def _append(adapter: Any, chat_id: str, content: str, authority: Any) -> str:
+        fn = adapter._maybe_append_handoff_link
+        try:
+            return fn(chat_id, content, authority)
+        except TypeError:
+            return fn(chat_id, content)
+
+    def _ready_row(self, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, dict[str, Any]]:
+        adapter = _make_adapter(monkeypatch)
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        adapter._handoff_link_enabled = True
+        inbound = _make_inbound(conv_id="conv-cc", activity_id="bind-act")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
+        adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        return adapter, inbound
+
+    def test_mint_unit_cases_refuse_without_storing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        adapter, inbound = self._ready_row(monkeypatch)
+        base_auth = _handoff_authority_for(adapter, inbound)
+        no_aad_inbound = copy.deepcopy(inbound)
+        no_aad_inbound["from"] = {"id": "user-channel"}
+        cases: list[adapter_mod.TurnAuthorityRecord | None] = [
+            replace(base_auth, adapter_id=0),
+            replace(base_auth, conversation_id="other"),
+            replace(base_auth, session_key=""),
+            _handoff_authority_for(adapter, no_aad_inbound),
+            replace(base_auth, tenant_id=_HANDOFF_OTHER_TENANT),
+            None,
+        ]
+        for auth in cases:
+            adapter._handoff_tokens.clear()
+            _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+            assert adapter._mint_handoff_link("conv-cc", reason="t", authority=auth) is None
+            assert adapter._handoff_tokens == {}
+        adapter._handoff_tokens.clear()
+        adapter._handoff_session_db_opener = lambda: _FakeOriginDb({})
+        assert adapter._mint_handoff_link("conv-cc", reason="t", authority=base_auth) is None
+        assert adapter._handoff_tokens == {}
+        adapter._handoff_tokens.clear()
+        _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        link = adapter._mint_handoff_link("conv-cc", reason="t", authority=base_auth)
+        assert link is not None
+        token = link.split("continuation=")[1]
+        assert adapter._handoff_tokens[token]["session_key"] == base_auth.session_key
+
+    @pytest.mark.asyncio
+    async def test_buffered_handoff_cannot_retarget_to_new_registry_user(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        a._handoff_link_enabled = True
+        chat = "conv-retarget-buf"
+        inbound_a = _make_inbound(conv_id=chat, activity_id="act-a")
+        inbound_a["conversation"]["conversationType"] = "groupChat"
+        inbound_a["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound_a))
+        a._seen_inbounds_this_lifetime.add(chat)
+        session_a = f"wire-{chat}"
+        assert a.admit_turn_authority(inbound_a, session_a, message_id="act-a")
+        record_a = a._ledger_record_for_message("act-a", chat)
+        assert record_a is not None
+        _bind_origin_db(
+            a,
+            _FakeOriginDb(
+                {
+                    "sess-a": _live_origin_row(chat_id=chat, user_id=_HANDOFF_USER),
+                    "sess-b": _live_origin_row(
+                        chat_id=chat,
+                        user_id=_HANDOFF_OTHER_USER,
+                        session_id="sess-b",
+                    ),
+                }
+            ),
+        )
+        inbound_b = _make_inbound(conv_id=chat, activity_id="act-b")
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        inbound_b["from"]["aadObjectId"] = _HANDOFF_OTHER_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound_b))
+        a._turn_buffers[chat] = {
+            "turns": [
+                {
+                    "seq": "1",
+                    "inbound": copy.deepcopy(inbound_a),
+                    "validated_path": "A",
+                    "activity_id": "act-a",
+                    "open": False,
+                    "authority_record": record_a,
+                }
+            ],
+            "segments": [{"id": "turnbuf:1", "text": "answer", "seq": "1"}],
+            "depth": 0,
+            "lock": asyncio.Lock(),
+        }
+        post_mock = AsyncMock(
+            return_value=MagicMock(status_code=201, text="", json=lambda: {"id": "reply-1"})
+        )
+        a._http_client = MagicMock()
+        a._http_client.post = post_mock
+        a._bridge_cfg = MagicMock()
+        await a._flush_turn_buffer(chat)
+        user_aad_values = {t.get("user_aad") for t in a._handoff_tokens.values()}
+        assert _HANDOFF_OTHER_USER not in user_aad_values
+        suffix = self._suffix(a, chat, record_a)
+        if a._handoff_tokens:
+            for record in a._handoff_tokens.values():
+                assert record["user_aad"] == _HANDOFF_USER
+                assert record["session_key"] == record_a.session_key
+                assert record["hermes_session_id"] == "sess-a"
+        else:
+            assert suffix == ""
+            posted = " ".join(
+                str((c.kwargs.get("reply") or {}).get("text") or "")
+                for c in post_mock.await_args_list
+            )
+            assert "Continue in Teams" not in posted
+
+    def test_coalesced_handoff_cannot_retarget_to_new_registry_user(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        a._handoff_link_enabled = True
+        chat = "conv-retarget-coal"
+        inbound_a = _make_inbound(conv_id=chat, activity_id="act-a")
+        inbound_a["conversation"]["conversationType"] = "groupChat"
+        inbound_a["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound_a))
+        assert a.admit_turn_authority(inbound_a, f"wire-{chat}", message_id="act-a")
+        record_a = a._ledger_record_for_message("act-a", chat)
+        assert record_a is not None
+        _bind_origin_db(
+            a,
+            _FakeOriginDb({"sess-a": _live_origin_row(chat_id=chat, user_id=_HANDOFF_USER)}),
+        )
+        inbound_b = _make_inbound(conv_id=chat, activity_id="act-b")
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        inbound_b["from"]["aadObjectId"] = _HANDOFF_OTHER_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound_b))
+        out = self._append(a, chat, "degraded body", record_a)
+        assert "Continue in Teams" not in out
+        assert all(t.get("user_aad") != _HANDOFF_OTHER_USER for t in a._handoff_tokens.values())
+
+    @pytest.mark.asyncio
+    async def test_handoff_refuses_busy_planted_session_key_after_ack(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = TestHandoffSessionPin()._ready(monkeypatch, _live_origin_row())
+        before = TestHandoffSessionPin._routing_snapshot(adapter)
+        origin_busy_key = "origin-only-busy-key"
+        adapter._handoff_tokens["planted-busy"] = {
+            "conversation_id": "conv-cc",
+            "chat_type": "groupChat",
+            "tenant_id": _HANDOFF_TENANT,
+            "user_aad": _HANDOFF_USER,
+            "hermes_session_id": "sess-cc",
+            "session_key": origin_busy_key,
+            "reason": "test",
+            "minted_at": time.time(),
+        }
+        hold = asyncio.Event()
+        busy = asyncio.create_task(hold.wait())
+        adapter._agent_turn_admissions[origin_busy_key] = busy
+        handle = AsyncMock()
+        adapter.handle_message = handle
+        try:
+            response = await adapter._handle_handoff_action(_handoff_ctx("planted-busy"))
+            assert response.status == 200
+            assert response.body == {}
+            await _settle_handoff(adapter)
+            handle.assert_not_called()
+        finally:
+            hold.set()
+            busy.cancel()
+            await asyncio.gather(busy, return_exceptions=True)
+            adapter._agent_turn_admissions.pop(origin_busy_key, None)
+        TestHandoffSessionPin._assert_routing_unchanged(
+            before, TestHandoffSessionPin._routing_snapshot(adapter)
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -39039,7 +39299,7 @@ class TestUpnObjectIdAllowlist:
             assert origin_user_id == "19:copilot"
             row = _live_origin_row(user_id=origin_user_id)
             _bind_origin_db(rt.adapter, _FakeOriginDb({"sess-cc": row}))
-            link = rt.adapter._mint_handoff_link("conv-cc", reason="test")
+            link = _handoff_mint(rt.adapter, "conv-cc", inbound=origin)
             assert link is not None
             token = link.split("continuation=")[1]
             token_user_aad = rt.adapter._handoff_tokens[token]["user_aad"]

@@ -601,6 +601,7 @@ class TestHandoffProfileBusyIsolation:
             _dest_handoff_session_key,
             _FakeOriginDb,
             _handoff_ctx,
+            _handoff_mint,
             _live_origin_row,
             _seed_copilot_origin,
             _settle_handoff,
@@ -617,7 +618,7 @@ class TestHandoffProfileBusyIsolation:
         task = asyncio.create_task(hold.wait())
         adapter._session_tasks[dest_key] = task
         adapter._session_key_to_conv[dest_key] = "conv-teams"
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         handle = AsyncMock()
@@ -642,6 +643,7 @@ class TestHandoffProfileBusyIsolation:
             _bind_origin_db,
             _FakeOriginDb,
             _handoff_ctx,
+            _handoff_mint,
             _live_origin_row,
             _seed_copilot_origin,
             _settle_handoff,
@@ -660,7 +662,7 @@ class TestHandoffProfileBusyIsolation:
         task = asyncio.create_task(hold.wait())
         adapter._session_tasks[other_key] = task
         task._agent365_chat_id = "conv-other"  # type: ignore[attr-defined]
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        link = _handoff_mint(adapter, "conv-cc")
         assert link is not None
         token = link.split("continuation=")[1]
         handled: list[Any] = []

@@ -10379,14 +10379,24 @@ class Agent365Adapter(BasePlatformAdapter):
             final_chars,
         )
 
-    def _turn_buffer_handoff_suffix(self, chat_id: str) -> str:
-        """The opt-in handoff line, minted once, or empty when it does not apply."""
+    def _turn_buffer_handoff_suffix(
+        self, chat_id: str, authority: TurnAuthorityRecord | None
+    ) -> str:
+        """The opt-in handoff line, minted once from the turn authority, or empty."""
         if not self._handoff_link_enabled:
             return ""
-        ref = self._conversations.get(chat_id)
-        if ref is None or ref.chat_type == "personal":
-            return ""
-        link = self._mint_handoff_link(chat_id, reason="cc_degraded")
+        if isinstance(authority, TurnAuthorityRecord):
+            act_ref = ConversationRef.from_activity(authority.reply_activity)
+            if act_ref is None or act_ref.chat_type == "personal":
+                return ""
+        else:
+            ref = self._conversations.get(chat_id)
+            if ref is None or ref.chat_type == "personal":
+                return ""
+            authority = None
+        link = self._mint_handoff_link(
+            chat_id, reason="cc_degraded", authority=authority
+        )
         if not link:
             return ""
         return f"\n\n[Continue in Teams]({link})"
@@ -10522,9 +10532,11 @@ class Agent365Adapter(BasePlatformAdapter):
                         "\n\n".join(str(segment.get("text") or "") for segment in chunk),
                     )
                 )
+            origin = turn.get("authority_record")
+            reply_origin = origin if isinstance(origin, TurnAuthorityRecord) else None
             suffix = ""
             if include_handoff and index == last_postable:
-                suffix = self._turn_buffer_handoff_suffix(chat_id)
+                suffix = self._turn_buffer_handoff_suffix(chat_id, reply_origin)
             link_alone = False
             if chunks and suffix:
                 last_segments, last_text = chunks[-1]
@@ -10534,8 +10546,6 @@ class Agent365Adapter(BasePlatformAdapter):
                     link_alone = True
             validated_path = turn.get("validated_path")
             path = validated_path if isinstance(validated_path, str) else None
-            origin = turn.get("authority_record")
-            reply_origin = origin if isinstance(origin, TurnAuthorityRecord) else None
             stream_record = self._delivery_record(buf, turn)
             first_chunk_on_stream = not stream_record.get("answer_final_settled")
             chunked_flush = len(chunks) > 1
@@ -11217,8 +11227,11 @@ class Agent365Adapter(BasePlatformAdapter):
             # for every non-personal chat (Copilot Chat AND genuine Teams
             # groups are wire-indistinguishable here). Offer a policy-gated
             # "continue in Teams" link.
-            final_content = self._maybe_append_handoff_link(chat_id, final_content)
             origin = state.get("authority_record")
+            reply_origin = origin if isinstance(origin, TurnAuthorityRecord) else None
+            final_content = self._maybe_append_handoff_link(
+                chat_id, final_content, reply_origin
+            )
             if not isinstance(origin, TurnAuthorityRecord):
                 result = SendResult(
                     success=False,
@@ -13463,21 +13476,31 @@ class Agent365Adapter(BasePlatformAdapter):
         bot_id = self.bf_app_id or self.blueprint_app_id or ""
         return f"https://teams.microsoft.com/l/chat/0/0?users=28:{bot_id}&continuation={token}"
 
-    def _maybe_append_handoff_link(self, chat_id: str, content: str) -> str:
+    def _maybe_append_handoff_link(
+        self,
+        chat_id: str,
+        content: str,
+        authority: TurnAuthorityRecord | None,
+    ) -> str:
         """#82: append a "continue in Teams" deep link to a degraded non-personal
-        reply, when enabled (A365_HANDOFF_LINK). No-op for personal chats, when
-        disabled, or when the conversation can't be resolved — the original
-        content is returned unchanged. NB: Copilot Chat and a genuine Teams group
-        are indistinguishable from the stored ref (the discriminator is the
-        per-turn path tag, absent here), so an enabled link also appears on real
-        Teams-group degraded replies — acceptable as the feature is opt-in and
-        walk-gated (#89)."""
+        reply when enabled (A365_HANDOFF_LINK). Minting uses the reply turn's
+        frozen authority and suppresses the link on any mismatch. No-op for
+        personal chats, when disabled, or when minting is refused — the original
+        content is returned unchanged."""
         if not self._handoff_link_enabled:
             return content
-        ref = self._conversations.get(chat_id)
-        if ref is None or ref.chat_type == "personal":
-            return content
-        link = self._mint_handoff_link(chat_id, reason="cc_degraded")
+        if isinstance(authority, TurnAuthorityRecord):
+            act_ref = ConversationRef.from_activity(authority.reply_activity)
+            if act_ref is None or act_ref.chat_type == "personal":
+                return content
+        else:
+            ref = self._conversations.get(chat_id)
+            if ref is None or ref.chat_type == "personal":
+                return content
+            authority = None
+        link = self._mint_handoff_link(
+            chat_id, reason="cc_degraded", authority=authority
+        )
         if not link:
             return content
         with_link = f"{content}\n\n[Continue in Teams]({link})"
@@ -13767,40 +13790,63 @@ class Agent365Adapter(BasePlatformAdapter):
         activity_tenant = _normalized_token(ctx.conv.get("tenantId"))
         return not activity_tenant or activity_tenant == token_tenant
 
-    def _mint_handoff_link(self, chat_id: str, *, reason: str) -> str | None:
-        """#82: mint a continuation token bound to ``chat_id`` and return the
-        deep link, or None if we can't resolve the conversation. Used to append
-        a "continue in Teams" affordance to a degraded Copilot Chat reply.
+    def _mint_handoff_link(
+        self,
+        chat_id: str,
+        *,
+        reason: str,
+        authority: TurnAuthorityRecord | None,
+    ) -> str | None:
+        """#82: mint a continuation token from the reply turn's frozen authority.
 
-        Returns None when ``_handoff_external_pin_supported`` is false — current
-        Hermes hosts cannot admit the pin as an external event.
-
-        The token stores the live Hermes session id for that Copilot origin
-        when ``SessionDB.find_session_by_origin`` returns one that is still
-        open for this tenant and Entra user. A miss still mints the link when
-        external pin is supported — the click acks and does not rebind.
+        Returns None when external pin is unsupported, authority is missing or
+        invalid, the frozen activity cannot prove tenant and Entra user, the
+        live registry contradicts that proof, or no live origin session exists.
         """
         if not self._handoff_external_pin_supported():
             return None
-        ref = self._conversations.get(chat_id)
-        if ref is None:
+        if not isinstance(authority, TurnAuthorityRecord) or not self._is_own_turn_authority(
+            authority
+        ):
             return None
-        tenant_id = self._handoff_tenant(ref)
-        user_aad = self._handoff_user_aad(ref)
+        if authority.conversation_id != chat_id:
+            return None
+        if not str(authority.session_key or "").strip():
+            return None
+        reply_activity = authority.reply_activity
+        if not isinstance(reply_activity, dict):
+            return None
+        frozen_ref = ConversationRef.from_activity(reply_activity)
+        if frozen_ref is None:
+            return None
+        tenant_id = self._handoff_tenant(frozen_ref)
+        user_aad = self._handoff_user_aad(frozen_ref)
         if not tenant_id or not user_aad:
             return None
-        session_id = ""
-        if tenant_id and user_aad:
-            session_id = (
-                self._lookup_live_origin_session(conversation_id=chat_id, user_id=user_aad) or ""
-            )
+        record_tenant = _normalized_token(authority.tenant_id)
+        if record_tenant and record_tenant != tenant_id:
+            return None
+        registry_ref = self._conversations.get(chat_id)
+        if registry_ref is not None:
+            registry_tenant = self._handoff_tenant(registry_ref)
+            registry_aad = self._handoff_user_aad(registry_ref)
+            if registry_tenant and registry_tenant != tenant_id:
+                return None
+            if registry_aad and registry_aad != user_aad:
+                return None
+        session_id = self._lookup_live_origin_session(
+            conversation_id=chat_id, user_id=user_aad
+        )
+        if not session_id:
+            return None
         token = uuid.uuid4().hex
         self._handoff_tokens[token] = {
             "conversation_id": chat_id,
-            "chat_type": ref.chat_type,
+            "chat_type": frozen_ref.chat_type,
             "tenant_id": tenant_id,
             "user_aad": user_aad,
             "hermes_session_id": session_id,
+            "session_key": authority.session_key,
             "reason": reason,
             "minted_at": time.time(),
         }
@@ -14011,6 +14057,9 @@ class Agent365Adapter(BasePlatformAdapter):
         )
         if live != session_id:
             return "source_not_live", None
+        stored_origin_key = str(record.get("session_key") or "").strip()
+        if stored_origin_key and self._handoff_session_key_busy(stored_origin_key):
+            return "origin_busy", None
         try:
             provisional = self._build_handoff_message_event(ctx, record, reply_activity_id="")
             destination_key = self._session_key_for(provisional)

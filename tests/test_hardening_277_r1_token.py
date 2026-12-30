@@ -12,6 +12,7 @@ from test_activity_bridge import _client_for, _inbound_message_activity
 from test_agent365_plugin import (
     _HANDOFF_TENANT,
     _HANDOFF_USER,
+    _handoff_mint,
     _make_adapter,
     _make_inbound,
     _StubPlatformConfig,
@@ -165,7 +166,10 @@ class TestDelegatedUserHandoffStillWorks:
             "end_reason": None,
         }
         _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": row}))
-        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        origin = _make_inbound(conv_id="conv-cc")
+        origin["conversation"]["conversationType"] = "groupChat"
+        origin["from"]["aadObjectId"] = _HANDOFF_USER
+        link = _handoff_mint(adapter, "conv-cc", inbound=origin)
         assert link is not None
         token = link.split("continuation=")[1]
         ctx = invoke_mod.build_invoke_context(
