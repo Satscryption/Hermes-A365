@@ -13795,7 +13795,8 @@ class Agent365Adapter(BasePlatformAdapter):
 
         Returns None when external pin is unsupported, authority is missing or
         invalid, ``conversation_id`` differs from ``chat_id``, ``session_key`` is
-        empty, the frozen activity cannot prove tenant and Entra user, the live
+        empty, the frozen activity cannot prove tenant and Entra user,
+        ``authority.tenant_id`` when set disagrees with that tenant, the live
         registry contradicts that proof, or no live origin session exists.
         """
         if not self._handoff_external_pin_supported():

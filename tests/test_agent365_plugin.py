@@ -9843,8 +9843,23 @@ class TestEditMessage:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-G-buf", activity_id="act-1")
         inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         post_mock = self._wire_adapter(a, inbound=inbound)
         self._patch_token_mint(monkeypatch)
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        a._handoff_link_enabled = True
+        _bind_origin_db(
+            a,
+            _FakeOriginDb(
+                {
+                    "sess-g-buf": _live_origin_row(
+                        chat_id="conv-G-buf",
+                        user_id=_HANDOFF_USER,
+                        session_id="sess-g-buf",
+                    )
+                }
+            ),
+        )
         bridge = adapter_mod._import_bridge()
         send_reply_mock = AsyncMock(return_value=None)
         monkeypatch.setattr(bridge, "send_reply", send_reply_mock)
@@ -9925,7 +9940,8 @@ class TestEditMessage:
         assert opener["type"] == "typing"
         assert opener["text"] == "Using the tool."
         assert final["type"] == "message"
-        assert final["text"] == "Final answer"
+        text = final["text"]
+        assert text.startswith("Final answer\n\n[Continue in Teams](")
         assert final["entities"][0]["streamType"] == "final"
         assert "streamSequence" not in final["entities"][0]
 
@@ -35462,7 +35478,11 @@ class TestHandoffTurnAuthorityBinding:
             a,
             _FakeOriginDb(
                 {
-                    "sess-a": _live_origin_row(chat_id=chat, user_id=_HANDOFF_USER),
+                    "sess-a": _live_origin_row(
+                        chat_id=chat,
+                        user_id=_HANDOFF_USER,
+                        session_id="sess-a",
+                    ),
                     "sess-b": _live_origin_row(
                         chat_id=chat,
                         user_id=_HANDOFF_OTHER_USER,
@@ -35486,7 +35506,15 @@ class TestHandoffTurnAuthorityBinding:
                     "authority_record": record_a,
                 }
             ],
-            "segments": [{"id": "turnbuf:1", "text": "answer", "seq": "1"}],
+            "segments": [
+                {
+                    "id": "turnbuf:1",
+                    "text": "answer",
+                    "seq": "1",
+                    "turn": "1",
+                    "reply_to": "act-a",
+                }
+            ],
             "depth": 0,
             "lock": asyncio.Lock(),
         }
@@ -35496,9 +35524,21 @@ class TestHandoffTurnAuthorityBinding:
         a._http_client = MagicMock()
         a._http_client.post = post_mock
         a._bridge_cfg = MagicMock()
+        a._fmi_cache = MagicMock()
+        a._user_cache = MagicMock()
+        a._bf_token_cache = MagicMock()
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "acquire_reply_token",
+            AsyncMock(return_value=("bearer-test", "A")),
+        )
         await a._flush_turn_buffer(chat)
+        assert post_mock.await_count >= 1
+        posted_text = str((post_mock.await_args.kwargs.get("json") or {}).get("text") or "")
         user_aad_values = {t.get("user_aad") for t in a._handoff_tokens.values()}
         assert _HANDOFF_OTHER_USER not in user_aad_values
+        assert _HANDOFF_OTHER_USER not in posted_text
         suffix = self._suffix(a, chat, record_a)
         if a._handoff_tokens:
             for record in a._handoff_tokens.values():
