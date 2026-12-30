@@ -163,6 +163,11 @@ def test_handoff_contract_pin_names_hermes_session_apis() -> None:
     assert "**Safety floor.**" in text
     assert "**Resolution floor.**" in text
     assert "does not call `reopen_session`" in text
+    assert "external `MessageEvent`" in text
+    assert "`internal=False`" in text
+    assert "`allow_gateway_control=False`" in text
+    assert "native external admission" in text
+    assert "does not mint continuation links" in text
 
 
 def test_docs_show_override_install_and_hermes_v0225_pyjwt() -> None:

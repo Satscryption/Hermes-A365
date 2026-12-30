@@ -200,10 +200,18 @@ multiplex source tests only — it does **not** prove PyJWT pins or combined
 ## Copilot→Teams session pin (#82)
 
 Continuation tokens rebind a Teams 1:1 onto the Copilot Hermes session by
-emitting an internal `MessageEvent` whose `metadata["gateway_session_id"]`
-is that session id. Hermes then calls `session_store.switch_session`. The
-adapter resolves the id with `SessionDB.find_session_by_origin` and
-refuses the pin unless `get_session` still shows that same live row.
+emitting an external `MessageEvent` (`internal=False`, and
+`allow_gateway_control=False` where the host declares that field) that
+carries the authenticated click identity in `source.user_id` and
+`metadata["gateway_session_id"]` for that session id. Hermes then calls
+`session_store.switch_session`. The adapter resolves the id with
+`SessionDB.find_session_by_origin` and refuses the pin unless
+`get_session` still shows that same live row.
+
+Current Hermes hosts reject this metadata during native external admission,
+so the adapter suppresses handoff links and skips the pin
+until a public external continuation route exists. `A365_HANDOFF_LINK`
+remains default-off.
 
 `switch_session` reopens its target. This package therefore does not
 dispatch when the row is missing, has `ended_at` set, or carries an
@@ -231,18 +239,17 @@ That commit sits on top of:
 `v2026.7.20` contains the pin symbols in that table and predates
 `hermes_state_registry`. This adapter imports
 `hermes_state_registry.acquire` and, on `ImportError`, stores no session
-id. The continuation link can still be minted. The pin stays skipped
-until the resolution floor below.
+id. Without a supported external admission route, the adapter does not mint continuation links and the pin stays skipped until the resolution floor below.
 
 **Resolution floor.** The adapter can open the shared `SessionDB` and
 resolve the origin row. `hermes_state_registry.acquire` lands in
 `db339f0051e76733923d3d8c4e4319e3e45444a3` (2026-09-01,
 `fix(state): consolidate gateway SessionDB writers via process-wide shared registry`).
 First tagged Hermes release that contains that module: `v2026.9.7`.
-Current `main` still honors `gateway_session_id` from
-`gateway/run_turn_prepare.py`. Idle-ended pins on newer Hermes can
-retarget to the destination's current row; this adapter does not dispatch
-those, so the retarget does not run.
+Historical Hermes releases honored `gateway_session_id` from
+`gateway/run_turn_prepare.py` on internal admission paths. This adapter
+does not dispatch until a public external continuation route exists, so
+idle-ended retarget behaviour on newer Hermes does not run here.
 
 The upstream surface is not a stable third-party adapter API. A live
 Copilot Chat → Teams 1:1 round trip is residual for #116 / #89.

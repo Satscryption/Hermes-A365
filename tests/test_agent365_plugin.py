@@ -62,6 +62,7 @@ class _StubMessageEvent:
     # #82 — Hermes pin contract. Defaults keep older positional constructors.
     internal: bool = False
     metadata: dict = field(default_factory=dict)
+    allow_gateway_control: bool = True
 
 
 class _StubPlatform:
@@ -283,7 +284,9 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch, **extra_overrides: Any) -> An
     extra = {"slug": "test-agent", "port": 0}
     extra.update(extra_overrides)
     cfg = _StubPlatformConfig(extra=extra)
-    return adapter_mod.Agent365Adapter(cfg)
+    adapter = adapter_mod.Agent365Adapter(cfg)
+    adapter._handoff_external_pin_supported = types.MethodType(lambda _self: True, adapter)
+    return adapter
 
 
 def _make_inbound(
@@ -33128,7 +33131,8 @@ class TestTurnFrame:
         assert response.status == 200
         await _settle_handoff(a)
         pin = a._handled_events[-1]
-        assert pin.internal
+        assert pin.internal is False
+        assert getattr(pin, "allow_gateway_control", True) is False
         later = _make_inbound(conv_id="conv-teams", activity_id="later")
         later["from"]["id"] = "other-user"
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(later))
@@ -34412,19 +34416,24 @@ def _handoff_ctx(
     conv: str = "conv-teams",
     claims_user: str | None = None,
     claims_tenant: str | None = None,
+    authorized_sender_id: str | None = None,
+    channel_id: str = "msteams",
+    conversation_type: str = "personal",
+    path_tag: str = "B",
 ) -> Any:
+    click_identity = user if authorized_sender_id is None else authorized_sender_id
+    conversation: dict[str, Any] = {"id": conv, "tenantId": tenant}
+    if conversation_type is not None:
+        conversation["conversationType"] = conversation_type
     return adapter_mod.invoke.build_invoke_context(
         {
             "type": "invoke",
             "name": "handoff/action",
+            "channelId": channel_id,
             "id": "inv-1",
             "serviceUrl": "https://smba.trafficmanager.net/amer/x/",
             "value": {"continuation": token},
-            "conversation": {
-                "id": conv,
-                "conversationType": "personal",
-                "tenantId": tenant,
-            },
+            "conversation": conversation,
             "from": {"id": "29:user", "name": "Sadiq", "aadObjectId": user},
         },
         claims={
@@ -34432,7 +34441,8 @@ def _handoff_ctx(
             "tid": _HANDOFF_TENANT if claims_tenant is None else claims_tenant,
             "idtyp": "user",
         },
-        path_tag="B",
+        path_tag=path_tag,
+        authorized_sender_id=click_identity,
     )
 
 
@@ -34499,7 +34509,8 @@ class TestHandoffSessionPin:
         await _settle_handoff(adapter)
         assert len(adapter._handled_events) == 1
         event = adapter._handled_events[0]
-        assert event.internal is True
+        assert event.internal is False
+        assert getattr(event, "allow_gateway_control", True) is False
         assert event.metadata["gateway_session_id"] == "sess-cc"
         assert event.source.chat_id == "conv-teams"
         assert event.source.chat_type == "dm"
@@ -34838,6 +34849,109 @@ class TestHandoffSessionPin:
         await _settle_handoff(adapter)
         assert adapter._handled_events == []
         assert adapter._session_key_to_conv == {}
+
+    def test_mint_skipped_without_external_pin_route(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        adapter.__dict__.pop("_handoff_external_pin_supported", None)
+        assert adapter._handoff_external_pin_supported() is False
+        assert adapter._mint_handoff_link("conv-cc", reason="test") is None
+        assert adapter._handoff_tokens == {}
+
+    @pytest.mark.asyncio
+    async def test_planted_token_acks_without_external_pin_route(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        adapter.__dict__.pop("_handoff_external_pin_supported", None)
+        adapter._handoff_tokens["planted"] = {
+            "conversation_id": "conv-cc",
+            "chat_type": "groupChat",
+            "tenant_id": _HANDOFF_TENANT,
+            "user_aad": _HANDOFF_USER,
+            "hermes_session_id": "sess-cc",
+            "reason": "test",
+            "minted_at": time.time(),
+        }
+        response = await adapter._handle_handoff_action(_handoff_ctx("planted"))
+        assert response.status == 200
+        assert response.body == {}
+        assert "planted" in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
+
+    @pytest.mark.asyncio
+    async def test_missing_authorized_sender_refuses_without_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        assert link is not None
+        token = link.split("continuation=")[1]
+        response = await adapter._handle_handoff_action(
+            _handoff_ctx(token, authorized_sender_id="")
+        )
+        assert response.status == 200
+        assert token in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
+
+    @pytest.mark.asyncio
+    async def test_unknown_path_refuses_without_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        response = await adapter._handle_handoff_action(_handoff_ctx(token, path_tag="unknown"))
+        assert response.status == 200
+        assert token in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
+
+    @pytest.mark.asyncio
+    async def test_non_teams_channel_refuses_without_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        response = await adapter._handle_handoff_action(
+            _handoff_ctx(token, channel_id="copilotstudio")
+        )
+        assert response.status == 200
+        assert token in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
+
+    @pytest.mark.asyncio
+    async def test_group_conversation_type_refuses_without_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        response = await adapter._handle_handoff_action(
+            _handoff_ctx(token, conversation_type="groupChat")
+        )
+        assert response.status == 200
+        assert token in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
+
+    @pytest.mark.asyncio
+    async def test_missing_conversation_type_refuses_without_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = self._ready(monkeypatch, _live_origin_row())
+        link = adapter._mint_handoff_link("conv-cc", reason="test")
+        token = link.split("continuation=")[1]
+        response = await adapter._handle_handoff_action(
+            _handoff_ctx(token, conversation_type=None)
+        )
+        assert response.status == 200
+        assert token in adapter._handoff_tokens
+        await _settle_handoff(adapter)
+        assert adapter._handled_events == []
 
 
 # ---------------------------------------------------------------------------
@@ -38507,19 +38621,33 @@ class TestUpnObjectIdAllowlist:
         async with runtime(users) as rt:
             activity = _make_inbound(path="B")
             activity["from"] = {"id": "29:opaque", "aadObjectId": self.OID}
-            ctx = SimpleNamespace(activity=activity, conv=activity["conversation"], path_tag="B")
+            expected = self.OID if direct_oid else self.UPN.upper()
+            ctx = adapter_mod.invoke.build_invoke_context(
+                {
+                    "type": "invoke",
+                    "name": "handoff/action",
+                    "channelId": "msteams",
+                    "conversation": activity["conversation"],
+                    "from": activity["from"],
+                    "value": {},
+                },
+                claims={"oid": self.OID, "tid": rt.adapter.tenant_id, "idtyp": "user"},
+                path_tag="B",
+                authorized_sender_id=expected,
+            )
             event = rt.adapter._build_handoff_message_event(
                 ctx, {"user_aad": self.OID, "hermes_session_id": "session-1"}, reply_activity_id=""
             )
-            assert event.source.user_id == (self.OID if direct_oid else self.UPN.upper())
+            assert event.source.user_id == expected
             assert event.source.user_id in users
+            origin_user_id = rt.adapter._origin_lookup_user_id(ctx.conv["id"], self.OID)
             db = MagicMock()
             db.find_session_by_origin.return_value = "session-1"
             db.get_session.return_value = {
                 "id": "session-1",
                 "source": rt.adapter.platform.value,
                 "chat_id": ctx.conv["id"],
-                "user_id": event.source.user_id,
+                "user_id": origin_user_id,
                 "session_key": "origin-key",
             }
             monkeypatch.setattr(rt.adapter, "_open_handoff_session_db", lambda: db)
@@ -38530,7 +38658,77 @@ class TestUpnObjectIdAllowlist:
                 )
                 == "session-1"
             )
-            assert db.find_session_by_origin.call_args.kwargs["user_id"] == event.source.user_id
+            assert db.find_session_by_origin.call_args.kwargs["user_id"] == origin_user_id
+
+    async def test_handoff_external_event_obeys_gateway_denial(self, runtime, monkeypatch):
+        users = (self.UPN.upper(),)
+        async with runtime(users) as rt:
+            bridge = adapter_mod._import_bridge()
+            monkeypatch.setattr(
+                bridge,
+                "validate_inbound_jwt_bf",
+                AsyncMock(
+                    return_value={
+                        "aud": "bf-app" if rt.adapter.bf_app_id else "x",
+                        "oid": self.OID,
+                        "tid": rt.adapter.tenant_id,
+                        "idtyp": "user",
+                    }
+                ),
+            )
+            origin = _make_inbound(path="B", conv_id="conv-cc")
+            origin["conversation"]["conversationType"] = "groupChat"
+            origin["conversation"]["tenantId"] = rt.adapter.tenant_id
+            origin["from"] = {"id": "19:copilot", "aadObjectId": self.OID}
+            rt.adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(origin))
+            origin_user_id = rt.adapter._origin_lookup_user_id("conv-cc", self.OID)
+            row = _live_origin_row(user_id=origin_user_id)
+            _bind_origin_db(rt.adapter, _FakeOriginDb({"sess-cc": row}))
+            link = rt.adapter._mint_handoff_link("conv-cc", reason="test")
+            assert link is not None
+            token = link.split("continuation=")[1]
+            token_user_aad = rt.adapter._handoff_tokens[token]["user_aad"]
+
+            external_events: list[Any] = []
+            agent_ran: list[bool] = []
+
+            async def gateway_handle(event: Any) -> None:
+                external_events.append(event)
+                if getattr(event, "internal", False):
+                    agent_ran.append(True)
+                    await _StubBasePlatformAdapter.handle_message(rt.adapter, event)
+
+            rt.adapter.handle_message = gateway_handle
+
+            invoke_activity = {
+                "type": "invoke",
+                "name": "handoff/action",
+                "channelId": "msteams",
+                "id": "handoff-http-1",
+                "serviceUrl": "https://smba.trafficmanager.net/amer/x/",
+                "value": {"continuation": token},
+                "conversation": {
+                    "id": "conv-teams-ext",
+                    "conversationType": "personal",
+                    "tenantId": rt.adapter.tenant_id,
+                },
+                "from": {"id": "29:opaque", "aadObjectId": self.OID},
+            }
+            response = rt.client.post(
+                "/api/messages",
+                json=invoke_activity,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert response.status_code == 200
+            assert response.json() == {}
+            await _settle_handoff(rt.adapter)
+            assert len(external_events) == 1
+            event = external_events[0]
+            assert event.internal is False
+            assert getattr(event, "allow_gateway_control", True) is False
+            assert event.source.user_id == self.UPN.upper()
+            assert event.source.user_id != token_user_aad
+            assert agent_ran == []
 
     @pytest.mark.parametrize(
         ("users", "expected"),

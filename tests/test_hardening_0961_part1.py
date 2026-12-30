@@ -465,6 +465,7 @@ class TestHandoffIdentityThroughHandler:
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id=_HANDOFF_USER,
         )
         response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200
@@ -490,6 +491,7 @@ class TestHandoffIdentityThroughHandler:
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id="",
         )
         response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200
@@ -603,6 +605,7 @@ class TestHandoffActionContinuation:
             },
             claims={"tid": _HANDOFF_TENANT},
             path_tag="B",
+            authorized_sender_id=_HANDOFF_USER,
         )
         response = await adapter._handle_handoff_action(ctx)
         assert response.status == 200
