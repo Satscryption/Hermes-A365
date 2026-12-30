@@ -12450,6 +12450,11 @@ class TestEditMessage:
         clock["t"] += 0.143
         await self._receive_first_contact_activity(a, self._first_contact_member_added(inbound))
         await self._answer_first_contact_turn(a)
+        a._agent_turn_admissions.clear()
+        a._turn_authority_ledger.clear()
+        for session_key, mapped_chat in list(a._session_key_to_conv.items()):
+            if mapped_chat == chat:
+                a._session_tasks.pop(session_key, None)
         clock["t"] += 1.0
         inbound["id"] = "act-2"
         await self._receive_first_contact_activity(a, inbound)
@@ -32756,23 +32761,58 @@ class TestTurnFrame:
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, kind: str
     ) -> None:
         a = runtime.adapter
-        events: list[Any] = []
+        activities: list[dict[str, Any]] = []
         for mid, user in [("a1", "user-a"), ("b1", "user-b"), ("a2", "user-a")]:
             inbound = _make_inbound(activity_id=mid)
             inbound["from"]["id"] = user
             inbound["conversation"]["conversationType"] = "groupChat"
-            admitted = await self._admit(runtime, inbound)
-            event = admitted[-1]
-            events.append(event)
-            session_key = a._session_key_for(event)
-            assert session_key
+            activities.append(inbound)
+        hold_first = asyncio.Event()
+        events: list[Any] = []
 
-            async def process(_base: Any, event: Any, sk: str) -> None:
-                assert (await self._send(a, kind, sk)).success
+        async def process(_base: Any, event: Any, sk: str) -> None:
+            if event.message_id == "a1":
+                await hold_first.wait()
+            assert (await self._send(a, kind, sk)).success
 
-            monkeypatch.setattr(
-                _StubBasePlatformAdapter, "_process_message_background", process, raising=False
-            )
+        monkeypatch.setattr(
+            _StubBasePlatformAdapter, "_process_message_background", process, raising=False
+        )
+        (event_a1,) = await self._admit(runtime, activities[0])
+        events.append(event_a1)
+        session_key = a._session_key_for(event_a1)
+        assert session_key
+        first_turn = asyncio.create_task(a._process_message_background(event_a1, session_key))
+        await asyncio.sleep(0.05)
+        inbound_b = activities[1]
+        event_b = a._activity_to_event(
+            inbound_b, media=([], [], adapter_mod.MessageType.TEXT)
+        )
+        assert a.admit_turn_authority(
+            inbound_b,
+            session_key,
+            message_id="b1",
+            authorized_user_id="user-b",
+        )
+        a._agent365_merge_pending_message_event(session_key, event_b, merge_text=True)
+        events.append(event_b)
+        inbound_a2 = activities[2]
+        event_a2 = a._activity_to_event(
+            inbound_a2, media=([], [], adapter_mod.MessageType.TEXT)
+        )
+        assert a.admit_turn_authority(
+            inbound_a2,
+            session_key,
+            message_id="a2",
+            authorized_user_id="user-a",
+        )
+        a._agent365_merge_pending_message_event(session_key, event_a2, merge_text=True)
+        events.append(event_a2)
+        hold_first.set()
+        await first_turn
+        for event, inbound in zip(events, activities, strict=True):
+            if event.message_id == "a1":
+                continue
             runtime.pending[:] = [{"request_id": f"req-{inbound['id']}"}]
             await a._process_message_background(event, session_key)
             sent = runtime.posted.await_args.kwargs
@@ -32946,6 +32986,8 @@ class TestTurnFrame:
         reaction = _reaction_activity(added=[{"type": "like"}])
         reaction["from"]["id"] = "user-b"
         handled_before = len(a._handled_events)
+        admissions_before = set(a._agent_turn_admissions)
+        guards_before = dict(a._agent_turn_guards)
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=a.build_app()), base_url="http://testserver"
         ) as client:
@@ -32960,6 +33002,157 @@ class TestTurnFrame:
             str(record.user_id) == "user-b"
             for record in a._turn_authority_ledger.values()
         )
+        assert set(a._agent_turn_admissions) == admissions_before
+        assert a._agent_turn_guards == guards_before
+        assert a._ledger_record_for_message(
+            str(reaction.get("id") or ""), str(reaction["conversation"]["id"])
+        ) is None
+
+    @pytest.mark.parametrize("busy_kind", ["session_task", "runner_sentinel", "media_pause"])
+    async def test_busy_session_without_proven_owner_refuses_http(
+        self,
+        runtime: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        busy_kind: str,
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = f"busy-no-owner-{busy_kind}"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        media_gate = asyncio.Event()
+        owner_task: asyncio.Task[Any] | None = None
+
+        if busy_kind == "session_task":
+            owner_task = asyncio.create_task(asyncio.Event().wait())
+            a._session_tasks[session_key] = owner_task
+            a._session_key_to_conv[session_key] = "conv-1"
+        elif busy_kind == "runner_sentinel":
+
+            sentinel = object()
+
+            class _Runner:
+                def __init__(self) -> None:
+                    self._running_agents = {session_key: sentinel}
+
+            a.gateway_runner = _Runner()
+        else:
+
+            async def hold_media(*_args: Any, **_kwargs: Any) -> Any:
+                await media_gate.wait()
+                return ([], [], adapter_mod.MessageType.TEXT)
+
+            monkeypatch.setattr(a, "_extract_inbound_media", hold_media)
+
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            first: asyncio.Task[Any] | None = None
+            if busy_kind == "media_pause":
+                inbound_a = _make_inbound(activity_id=f"owner-{busy_kind}", text="hold")
+                inbound_a["from"]["id"] = "user-a"
+                inbound_a["conversation"]["conversationType"] = "groupChat"
+                first = asyncio.create_task(
+                    client.post(
+                        "/api/messages",
+                        json=inbound_a,
+                        headers={"Authorization": "Bearer a.b.c"},
+                    )
+                )
+                await asyncio.sleep(0.05)
+
+            inbound_b = _make_inbound(activity_id=f"blocked-{busy_kind}", text="blocked")
+            inbound_b["from"]["id"] = "user-b"
+            inbound_b["conversation"]["conversationType"] = "groupChat"
+            response_b = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert response_b.status_code == 503
+            assert response_b.json() == {
+                "status": "unavailable",
+                "reason": "origin_busy",
+            }
+            assert a._ledger_record_for_message(f"blocked-{busy_kind}", "conv-1") is None
+
+            if busy_kind == "media_pause":
+                assert first is not None
+                media_gate.set()
+                response_a = await first
+                assert response_a.status_code == 200, response_a.text
+                assert response_a.json()["status"] == "dispatched"
+                assert len(a._handled_events) == 1
+
+        if owner_task is not None:
+            owner_task.cancel()
+            await asyncio.gather(owner_task, return_exceptions=True)
+
+    async def test_busy_fallback_session_key_refuses_cross_sender(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        conv_id = "conv-fallback-busy"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: None)
+        fallback_key = f"agent365:{conv_id}"
+        owner = asyncio.create_task(asyncio.Event().wait())
+        a._session_tasks[fallback_key] = owner
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            inbound_b = _make_inbound(conv_id=conv_id, activity_id="fb-blocked", text="blocked")
+            inbound_b["from"]["id"] = "user-b"
+            inbound_b["conversation"]["conversationType"] = "groupChat"
+            response = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json() == {"status": "unavailable", "reason": "origin_busy"}
+        assert a._ledger_record_for_message("fb-blocked", conv_id) is None
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    async def test_origin_busy_forgets_delivery_id_for_retry(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = "retry-after-origin-busy"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        owner = asyncio.create_task(asyncio.Event().wait())
+        a._session_tasks[session_key] = owner
+        inbound_a = _make_inbound(activity_id="retry-owner", text="hold")
+        inbound_a["from"]["id"] = "user-a"
+        assert a.admit_turn_authority(
+            inbound_a, session_key, message_id="retry-owner", authorized_user_id="user-a"
+        )
+        a._own_turn_authority(
+            a._ledger_record_for_message("retry-owner", "conv-1"), owner
+        )
+        inbound_b = _make_inbound(activity_id="retry-delivery", text="blocked")
+        inbound_b["from"]["id"] = "user-b"
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            blocked = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            assert blocked.status_code == 503
+            owner.cancel()
+            await asyncio.gather(owner, return_exceptions=True)
+            a._session_tasks.pop(session_key, None)
+            retry = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert retry.status_code == 200, retry.text
+        assert retry.json()["status"] == "dispatched"
 
     @pytest.mark.parametrize("exit_kind", ["error", "cancel"])
     async def test_background_frame_is_reset_on_exit(
@@ -33602,7 +33795,7 @@ class TestTurnFrame:
         assert a.admit_turn_authority(inbound, sk)
         assert a._event_turn_authority(event) is not None
 
-    @pytest.mark.parametrize("same_user", [True])
+    @pytest.mark.parametrize("same_user", [True, False])
     async def test_ledger_stays_bounded_during_pending_traffic(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, same_user: bool
     ) -> None:
@@ -33621,7 +33814,20 @@ class TestTurnFrame:
             inbound = _make_inbound(activity_id=f"queued-{index}")
             if not same_user:
                 inbound["from"]["id"] = f"user-{index}"
-            await self._admit(runtime, inbound)
+            if same_user:
+                await self._admit(runtime, inbound)
+            else:
+                event = a._activity_to_event(
+                    inbound, media=([], [], adapter_mod.MessageType.TEXT)
+                )
+                sk = a._session_key_for(event)
+                assert a.admit_turn_authority(
+                    inbound,
+                    sk,
+                    message_id=f"queued-{index}",
+                    authorized_user_id=str(inbound["from"]["id"]),
+                )
+                await a.handle_message(event)
             assert len(a._turn_authority_ledger) <= (1 if same_user else 3)
         sk = a._session_key_for(a._handled_events[0])
         await a.cancel_session_processing(sk)

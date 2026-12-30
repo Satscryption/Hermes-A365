@@ -3062,15 +3062,17 @@ class Agent365Adapter(BasePlatformAdapter):
             admission_key = sk or f"agent365:{chat_id}"
             busy_key = sk if sk is not None else admission_key
             incoming_authority = self._incoming_admission_authority_key(
-                admission_event, sk, authorized_sender_id
+                admission_event, sk or admission_key, authorized_sender_id
             )
             if self._busy_session_origin_conflict(busy_key, incoming_authority):
                 logger.warning("agent365 inbound refused: origin_busy while session busy")
+                delivery_id is not None and self._idempotency_cache.forget(delivery_id)
                 return JSONResponse(
                     {"status": "unavailable", "reason": "origin_busy"},
                     status_code=503,
                 )
             if not self._reserve_agent_turn_admission(admission_key):
+                delivery_id is not None and self._idempotency_cache.forget(delivery_id)
                 return JSONResponse(
                     {"status": "unavailable", "reason": "active_turns_full"},
                     status_code=503,
@@ -3237,6 +3239,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 if isinstance(owner, asyncio.Task):
                     self._note_session_task_chat(sk)
                     self._watch_agent_turn_owner(sk, turn_guard, owner)
+                    self._release_agent_turn_admission(admission_key)
                 elif sk not in getattr(self, "_active_sessions", {}):
                     self._agent_turn_guards.pop(sk, None)
                     self._release_request_media_leases(sk, request_media_leases)
@@ -4853,13 +4856,18 @@ class Agent365Adapter(BasePlatformAdapter):
             carried = self._event_turn_authority(pending_event)
             if carried is not None:
                 pending_record_ids.add(id(carried))
+        tasks = getattr(self, "_session_tasks", None) or {}
+        admissions = getattr(self, "_agent_turn_admissions", None) or {}
+        t, a = tasks.get(sk), admissions.get(sk)
+        inflight = (isinstance(t, asyncio.Task) and not t.done()) or (
+            isinstance(a, asyncio.Task) and not a.done())
         proven: set[tuple[str, ...]] = set()
         for record in self._turn_authority_ledger.values():
             if record.session_key != sk or not self._is_own_turn_authority(record):
                 continue
             owner = self._turn_authority_owners.get((record.conversation_id, record.message_id))
             held = owner is not None and not owner.done()
-            if not held and id(record) not in pending_record_ids:
+            if not held and id(record) not in pending_record_ids and not inflight:
                 continue
             key = self._authority_key(record)
             if key:
@@ -4881,9 +4889,20 @@ class Agent365Adapter(BasePlatformAdapter):
         proven = self._proven_busy_session_authority_keys(sk)
         if exclude_record is not None:
             proven.discard(self._authority_key(exclude_record))
+            same_sender = incoming_key and any(k[0] == incoming_key[0] for k in proven)
+            return bool(proven) and not same_sender and incoming_key not in proven
         if not proven:
-            return False
-        return not (len(proven) == 1 and incoming_key in proven)
+            ledger = getattr(self, "_turn_authority_ledger", None) or {}
+            running = getattr(getattr(self, "gateway_runner", None), "_running_agents", None)
+            t, a = (getattr(self, "_session_tasks", None) or {}).get(sk), (
+                getattr(self, "_agent_turn_admissions", None) or {}
+            ).get(sk)
+            return any(
+                r.session_key == sk and self._is_own_turn_authority(r) for r in ledger.values()
+            ) or (isinstance(t, asyncio.Task) and not t.done()) or (
+                isinstance(a, asyncio.Task) and not a.done()
+            ) or (running is not None and running.get(sk) is not None)
+        return incoming_key not in proven
 
     @contextlib.contextmanager
     def _turn_frame_scope(
@@ -13384,6 +13403,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 "agent365 messageReaction recorded without a turn: no cached user activity"
             )
             return
+        batch_authority: tuple[str, ...] | None = None
         for action, identity in changes:
             event = self._activity_to_event(
                 activity,
@@ -13399,14 +13419,16 @@ class Agent365Adapter(BasePlatformAdapter):
             admission_key = sk or f"agent365:{conv_id}"
             busy_key = sk if sk is not None else admission_key
             incoming_authority = self._incoming_admission_authority_key(
-                event, sk, authorized_sender_id
+                event, sk or admission_key, authorized_sender_id
             )
-            if self._busy_session_origin_conflict(busy_key, incoming_authority):
+            origin_busy = self._busy_session_origin_conflict(busy_key, incoming_authority)
+            if origin_busy and incoming_authority != batch_authority:
                 logger.warning(
                     "agent365 messageReaction recorded without a turn: "
                     "origin_busy while session busy"
                 )
                 continue
+            batch_authority = incoming_authority
             if not self._reserve_agent_turn_admission(admission_key):
                 logger.warning(
                     "agent365 messageReaction recorded without a turn: active turns full"

@@ -426,6 +426,26 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
     assert "3,600" in gateway or "3600" in gateway
 
 
+def test_security_model_pins_busy_session_origin_admission() -> None:
+    text = SECURITY_MODEL.read_text()
+    busy = _security_paragraph(text, "**Busy-session origin admission.**")
+    assert "new ordinary messages must present the same proven turn authority tuple" in busy
+    assert "HTTP 503" in busy and "origin_busy" in busy
+    assert "Other senders' reactions record without a turn (HTTP 200)" in busy
+    reverted = text.replace(
+        " Other senders' reactions record without a turn (HTTP 200).",
+        "",
+    )
+    reverted_busy = _security_paragraph(reverted, "**Busy-session origin admission.**")
+
+    def _assert_reaction_busy_wording(section: str) -> None:
+        assert "Other senders' reactions record without a turn (HTTP 200)" in section
+
+    _assert_reaction_busy_wording(busy)
+    with pytest.raises(AssertionError):
+        _assert_reaction_busy_wording(reverted_busy)
+
+
 def test_readme_operator_paths_and_public_helpers() -> None:
     """S4: README quickstart, operator setup, CLI sketch, secrets-at-rest chain."""
     text = README.read_text()
@@ -735,6 +755,8 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     assert "Copilot-to-Teams continuations are refused, rather than merged, when either" in text
     assert "conversation is busy" in text
     assert "origin_busy" in text
+    assert "Reactions record without a turn (HTTP 200)" in text
+    assert "HTTP 200" in text
 
     reverted = text.replace(
         "Gateway secrets (separate from vendor setup; Hermes owns them per profile):\n"

@@ -708,6 +708,11 @@ class TestBusySessionOriginProfileIsolation:
         inbound_a["from"]["id"] = "user-a"
         event_a = alpha._activity_to_event(inbound_a)
         alpha_key = _host_schedule_session_key(alpha, event_a)
+        beta_inbound_probe = _inbound_for_surface(
+            "teams", conv_id=shared_conv, activity_id="probe-key", text="probe"
+        )
+        beta_key = _host_schedule_session_key(beta, beta._activity_to_event(beta_inbound_probe))
+        assert alpha_key != beta_key
         owner = asyncio.create_task(hold_forever())
         alpha._session_tasks[alpha_key] = owner
         assert alpha.admit_turn_authority(
