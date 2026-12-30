@@ -10390,10 +10390,7 @@ class Agent365Adapter(BasePlatformAdapter):
             if act_ref is None or act_ref.chat_type == "personal":
                 return ""
         else:
-            ref = self._conversations.get(chat_id)
-            if ref is None or ref.chat_type == "personal":
-                return ""
-            authority = None
+            return ""
         link = self._mint_handoff_link(
             chat_id, reason="cc_degraded", authority=authority
         )
@@ -13494,10 +13491,7 @@ class Agent365Adapter(BasePlatformAdapter):
             if act_ref is None or act_ref.chat_type == "personal":
                 return content
         else:
-            ref = self._conversations.get(chat_id)
-            if ref is None or ref.chat_type == "personal":
-                return content
-            authority = None
+            return content
         link = self._mint_handoff_link(
             chat_id, reason="cc_degraded", authority=authority
         )
@@ -13800,8 +13794,9 @@ class Agent365Adapter(BasePlatformAdapter):
         """#82: mint a continuation token from the reply turn's frozen authority.
 
         Returns None when external pin is unsupported, authority is missing or
-        invalid, the frozen activity cannot prove tenant and Entra user, the
-        live registry contradicts that proof, or no live origin session exists.
+        invalid, ``conversation_id`` differs from ``chat_id``, ``session_key`` is
+        empty, the frozen activity cannot prove tenant and Entra user, the live
+        registry contradicts that proof, or no live origin session exists.
         """
         if not self._handoff_external_pin_supported():
             return None
@@ -13828,7 +13823,7 @@ class Agent365Adapter(BasePlatformAdapter):
             return None
         registry_ref = self._conversations.get(chat_id)
         if registry_ref is not None:
-            registry_tenant = self._handoff_tenant(registry_ref)
+            registry_tenant = _normalized_token(registry_ref.tenant_id)
             registry_aad = self._handoff_user_aad(registry_ref)
             if registry_tenant and registry_tenant != tenant_id:
                 return None

@@ -34329,10 +34329,16 @@ class TestHandoff:
         a = adapter_mod.Agent365Adapter(cfg)
         inbound = _make_inbound(conv_id="conv-cc")
         inbound["conversation"]["conversationType"] = "groupChat"
-        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert a._maybe_append_handoff_link("conv-cc", "body", None) == "body"
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        auth = _handoff_authority_for(a, inbound)
+        assert a._maybe_append_handoff_link("conv-cc", "body", auth) == "body"
         assert a._handoff_tokens == {}
+        a._handoff_external_pin_supported = types.MethodType(lambda _s: True, a)
+        out = a._maybe_append_handoff_link("conv-cc", "body", auth)
+        assert "Continue in Teams" in out
+        assert a._handoff_tokens
 
     def test_append_handoff_link_enabled_nonpersonal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("A365_HANDOFF_LINK", "1")
@@ -34362,9 +34368,12 @@ class TestHandoff:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc-full")
         inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row(chat_id="conv-cc-full")}))
+        auth = _handoff_authority_for(a, inbound)
         content = "x" * a.MAX_MESSAGE_LENGTH
-        assert a._maybe_append_handoff_link("conv-cc-full", content, None) == content
+        assert a._maybe_append_handoff_link("conv-cc-full", content, auth) == content
 
 
 _HANDOFF_TENANT = "11111111-1111-1111-1111-111111111111"
@@ -35566,6 +35575,38 @@ class TestHandoffTurnAuthorityBinding:
         TestHandoffSessionPin._assert_routing_unchanged(
             before, TestHandoffSessionPin._routing_snapshot(adapter)
         )
+
+    def test_mint_suppressed_when_registry_tenant_contradicts_frozen(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter, inbound = self._ready_row(monkeypatch)
+        auth = _handoff_authority_for(adapter, inbound)
+        registry_inbound = copy.deepcopy(inbound)
+        registry_inbound["conversation"]["tenantId"] = _HANDOFF_OTHER_TENANT
+        adapter._conversations.upsert(
+            adapter_mod.ConversationRef.from_activity(registry_inbound)
+        )
+        assert adapter._mint_handoff_link("conv-cc", reason="t", authority=auth) is None
+        assert adapter._handoff_tokens == {}
+
+    def test_append_without_authority_never_reads_registry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = _make_adapter(monkeypatch)
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        adapter._handoff_link_enabled = True
+        chat = "conv-no-registry-read"
+        inbound = _make_inbound(conv_id=chat)
+        inbound["conversation"]["conversationType"] = "groupChat"
+        adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+
+        class _SpyConversations:
+            def get(self, chat_id: str) -> None:
+                raise AssertionError("registry get without turn authority")
+
+        adapter._conversations = _SpyConversations()
+        assert self._append(adapter, chat, "body", None) == "body"
+        assert self._suffix(adapter, chat, None) == ""
 
 
 # ---------------------------------------------------------------------------
