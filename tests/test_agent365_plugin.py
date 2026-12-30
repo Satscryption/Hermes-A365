@@ -35132,121 +35132,6 @@ class TestConversationsActivitiesUrl:
 
 
 # ---------------------------------------------------------------------------
-# v0.8.5 — #110 CS-002: permissive parent .env cannot silently receive secret
-# ---------------------------------------------------------------------------
-
-
-class TestGateEnvSecretWrite:
-    """#110 / CS-002 — the wizard checks (and repairs or refuses) the
-    parent .env mode before A365_BLUEPRINT_CLIENT_SECRET is saved. The
-    prompt/print hooks are injected, so no hermes_cli harness needed."""
-
-    @staticmethod
-    def _hooks(answers: list[bool]):
-        calls: dict[str, list[str]] = {"prompts": [], "warnings": []}
-
-        def prompt_yes_no(question: str, default: bool = False) -> bool:
-            calls["prompts"].append(question)
-            return answers.pop(0)
-
-        def print_warning(msg: str) -> None:
-            calls["warnings"].append(msg)
-
-        return prompt_yes_no, print_warning, calls
-
-    def test_missing_env_passes_without_prompts(self, tmp_path: Path) -> None:
-        # Fresh file: save_env_value hardens on create, nothing to gate.
-        prompt_yes_no, print_warning, calls = self._hooks([])
-        ok = adapter_mod._gate_env_secret_write(
-            tmp_path / ".env", prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is True
-        assert calls["prompts"] == []
-        assert calls["warnings"] == []
-
-    def test_owner_only_env_passes_silently(self, tmp_path: Path) -> None:
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o600)
-        prompt_yes_no, print_warning, calls = self._hooks([])
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is True
-        assert calls["prompts"] == []
-
-    def test_permissive_env_hardened_with_consent(self, tmp_path: Path) -> None:
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o644)
-        prompt_yes_no, print_warning, calls = self._hooks([True])
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is True
-        assert (env.stat().st_mode & 0o777) == 0o600
-        # The warning names the current mode.
-        assert any("644" in w for w in calls["warnings"])
-
-    def test_permissive_env_refused_when_both_declined(self, tmp_path: Path) -> None:
-        # The regression the issue pins: a pre-existing permissive .env
-        # cannot SILENTLY receive the secret — declining the repair and
-        # the explicit override refuses the write and leaves the file be.
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o644)
-        prompt_yes_no, print_warning, calls = self._hooks([False, False])
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is False
-        assert (env.stat().st_mode & 0o777) == 0o644
-        assert len(calls["prompts"]) == 2
-
-    def test_permissive_env_explicit_override_names_mode(self, tmp_path: Path) -> None:
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o644)
-        prompt_yes_no, print_warning, calls = self._hooks([False, True])
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is True
-        # Override consent question names the mode and the risk.
-        assert "644" in calls["prompts"][1]
-        assert "ANYWAY" in calls["prompts"][1]
-
-    def test_group_readable_640_is_gated_too(self, tmp_path: Path) -> None:
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o640)
-        prompt_yes_no, print_warning, _calls = self._hooks([True])
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is True
-        assert (env.stat().st_mode & 0o777) == 0o600
-
-    def test_chmod_failure_fails_closed(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        env = tmp_path / ".env"
-        env.write_text("EXISTING=1\n")
-        env.chmod(0o644)
-
-        def boom(path: object, mode: int) -> None:
-            raise OSError("simulated chmod failure")
-
-        prompt_yes_no, print_warning, calls = self._hooks([True])
-        monkeypatch.setattr(adapter_mod.os, "chmod", boom)
-        ok = adapter_mod._gate_env_secret_write(
-            env, prompt_yes_no=prompt_yes_no, print_warning=print_warning
-        )
-        assert ok is False
-        assert any("chmod failed" in w for w in calls["warnings"])
-
-
-# ---------------------------------------------------------------------------
 # Gateway credential scope (plugin runtime)
 # ---------------------------------------------------------------------------
 
@@ -35292,6 +35177,7 @@ class TestGatewayScopedCredentials:
         agent_blueprint_client_secret: str | None = "dist1nct-w1zard-pr0be-s3cr3t-40charsxx",
         gen_path: Path | None = None,
         fake_home: Path | None = None,
+        write_generated_config: bool = True,
     ) -> dict[str, object]:
         import copy
         import json
@@ -35308,11 +35194,12 @@ class TestGatewayScopedCredentials:
         (hermes_home / "agents" / "test-agent").mkdir(parents=True)
         if gen_path is None:
             gen_path = tmp_path / "a365.generated.config.json"
-        gen_path.parent.mkdir(parents=True, exist_ok=True)
-        gen_payload: dict[str, object] = {"agentBlueprintId": self._BLUEPRINT_APP}
-        if agent_blueprint_client_secret is not None:
-            gen_payload["agentBlueprintClientSecret"] = agent_blueprint_client_secret
-        gen_path.write_text(json.dumps(gen_payload))
+        if write_generated_config:
+            gen_path.parent.mkdir(parents=True, exist_ok=True)
+            gen_payload: dict[str, object] = {"agentBlueprintId": self._BLUEPRINT_APP}
+            if agent_blueprint_client_secret is not None:
+                gen_payload["agentBlueprintClientSecret"] = agent_blueprint_client_secret
+            gen_path.write_text(json.dumps(gen_payload))
 
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
         monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
@@ -35321,6 +35208,7 @@ class TestGatewayScopedCredentials:
 
         save_calls: list[tuple[str, str]] = []
         password_prompts: list[str] = []
+        prompt_labels: list[str] = []
         printed: list[str] = []
 
         def print_header(msg: str) -> None:
@@ -35336,6 +35224,7 @@ class TestGatewayScopedCredentials:
             printed.append(msg)
 
         def prompt(label: str, default: str = "", password: bool = False) -> str:
+            prompt_labels.append(label)
             if password:
                 password_prompts.append(label)
                 return distinctive
@@ -35434,11 +35323,13 @@ class TestGatewayScopedCredentials:
             "save_calls": save_calls,
             "printed": printed,
             "password_prompts": password_prompts,
+            "prompt_labels": prompt_labels,
             "config_store": config_store,
             "fake": fake,
             "distinctive": distinctive,
             "gen_path": gen_path,
             "fake_home": fake_home,
+            "enabled": set(enabled),
         }
 
     def test_gateway_scoped_miss_never_queries_provider(
@@ -35833,6 +35724,190 @@ class TestGatewayScopedCredentials:
         source = inspect.getsource(adapter_mod.interactive_setup)
         stanza = source.split('extra = block.setdefault("extra", {})', 1)[-1]
         assert "generated_config_path" not in stanza
+
+    def test_setup_completes_without_generated_config(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        fake_home = tmp_path / "operator-home"
+        result = self._run_stubbed_interactive_setup(
+            monkeypatch,
+            tmp_path,
+            fake_home=fake_home,
+            write_generated_config=False,
+        )
+        save_calls = result["save_calls"]
+        prompt_labels = result["prompt_labels"]
+        enabled = result["enabled"]
+        config_store = result["config_store"]
+
+        assert not list(tmp_path.rglob("*generated.config.json"))
+        assert not any("generated.config" in label.lower() for label in prompt_labels)
+        assert ("A365_TENANT_ID", self._TENANT) in save_calls
+        assert ("A365_APP_ID", self._BLUEPRINT_APP) in save_calls
+        assert ("AGENT_IDENTITY", "test-agent") in save_calls
+        assert ("HERMES_BRIDGE_PORT", "3978") in save_calls
+        assert not any(key == "A365_GENERATED_CONFIG_PATH" for key, _ in save_calls)
+        assert "agent365" in enabled
+
+        platforms = config_store["gateway"]["platforms"]  # type: ignore[index]
+        block = platforms["agent365"]  # type: ignore[index]
+        assert block["enabled"] is True
+        extra = block["extra"]  # type: ignore[index]
+        assert extra["slug"] == "test-agent"
+        assert extra["port"] == 3978
+        assert extra["host"] == "127.0.0.1"
+
+    def test_setup_never_reads_existing_generated_config(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        import builtins
+        import io
+        import json
+
+        fake_home = tmp_path / "operator-home"
+        bait = fake_home / "a365.generated.config.json"
+        fake_home.mkdir(parents=True)
+        bait.write_text(
+            json.dumps(
+                {
+                    "agentBlueprintId": "99999999-9999-9999-9999-999999999999",
+                    "messagingEndpoint": "https://stale.example/api/messages",
+                }
+            )
+        )
+
+        hermes_home = tmp_path / "hermes"
+        (hermes_home / "agents" / "test-agent").mkdir(parents=True)
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
+        monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
+
+        self._provider({(self._TENANT, self._BLUEPRINT_APP): "provider-held"})
+
+        save_calls: list[tuple[str, str]] = []
+        prompt_labels: list[str] = []
+        enabled: set[str] = set()
+
+        def prompt(label: str, default: str = "", password: bool = False) -> str:
+            prompt_labels.append(label)
+            label_l = label.lower()
+            if "tenant" in label_l:
+                return self._TENANT
+            if "entra app" in label_l or "app id" in label_l:
+                return self._BLUEPRINT_APP
+            if "slug" in label_l:
+                return "test-agent"
+            if "port" in label_l:
+                return "3978"
+            if "allowed users" in label_l:
+                return ""
+            return default or "ok"
+
+        def prompt_yes_no(label: str, default: bool) -> bool:
+            low = label.lower()
+            if "allow all" in low:
+                return False
+            return default
+
+        def save_env_value(key: str, value: str) -> None:
+            save_calls.append((key, value))
+
+        import copy
+        import sys
+        import types
+        from subprocess import CompletedProcess
+
+        config_store: dict[str, object] = {
+            "plugins": {"enabled": []},
+            "gateway": {"platforms": {}},
+        }
+
+        def load_config() -> dict[str, object]:
+            return copy.deepcopy(config_store)
+
+        def save_config(cfg: dict[str, object]) -> None:
+            config_store.clear()
+            config_store.update(copy.deepcopy(cfg))
+
+        def _get_enabled_set() -> set[str]:
+            return set(enabled)
+
+        def _save_enabled_set(new_enabled: set[str]) -> None:
+            enabled.clear()
+            enabled.update(new_enabled)
+
+        setup_mod = types.ModuleType("hermes_cli.setup")
+        setup_mod.print_header = lambda _m: None
+        setup_mod.print_info = lambda _m: None
+        setup_mod.print_success = lambda _m: None
+        setup_mod.print_warning = lambda _m: None
+        setup_mod.prompt = prompt
+        setup_mod.prompt_choice = lambda _l, _o, default=0: default
+        setup_mod.prompt_yes_no = prompt_yes_no
+        setup_mod.save_env_value = save_env_value
+        setup_mod.get_env_value = lambda _k, default=None: default or ""
+        setup_mod.get_env_path = lambda: hermes_home / ".env"
+
+        config_mod = types.ModuleType("hermes_cli.config")
+        config_mod.load_config = load_config
+        config_mod.save_config = save_config
+
+        plugins_mod = types.ModuleType("hermes_cli.plugins_cmd")
+        plugins_mod._get_enabled_set = _get_enabled_set
+        plugins_mod._save_enabled_set = _save_enabled_set
+
+        hermes_cli = types.ModuleType("hermes_cli")
+        monkeypatch.setitem(sys.modules, "hermes_cli", hermes_cli)
+        monkeypatch.setitem(sys.modules, "hermes_cli.setup", setup_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.config", config_mod)
+        monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_mod)
+
+        monkeypatch.setattr(
+            "subprocess.run",
+            lambda *_a, **_k: CompletedProcess(
+                args=["az"],
+                returncode=0,
+                stdout=f"{self._TENANT}\n",
+                stderr="",
+            ),
+        )
+
+        bait_str = str(bait)
+        opened: list[str] = []
+        real_builtins_open = builtins.open
+        real_io_open = io.open
+        real_path_open = Path.open
+
+        def _track(path: object) -> None:
+            if str(path) == bait_str:
+                opened.append("hit")
+
+        def tracking_builtins_open(
+            file: str | object, *args: object, **kwargs: object
+        ) -> object:
+            if isinstance(file, (str, Path)) and str(file) == bait_str:
+                _track(file)
+            return real_builtins_open(file, *args, **kwargs)  # type: ignore[arg-type]
+
+        def tracking_io_open(file: str | object, *args: object, **kwargs: object) -> object:
+            if isinstance(file, (str, Path)) and str(file) == bait_str:
+                _track(file)
+            return real_io_open(file, *args, **kwargs)  # type: ignore[arg-type]
+
+        def tracking_path_open(self: Path, *args: object, **kwargs: object) -> object:
+            _track(self)
+            return real_path_open(self, *args, **kwargs)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(builtins, "open", tracking_builtins_open)
+        monkeypatch.setattr(io, "open", tracking_io_open)
+        monkeypatch.setattr(Path, "open", tracking_path_open, raising=False)
+
+        adapter_mod.interactive_setup()
+
+        assert ("A365_TENANT_ID", self._TENANT) in save_calls
+        assert "agent365" in enabled
+        assert opened == []
+        assert not any("generated.config" in label.lower() for label in prompt_labels)
 
 
 class TestSenderAllowlistPathBStartupWarning:

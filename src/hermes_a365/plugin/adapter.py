@@ -16848,59 +16848,6 @@ def _detect_drift(
     return drift
 
 
-def _gate_env_secret_write(
-    env_path: Path,
-    *,
-    prompt_yes_no: Any,
-    print_warning: Any,
-) -> bool:
-    """CS-002 (#110): may ``env_path`` receive the blueprint client secret?
-
-    The parent hermes_cli ``save_env_value`` deliberately *preserves* a
-    pre-existing ``.env``'s mode (it only hardens files it creates), so
-    by the time the wizard writes ``A365_BLUEPRINT_CLIENT_SECRET`` an
-    already-permissive file (e.g. 0644) would silently stay permissive.
-
-    Gate: a group/world-readable ``.env`` is offered a chmod-600 repair;
-    declining that requires an explicit second confirmation that names
-    the current mode and the risk. Anything else — stat failure, both
-    prompts declined — refuses the write (fail-closed). A missing file
-    passes: ``save_env_value`` hardens fresh files on create.
-
-    Prompt/print hooks are injected so tests don't need the hermes_cli
-    harness. Returns True when the secret write may proceed.
-    """
-    try:
-        mode = stat.S_IMODE(env_path.stat().st_mode)
-    except FileNotFoundError:
-        return True
-    except OSError as e:
-        print_warning(
-            f"Could not check permissions on {env_path} ({e}); refusing to write the secret there."
-        )
-        return False
-    if not (mode & 0o077):
-        return True
-    print_warning(
-        f"{env_path} is group/world-readable (mode {mode:03o}) — the "
-        "blueprint client secret would be readable by other local users."
-    )
-    if prompt_yes_no(f"chmod 600 {env_path} before saving the secret?", True):
-        try:
-            os.chmod(env_path, 0o600)
-        except OSError as e:
-            print_warning(f"chmod failed ({e}); refusing to write the secret.")
-            return False
-        return True
-    return bool(
-        prompt_yes_no(
-            f"Save the secret into {env_path} at mode {mode:03o} ANYWAY? "
-            "(any local reader of the file can recover it)",
-            False,
-        )
-    )
-
-
 def interactive_setup() -> None:
     """``hermes gateway setup --platform agent365`` wizard.
 
@@ -16921,9 +16868,7 @@ def interactive_setup() -> None:
     helpers so the plugin module stays importable in non-CLI contexts
     (gateway runtime, ``pytest`` without the harness).
     """
-    import json
     import subprocess
-    from pathlib import Path
 
     from hermes_cli.setup import (
         get_env_value,
@@ -16988,30 +16933,6 @@ def interactive_setup() -> None:
     )
     print()
 
-    # 1. Generated config — required, drives detected defaults below.
-    default_generated = str(Path.home() / "a365.generated.config.json")
-    generated_path = prompt(
-        "Path to a365.generated.config.json (emitted by `hermes a365 register`)",
-        default=get_env_value("A365_GENERATED_CONFIG_PATH") or default_generated,
-    )
-    if not generated_path or not Path(generated_path).is_file():
-        print_warning(
-            f"{generated_path or '(blank)'} not found — "
-            "run `hermes a365 register --apply` first, then re-run this wizard."
-        )
-        return
-    save_env_value("A365_GENERATED_CONFIG_PATH", generated_path)
-
-    try:
-        with open(generated_path) as f:
-            gen = json.load(f)
-    except (OSError, json.JSONDecodeError) as e:
-        print_warning(f"Couldn't parse {generated_path}: {e}")
-        return
-
-    detected_app = str(gen.get("agentBlueprintId") or "")
-    detected_endpoint = str(gen.get("messagingEndpoint") or "")
-
     # 2. Tenant id — prefer az context.
     detected_tenant = ""
     try:
@@ -17036,20 +16957,15 @@ def interactive_setup() -> None:
         return
     save_env_value("A365_TENANT_ID", tenant)
 
-    # 3. Blueprint app id — drift-check against detected.
+    # 3. Blueprint app id.
     app = prompt(
         "Blueprint Entra app id (GUID)",
-        default=existing_app or detected_app,
+        default=existing_app or "",
     )
     if not app:
         print_warning("App id required — skipping.")
         return
     save_env_value("A365_APP_ID", app)
-    if existing_app and detected_app and existing_app != detected_app and app == detected_app:
-        print_info(
-            f"⚠️  Refreshed A365_APP_ID: {existing_app[:8]}… → {detected_app[:8]}… "
-            "(now matches the latest register output; previous value was stale)."
-        )
 
     # 4. Slug — slice 19r-a-bis (#22):
     #    - 1 dir: default to it (existing behaviour).
@@ -17210,18 +17126,11 @@ def interactive_setup() -> None:
     print()
     print_success("Agent 365 configuration saved.")
     print_info("Next steps:")
-    if detected_endpoint:
-        print_info(
-            f"  - Messaging endpoint already set: {detected_endpoint}. "
-            "If your tunnel URL has changed, re-run "
-            "`hermes a365 activity-bridge update-endpoint --url <new> --apply`."
-        )
-    else:
-        print_info(
-            "  - Start your tunnel (cloudflared / devtunnels / ngrok / etc.) "
-            "and run `hermes a365 activity-bridge update-endpoint "
-            "--agent-name '<display>' --url https://<tunnel>/api/messages --apply`."
-        )
+    print_info(
+        "  - Start your tunnel (cloudflared / devtunnels / ngrok / etc.) "
+        "and run `hermes a365 activity-bridge update-endpoint "
+        "--agent-name '<display>' --url https://<tunnel>/api/messages --apply`."
+    )
     print_info(
         "  - Ensure A365_BLUEPRINT_CLIENT_SECRET is in the active Hermes "
         "profile, then `hermes gateway run`."
