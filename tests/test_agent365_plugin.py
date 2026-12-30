@@ -35548,7 +35548,7 @@ class TestHandoffTurnAuthorityBinding:
         else:
             assert suffix == ""
             posted = " ".join(
-                str((c.kwargs.get("reply") or {}).get("text") or "")
+                str((c.kwargs.get("json") or {}).get("text") or "")
                 for c in post_mock.await_args_list
             )
             assert "Continue in Teams" not in posted
