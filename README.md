@@ -648,8 +648,7 @@ toggle. It patches `~/.hermes/.env` (env vars) and
 `~/.hermes/config.yaml` (`plugins.enabled` +
 `gateway.platforms.agent365` block) and is fully idempotent —
 re-running detects existing values, offers update-vs-keep, and
-surfaces drift (orphan slugs, missing `tenantId` / `clientAppId` in
-`~/a365.config.json`) with auto-fixers where possible. The
+surfaces drift (orphan slugs). The
 `config.yaml` write is skipped when the agent365 stanza hasn't
 materially changed, keeping the file
 git-reviewable across wizard re-runs.

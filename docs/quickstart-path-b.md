@@ -136,7 +136,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
 **Operator summary:**
 
 1. **Entra portal → App registrations → New registration** — single-tenant service identity (no redirect URI). Example display name: `<display-name> Path B Identity`.
-2. **Certificates & secrets → New client secret** — restrict `~/.hermes/.env` before writing credentials; record the app id; write the secret **value** without passing it on the command line or leaving it in shell history (use a protected editor or a non-echoed prompt):
+2. **Certificates & secrets → New client secret** — restrict `~/.hermes/.env` before writing credentials; record the app id; The gateway reads both BF values only from this profile. Write the secret **value** without passing it on the command line or leaving it in shell history (use a protected editor or a non-echoed prompt):
 
    ```bash
    umask 077
@@ -159,7 +159,7 @@ The blueprint Entra app is **agentic** and cannot mint Bot Framework app-only to
      --apply
    ```
 
-   **Expected:** `~/.hermes/agents/<slug>/.env` includes `AA_INSTANCE_ID` and carries `A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET` from operator `~/.hermes/.env` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**, **§11.2.5** step 4).
+   **Expected:** `~/.hermes/agents/<slug>/.env` includes `AA_INSTANCE_ID` and carries `A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET` from operator `~/.hermes/.env` ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **5. instance**, **§11.2.5** step 4). That per-agent copy serves standalone `activity-bridge` only.
 
 5. **Configure gateway sender policy** before C2.2 exposes `/api/messages`: run **`hermes gateway setup --platform agent365`**, then set `A365_ALLOW_ALL_USERS=true` or `A365_ALLOWED_USERS=<csv>` in `~/.hermes/.env` ([`README.md`](../README.md) → **Operator setup**). For single-agent Path B, use **standalone** operation (leave `gateway.multiplex_profiles` unset).
    Path B senders are matched by Entra object ID (`aadObjectId`). Recommended (no Graph application permission): convert UPN/email entries once with your own `az login`: `printf '%s\n' <entries> | hermes-a365 allowlist resolve`, then paste the printed `A365_ALLOWED_USERS=` line.
@@ -177,13 +177,9 @@ Tunnel-first ordering is frozen: record a working **public HTTPS** URL for `/api
 
 **Typical layout (two terminals):**
 
-1. **Gateway —** load profile env, then start the gateway ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§9d.3**):
+1. **Gateway —** start the gateway from the configured profile ([`references/live-tenant-test.md`](../references/live-tenant-test.md) → **§9d.3**):
 
    ```bash
-   set -a
-   . ~/.hermes/.env
-   . ~/.hermes/agents/<slug>/.env
-   set +a
    hermes gateway run
    # or: hermes gateway run --profile <slug>  # if refused, see runbook §9d.3 (gateway.standalone)
    ```

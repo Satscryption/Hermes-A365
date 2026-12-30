@@ -121,7 +121,7 @@ hermes a365 register \
 
 Recheck the persisted credential (without printing values) and ownership anchor after resumption.
 
-**C1.1 exit criteria:** blueprint + permission plan complete, `a365.generated.config.json` exists (gitignored), parent env carries both ids, `consent` exits `0` once scopes are granted — including verification of the complete Microsoft Graph delegated grant even when `setup blueprint` already granted consent — checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Do not publish** until registration and consent gates above are green.
+**C1.1 exit criteria:** blueprint + permission plan complete, `a365.generated.config.json` exists (gitignored), parent env carries both ids and a nonempty `A365_BLUEPRINT_CLIENT_SECRET`, `consent` exits `0` once scopes are granted — including verification of the complete Microsoft Graph delegated grant even when `setup blueprint` already granted consent — checkboxes in [`references/live-tenant-test.md`](../references/live-tenant-test.md) → **3. register** and **4. consent**. **Do not publish** until registration and consent gates above are green.
 
 Round **C1.2** continues below.
 
@@ -142,11 +142,11 @@ hermes a365 instance create <slug> \
 
 Configure the gateway plugin and sender policy:
 
-1. Run **`hermes gateway setup --platform agent365`** — patches `~/.hermes/.env` and `~/.hermes/config.yaml` ([`README.md`](../README.md) → **Operator setup**).
+1. Run **`hermes gateway setup --platform agent365`** — patches `~/.hermes/.env` and `~/.hermes/config.yaml` ([`README.md`](../README.md) → **Operator setup**). The wizard reads no generated configuration and writes no secrets.
 2. In **`~/.hermes/.env`**, prefer **`A365_ALLOWED_USERS=<csv>`** (Entra object IDs or resolved UPNs); treat **`A365_ALLOW_ALL_USERS=true`** as **dev-only**.
 3. Leave **`gateway.multiplex_profiles` unset** unless you deliberately run multiplex (floors in [Gateway mode](#gateway-mode-hermes-floors-and-profile-ownership)).
 
-**C1.2 checkpoint:** wizard completes; `hermes a365 doctor --human` shows no errors (review warnings; expect exit `1` with the installed-CLI probe); `hermes a365 activity-bridge verify --slug <slug>` is ready before exposing `/api/messages` ([`docs/SURFACE.md`](SURFACE.md) → **CLI**). Recheck **credential source** precedence after any CLI that mutates generated config ([`README.md`](../README.md) → **Secrets at rest**).
+**C1.2 checkpoint:** wizard completes; `hermes a365 doctor --human` shows no errors (review warnings; expect exit `1` with the installed-CLI probe); `hermes a365 activity-bridge verify --slug <slug>` is ready before exposing `/api/messages` ([`docs/SURFACE.md`](SURFACE.md) → **CLI**). The gateway credential source is the active Hermes profile only ([`README.md`](../README.md) → **Secrets at rest**).
 
 ## Publish AI Teammate package — MAC upload and Add instance (C1.2)
 
@@ -175,10 +175,6 @@ Microsoft delivers inbound activities to a **public HTTPS** URL registered for `
 1. **Gateway:**
 
    ```bash
-   set -a
-   . ~/.hermes/.env
-   . ~/.hermes/agents/<slug>/.env
-   set +a
    hermes gateway run
    ```
 

@@ -328,6 +328,47 @@ def test_readme_setup_wizard_does_not_prompt_generated_config_path() -> None:
         _assert_readme_setup_wizard_no_generated_config_prompt(reverted)
 
 
+def _assert_wizard_profile_only_doc_currency(
+    *,
+    readme_text: str | None = None,
+    skill_text: str | None = None,
+    path_a_text: str | None = None,
+) -> None:
+    readme = readme_text if readme_text is not None else README.read_text()
+    skill = skill_text if skill_text is not None else SKILL.read_text()
+    if path_a_text is not None:
+        path_a = path_a_text
+    else:
+        path_a = PATH_A_QUICKSTART.read_text(encoding="utf-8")
+
+    assert "auto-fixers where possible" not in readme
+    assert ". ~/.hermes/agents/<slug>/.env" not in skill
+    profile_hold = (
+        "The started profile must hold A365_TENANT_ID, A365_APP_ID "
+        "and A365_BLUEPRINT_CLIENT_SECRET"
+    )
+    assert profile_hold in skill
+    assert "gateway reads that secret only from the active Hermes profile" in skill
+    assert ". ~/.hermes/agents/<slug>/.env" not in path_a
+    assert "gateway credential source is the active Hermes profile only" in path_a
+    assert "The wizard reads no generated configuration and writes no secrets." in path_a
+
+
+def test_wizard_profile_only_doc_currency() -> None:
+    _assert_wizard_profile_only_doc_currency()
+
+
+def test_wizard_profile_only_doc_currency_fails_on_base_readme() -> None:
+    text = README.read_text()
+    reverted = text.replace(
+        "surfaces drift (orphan slugs). The",
+        "surfaces drift (orphan slugs, missing `tenantId` / `clientAppId` in\n"
+        "`~/a365.config.json`) with auto-fixers where possible. The",
+    )
+    with pytest.raises(AssertionError):
+        _assert_wizard_profile_only_doc_currency(readme_text=reverted)
+
+
 def test_readme_setup_wizard_no_xdg_symlink_repair() -> None:
     text = README.read_text()
     _assert_readme_setup_wizard_symlink_wording(text)
