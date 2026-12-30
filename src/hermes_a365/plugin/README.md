@@ -56,10 +56,10 @@ For Rule 9 compliance this plugin does **not** patch Hermes core
 (`GatewayRunner`, `gateway.platforms.base`, or other harness modules).
 Single-turn handling and strictly sequential turns keep their normal
 origin binding and reply targeting. When a session is already busy,
-ordinary inbound messages from a different or unproven sender
-are refused with a retryable HTTP 503 (`origin_busy`) instead of joining
-that session; only the same sender in the same conversation and session can
-continue queuing turns. Other senders' reactions record without a turn (HTTP 200).
+ordinary inbound messages from a different sender, conversation, tenant, session,
+or unproven origin are refused with a retryable HTTP 503 (`origin_busy`) instead
+of joining that session; only the same sender, conversation, tenant, and session
+can continue queuing turns. Other senders' reactions record without a turn (HTTP 200).
 Recursive runner-drained queued follow-ups still do
 **not** get per-follow-up origin re-binding. Copilot-to-Teams continuations are refused, rather than merged, when either conversation is busy.
 See [#414](https://github.com/satscryption/Hermes-A365/issues/414) (from

@@ -393,6 +393,8 @@ class TestMultiplexProfileIsolationAndRestart:
         await asyncio.gather(*tasks)
         assert completed == [key_before]
         assert a._turn_authority_ledger == {}
+        a._release_agent_turn_admission(key_before)
+        assert not a._agent_turn_admissions
 
         _install_fake_uvicorn_connect(monkeypatch)
         monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
@@ -408,6 +410,33 @@ class TestMultiplexProfileIsolationAndRestart:
         assert key_before == key_after
         await asyncio.gather(*list(a._session_tasks.values()))
         assert a._turn_authority_ledger == {}
+
+    @pytest.mark.asyncio
+    async def test_reconnect_keeps_admission_busy_origin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_multiplex(monkeypatch, active=True)
+        _install_profiled_session_hosts(monkeypatch)
+        a = _make_adapter(monkeypatch, slug="reconnect-busy", group_sessions_per_user=False)
+        a._owner_profile = "reconnect-busy"
+        _wire_connected(a, monkeypatch)
+        session_key = "agent365:dm:conv-reconnect-busy:profile:reconnect-busy"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        hold = asyncio.create_task(asyncio.Event().wait())
+        a._agent_turn_admissions[session_key] = hold
+        monkeypatch.setattr(a, "_reserve_registry_mutation", AsyncMock(return_value=object()))
+        _install_fake_uvicorn_connect(monkeypatch)
+        monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
+        monkeypatch.setattr(a, "_activate_persist_owner", AsyncMock(return_value=1))
+        assert await a.connect(is_reconnect=True) is True
+        inbound_b = _make_inbound(conv_id="conv-reconnect-busy", activity_id="cross-origin")
+        inbound_b["from"]["id"] = "user-b"
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        response = await _post_dispatch(a, inbound_b)
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        hold.cancel()
+        await asyncio.gather(hold, return_exceptions=True)
 
 
 class TestUnsupportedMultiplexFailsWithStandaloneGuidance:

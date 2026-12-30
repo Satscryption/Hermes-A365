@@ -3770,8 +3770,6 @@ class Agent365Adapter(BasePlatformAdapter):
             self._set_fatal_error("unsupported_multiplex", _UNSUPPORTED_MULTIPLEX, retryable=False)
             return False
         self._lifecycle_generation += 1
-        if is_reconnect:
-            self._agent_turn_admissions.clear()
         bridge = _import_bridge()
         try:
             import httpx
@@ -4829,32 +4827,13 @@ class Agent365Adapter(BasePlatformAdapter):
         )
 
     def _incoming_admission_authority_key(
-        self,
-        event: Any,
-        session_key: str | None,
-        authorized_user_id: str,
+        self, event: Any, session_key: str | None, authorized_user_id: str
     ) -> tuple[str, ...]:
         if session_key is None:
             return ()
         user_id = str(authorized_user_id or "").strip().lower()
-        conv_id = self._chat_id_from_processing_event(event)
-        sk = str(session_key or "").strip()
-        if not user_id or not conv_id or not sk:
-            return ()
-        return (user_id, conv_id, self.tenant_id.lower(), sk)
-
-    def _proven_busy_session_authority_keys(self, session_key: str) -> set[tuple[str, ...]]:
-        sk = str(session_key or "").strip()
-        if not sk:
-            return set()
-        proven: set[tuple[str, ...]] = set()
-        for record in self._turn_authority_ledger.values():
-            if record.session_key != sk or not self._is_own_turn_authority(record):
-                continue
-            key = self._authority_key(record)
-            if key:
-                proven.add(key)
-        return proven
+        conv_id, sk = self._chat_id_from_processing_event(event), str(session_key or "").strip()
+        return (user_id, conv_id, self.tenant_id.lower(), sk) if user_id and conv_id and sk else ()
 
     def _busy_session_origin_conflict(
         self,
@@ -4867,42 +4846,76 @@ class Agent365Adapter(BasePlatformAdapter):
         if not self._handoff_session_key_busy(sk):
             return False
         if not incoming_key:
-            return str(sk or "").startswith("agent365:")
-        proven = self._proven_busy_session_authority_keys(sk)
+            return True
+        ledger, owners = self._turn_authority_ledger, self._turn_authority_owners
+        pending, fifo = self._pending_messages.get(sk), self._pending_turn_fifo.get(sk, ())
+        proven: set[tuple[str, ...]] = set()
+        for record in ledger.values():
+            if record.session_key != sk or not self._is_own_turn_authority(record):
+                continue
+            if not (key := self._authority_key(record)):
+                continue
+            oid = (record.conversation_id, record.message_id)
+            otask = owners.get(oid)
+            if (otask is not None and not otask.done()) or self._event_turn_authority(pending) is record or any(  # noqa: E501
+                self._event_turn_authority(ev) is record for ev in fifo
+            ):
+                proven.add(key)
+        entering, sole_key = None, incoming_key
         if exclude_record is not None:
             own_key = self._authority_key(exclude_record)
-            was_sole = bool(own_key) and proven == {own_key}
             proven.discard(own_key)
             if proven:
                 return incoming_key not in proven
-            sole_entering = was_sole and incoming_key == own_key and sk not in (
-                getattr(self, "_active_sessions", None) or {}
-            ) and not (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk)
-            return not sole_entering
-        if not proven:
-            if (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk):
+            if incoming_key != own_key:
                 return True
-            if sk in (getattr(self, "_active_sessions", None) or {}):
-                return True
-            pending = self._pending_messages.get(sk)
-            if pending is not None and self._event_turn_authority(pending) is None:
-                return True
-            if any(
-                self._event_turn_authority(ev) is None
-                for ev in self._pending_turn_fifo.get(sk, ())
+            entering, sole_key = exclude_record, own_key
+        elif proven:
+            return incoming_key not in proven
+        elif any(
+            self._authority_key(r) == incoming_key
+            for r in ledger.values()
+            if r.session_key == sk and self._is_own_turn_authority(r)
+        ):
+            return False
+        if (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk) or sk in (
+            getattr(self, "_active_sessions", None) or {}
+        ):
+            return True
+        for event in ([pending] if pending else []) + list(fifo):
+            auth = self._event_turn_authority(event)
+            if auth is None or (
+                entering and auth is not entering and self._authority_key(auth) != sole_key
             ):
                 return True
-            ledger = getattr(self, "_turn_authority_ledger", None) or {}
-            running = getattr(getattr(self, "gateway_runner", None), "_running_agents", None)
-            t, a = (getattr(self, "_session_tasks", None) or {}).get(sk), (
-                getattr(self, "_agent_turn_admissions", None) or {}
-            ).get(sk)
-            return any(
-                r.session_key == sk and self._is_own_turn_authority(r) for r in ledger.values()
-            ) or (isinstance(t, asyncio.Task) and not t.done()) or (
-                isinstance(a, asyncio.Task) and not a.done()
-            ) or (running is not None and running.get(sk) is not None)
-        return incoming_key not in proven
+        for record in ledger.values():
+            if record.session_key != sk or not self._is_own_turn_authority(record):
+                continue
+            if entering is None:
+                return True
+            if record is not entering:
+                otask = owners.get((record.conversation_id, record.message_id))
+                if otask is not None and not otask.done() and self._authority_key(record) != sole_key:  # noqa: E501
+                    return True
+        t, a = (getattr(self, "_session_tasks", None) or {}).get(sk), (
+            getattr(self, "_agent_turn_admissions", None) or {}
+        ).get(sk)
+        run = getattr(getattr(self, "gateway_runner", None), "_running_agents", None)
+        if isinstance(t, asyncio.Task) and not t.done():
+            tkey = next(
+                (
+                    self._authority_key(r)
+                    for r in ledger.values()
+                    if r.session_key == sk
+                    and owners.get((r.conversation_id, r.message_id)) is t
+                ),
+                None,
+            )
+            if tkey != sole_key:
+                return True
+        if isinstance(a, asyncio.Task) and not a.done() and (entering is None or a is not asyncio.current_task()):  # noqa: E501
+            return True
+        return run is not None and run.get(sk) is not None
 
     @contextlib.contextmanager
     def _turn_frame_scope(

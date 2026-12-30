@@ -240,6 +240,7 @@ def test_readme_what_works_file_consent() -> None:
 def test_readme_pins_busy_session_reaction_wording() -> None:
     text = README.read_text()
     limits = _section(text, "## Known limitations", "## Security model")
+    assert "same sender, conversation, tenant, and session" in limits
     assert "Other senders' reactions record without a turn (HTTP 200)" in limits
     reverted = limits.replace(
         " Other senders' reactions record without a turn (HTTP 200).",
