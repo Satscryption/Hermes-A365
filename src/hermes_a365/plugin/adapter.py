@@ -16702,13 +16702,6 @@ def is_connected(config: Any) -> bool:
     return validate_config(config)
 
 
-# Well-known Entra app id of the operator-side "Agent 365 CLI" custom
-# client app (Microsoft's convention; created by setup_blueprint and
-# carried across walkthroughs). Used to reseed ``~/a365.config.json``
-# when sweep-collateral leaves it with an empty clientAppId.
-_AGENT365_CLI_APP_ID = "58bfafcb-cfd6-4b3f-ba3b-a9e5848ac061"
-
-
 def _detect_drift(
     *,
     home: Path | None = None,
@@ -16735,14 +16728,12 @@ def _detect_drift(
             Defaults to ``hermes_cli.config.load_config()``. Tests
             pass a synthetic dict to exercise stanza-shape branches.
     """
-    import json as _json
     from pathlib import Path as _Path
 
     drift: list[dict[str, Any]] = []
     home_dir = home if home is not None else _Path.home()
     profile_home = hermes_home if hermes_home is not None else home_dir / ".hermes"
     agents_dir = profile_home / "agents"
-    a365_config = home_dir / "a365.config.json"
 
     # Helpers — kept inline so this function has no module-level deps
     # that could fail at gateway-load time.
@@ -16755,14 +16746,6 @@ def _detect_drift(
             cfg_ = load_config()
             return cfg_ if isinstance(cfg_, dict) else None
         except Exception:
-            return None
-
-    def _load_json(path: _Path) -> dict[str, Any] | None:
-        try:
-            with open(path) as f:
-                obj = _json.load(f)
-            return obj if isinstance(obj, dict) else None
-        except (OSError, _json.JSONDecodeError):
             return None
 
     cfg = _load_yaml_config() or {}
@@ -16792,59 +16775,6 @@ def _detect_drift(
             }
         )
 
-    # 2. ~/a365.config.json sweep collateral — missing or empty
-    #    tenantId / clientAppId. Causes `update-endpoint --apply`
-    #    to exit early with config-validation errors.
-    cfg_json = _load_json(a365_config) if a365_config.is_file() else None
-    needs_reseed = False
-    detected_tenant = ""
-    if not a365_config.is_file():
-        # Missing file is fine if the operator works from a different
-        # cwd; only warn when the platform stanza explicitly references
-        # a different path that DOES exist.
-        pass
-    elif cfg_json is not None and (not cfg_json.get("tenantId") or not cfg_json.get("clientAppId")):
-        needs_reseed = True
-        # Detect tenant from az for the reseed hint.
-        import subprocess as _subprocess
-
-        try:
-            r = _subprocess.run(
-                ["az", "account", "show", "--query", "tenantId", "-o", "tsv"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if r.returncode == 0:
-                detected_tenant = r.stdout.strip()
-        except (OSError, _subprocess.TimeoutExpired):
-            pass
-
-    if needs_reseed:
-        target_tenant = detected_tenant
-
-        def _reseed() -> None:
-            cur = _load_json(a365_config) or {}
-            if not cur.get("tenantId") and target_tenant:
-                cur["tenantId"] = target_tenant
-            if not cur.get("clientAppId"):
-                cur["clientAppId"] = _AGENT365_CLI_APP_ID
-            with open(a365_config, "w") as f:
-                _json.dump(cur, f, indent=2)
-                f.write("\n")
-
-        drift.append(
-            {
-                "key": "a365_config_empty",
-                "message": (
-                    f"{a365_config} exists with empty tenantId/clientAppId — "
-                    "`hermes a365 activity-bridge update-endpoint --apply` will fail."
-                ),
-                "fixer": _reseed if (target_tenant and a365_config.is_file()) else None,
-            }
-        )
-
     return drift
 
 
@@ -16868,10 +16798,7 @@ def interactive_setup() -> None:
     helpers so the plugin module stays importable in non-CLI contexts
     (gateway runtime, ``pytest`` without the harness).
     """
-    import subprocess
-
     from hermes_cli.setup import (
-        get_env_value,
         print_header,
         print_info,
         print_success,
@@ -16881,6 +16808,8 @@ def interactive_setup() -> None:
         prompt_yes_no,
         save_env_value,
     )
+
+    get_env_value = _profile_env
 
     print_header("Microsoft Agent 365")
 
@@ -16894,7 +16823,7 @@ def interactive_setup() -> None:
             print_info(f"  • [{item['key']}] {item['message']}")
         print()
         if prompt_yes_no(
-            "Fix drift now (auto-fixers + reconfigure)?",
+            "Reconfigure to fix drift?",
             True,
         ):
             applied = 0
@@ -16933,24 +16862,10 @@ def interactive_setup() -> None:
     )
     print()
 
-    # 2. Tenant id — prefer az context.
-    detected_tenant = ""
-    try:
-        result = subprocess.run(
-            ["az", "account", "show", "--query", "tenantId", "-o", "tsv"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-            check=False,
-        )
-        if result.returncode == 0:
-            detected_tenant = result.stdout.strip()
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-
+    # 2. Tenant id.
     tenant = prompt(
         "Tenant id (GUID)",
-        default=existing_tenant or detected_tenant,
+        default=existing_tenant or "",
     )
     if not tenant:
         print_warning("Tenant id required — skipping.")

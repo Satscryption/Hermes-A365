@@ -590,6 +590,10 @@ def _assert_path_b_quickstart_currency(markdown: str) -> None:
     assert "--app-version" in markdown and "<X.Y.Z>" in markdown
     assert "visible assistant reply" in lower or "visible rendered" in lower
 
+    assert ". ~/.hermes/agents/<slug>/.env" not in markdown
+    assert "start the gateway from the configured profile" in markdown
+    assert "gateway reads both BF values only from this profile" in markdown
+
 
 def test_path_b_reconciles_identity_before_tunnel_and_publish() -> None:
     _assert_path_b_quickstart_currency(read_quickstart())
@@ -634,6 +638,20 @@ def test_path_b_currency_fails_on_offline_allowlist_wording() -> None:
         "offline `allowlist resolve`",
         1,
     )
+    with pytest.raises(AssertionError):
+        _assert_path_b_quickstart_currency(mutated)
+
+
+def test_path_b_currency_fails_on_sourcing_per_agent_env_for_gateway() -> None:
+    md = read_quickstart()
+    sourced_gateway = (
+        "   set -a\n"
+        "   . ~/.hermes/.env\n"
+        "   . ~/.hermes/agents/<slug>/.env\n"
+        "   set +a\n"
+        "   hermes gateway run\n"
+    )
+    mutated = md.replace("   hermes gateway run\n", sourced_gateway, 1)
     with pytest.raises(AssertionError):
         _assert_path_b_quickstart_currency(mutated)
 

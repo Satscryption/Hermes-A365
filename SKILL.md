@@ -212,7 +212,7 @@ mint a client secret. It does not override an ownership, tier, or
 name-collision refusal. A missing,
 ambiguous, or unreadable directory fails closed. After a create that
 Graph confirms, register records `A365_APP_ID` in the per-agent env and
-does not copy the client secret there. The skill still composes argv,
+does not copy the client secret there. The gateway reads that secret only from the active Hermes profile. The skill still composes argv,
 runs the remaining steps via the `Mutator` protocol, persists derived
 display names to `a365.config.json`, and surfaces known auth errors:
 
@@ -278,7 +278,7 @@ re-runs; business-hours fields from a prior run are also preserved
 unless explicitly overridden. The per-agent `.env` never carries the
 blueprint client secret (pitfall #7); when Path B BF credentials are
 configured, `A365_BF_APP_ID` / `A365_BF_CLIENT_SECRET` are written into
-this protected per-agent file for runtime consumers.
+this protected per-agent file for standalone `activity-bridge` use only.
 
 ### `hermes a365 publish --agent-name <name> [--aiteammate] [--copilot-chat] [--bot-id <guid>] [--manifest-id <guid|auto>] [--app-version <semver>] [--slug <slug>] [--profile <name>] [--use-blueprint] [--tenant-id <id>] [--apply]`
 
@@ -458,7 +458,7 @@ the split.
    where the secret is minted but persisted as `null` on macOS / Linux.
    Keep `--auto-recover-secret` enabled for live setup regardless of
    CLI version until a later build is live-verified fixed; doctor stays
-   warning-only across all version branches to avoid a false green.
+   warning-only across all version branches to avoid a false green. Store the gateway secret in the active Hermes profile.
 
 ## Verification checklist
 
@@ -488,7 +488,7 @@ chmod 600 ~/.hermes/.env
 hermes a365 instance create <slug> --owner <email> --owner-aad-id <oid> --apply
 hermes a365 publish --agent-name "<Display Name>" --tenant-id "<tenant-guid>" --aiteammate --apply
 # MAC upload printed zip → Add instance (Path A)
-set -a; . ~/.hermes/.env; . ~/.hermes/agents/<slug>/.env; set +a
+# The started profile must hold A365_TENANT_ID, A365_APP_ID and A365_BLUEPRINT_CLIENT_SECRET.
 hermes gateway run --profile <slug>                                         # /healthz, then tunnel
 hermes a365 activity-bridge update-endpoint --agent-name "<Display Name>" --url <https://...> --apply
 hermes a365 activity-bridge verify --slug <slug>

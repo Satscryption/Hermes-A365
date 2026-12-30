@@ -92,3 +92,9 @@ use this section when the frozen snapshot wording is stale.
    --endpoint-only [--m365] --dry-run` (omit `--m365` when `--no-m365` was
    used), then apply cleanup with operator confirmation and rerun
    `update-endpoint --apply`.
+8. **Gateway setup and credentials (`live-tenant-test.md`:803–816, 852–908, 948–955).**
+   The setup wizard no longer reads generated configuration, runs `az`,
+   manages the XDG symlink, reseeds `~/a365.config.json` or bootstraps
+   secrets. Its drift check covers only orphan slugs. Put the gateway
+   secret in the active Hermes profile. `extra.generated_config_path` is
+   ignored, and per-agent `.env` files should not be sourced for the gateway.

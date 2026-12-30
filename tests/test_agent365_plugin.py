@@ -582,77 +582,22 @@ class TestDetectDrift:
         drift = adapter_mod._detect_drift(home=home, config=cfg)
         assert "slug_orphan" not in [d["key"] for d in drift]
 
-    def test_a365_config_empty_detected(self, tmp_path: Path) -> None:
+    def test_incomplete_a365_config_json_yields_no_drift_and_unchanged(
+        self, tmp_path: Path
+    ) -> None:
         home = self._make_home(
             tmp_path,
             a365_config={"tenantId": "", "clientAppId": ""},
         )
+        before = (home / "a365.config.json").read_bytes()
         drift = adapter_mod._detect_drift(home=home, config={})
-        keys = [d["key"] for d in drift]
-        assert "a365_config_empty" in keys
+        assert drift == []
+        assert (home / "a365.config.json").read_bytes() == before
 
-    def test_a365_config_empty_fixer_reseeds(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from unittest.mock import MagicMock
-
-        az_tenant = "33333333-dddd-dddd-dddd-dddddddddddd"
-        mock_run = MagicMock(
-            return_value=MagicMock(returncode=0, stdout=f"{az_tenant}\n", stderr="")
-        )
-        monkeypatch.setattr("subprocess.run", mock_run)
-        home = self._make_home(
-            tmp_path,
-            a365_config={"tenantId": "", "clientAppId": ""},
-        )
-        drift = adapter_mod._detect_drift(home=home, config={})
-        item = next(d for d in drift if d["key"] == "a365_config_empty")
-        fixer = item.get("fixer")
-        assert fixer is not None
-        fixer()
-        cur = json.loads((home / "a365.config.json").read_text())
-        assert cur["clientAppId"] == adapter_mod._AGENT365_CLI_APP_ID
-        assert cur["tenantId"] == az_tenant
-
-    def test_a365_config_empty_no_fixer_when_az_fails_despite_profile_tenant(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from unittest.mock import MagicMock
-
-        monkeypatch.setattr(
-            "subprocess.run",
-            MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="no login")),
-        )
-        home = self._make_home(
-            tmp_path,
-            env="A365_TENANT_ID=22222222-cccc-cccc-cccc-cccccccccccc\n",
-            a365_config={"tenantId": "", "clientAppId": ""},
-        )
-        drift = adapter_mod._detect_drift(home=home, config={})
-        item = next(d for d in drift if d["key"] == "a365_config_empty")
-        assert item.get("fixer") is None
-
-    def test_a365_config_present_no_drift(self, tmp_path: Path) -> None:
-        home = self._make_home(
-            tmp_path,
-            a365_config={"tenantId": "abc", "clientAppId": "def"},
-        )
-        drift = adapter_mod._detect_drift(home=home, config={})
-        assert "a365_config_empty" not in [d["key"] for d in drift]
-
-    def test_drift_keys_are_unique_per_run(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        from unittest.mock import MagicMock
-
-        monkeypatch.setattr(
-            "subprocess.run",
-            MagicMock(return_value=MagicMock(returncode=1, stdout="", stderr="")),
-        )
+    def test_drift_keys_are_unique_per_run(self, tmp_path: Path) -> None:
         home = self._make_home(
             tmp_path,
             agents=["inbox-helper-r8"],
-            a365_config={"tenantId": "", "clientAppId": ""},
         )
         cfg = {"gateway": {"platforms": {"agent365": {"extra": {"slug": "orphan-slug"}}}}}
         drift = adapter_mod._detect_drift(home=home, config=cfg)
@@ -35178,6 +35123,12 @@ class TestGatewayScopedCredentials:
         gen_path: Path | None = None,
         fake_home: Path | None = None,
         write_generated_config: bool = True,
+        use_real_detect_drift: bool = False,
+        record_subprocess_calls: bool = False,
+        yes_reconfigure_drift: bool = False,
+        yes_reconfigure_agent365: bool = False,
+        record_prompt_defaults: bool = False,
+        hermes_cli_get_env_value: Any | None = None,
     ) -> dict[str, object]:
         import copy
         import json
@@ -35202,14 +35153,17 @@ class TestGatewayScopedCredentials:
             gen_path.write_text(json.dumps(gen_payload))
 
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
+        if not use_real_detect_drift:
+            monkeypatch.setattr(adapter_mod, "_detect_drift", lambda **_kw: [])
 
         fake = self._provider({(self._TENANT, self._BLUEPRINT_APP): "provider-held"})
 
         save_calls: list[tuple[str, str]] = []
         password_prompts: list[str] = []
         prompt_labels: list[str] = []
+        prompt_defaults: list[tuple[str, str]] = []
         printed: list[str] = []
+        subprocess_calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
 
         def print_header(msg: str) -> None:
             printed.append(msg)
@@ -35225,6 +35179,8 @@ class TestGatewayScopedCredentials:
 
         def prompt(label: str, default: str = "", password: bool = False) -> str:
             prompt_labels.append(label)
+            if record_prompt_defaults:
+                prompt_defaults.append((label, default))
             if password:
                 password_prompts.append(label)
                 return distinctive
@@ -35249,13 +35205,22 @@ class TestGatewayScopedCredentials:
                 return True
             if "allow all" in low:
                 return False
+            if yes_reconfigure_drift and "reconfigure to fix drift" in low:
+                return True
+            if yes_reconfigure_agent365 and "reconfigure agent365" in low:
+                return True
             return default
 
         def save_env_value(key: str, value: str) -> None:
             save_calls.append((key, value))
 
-        def get_env_value(_key: str, default: str | None = None) -> str:
-            return default or ""
+        if hermes_cli_get_env_value is None:
+
+            def get_env_value(_key: str, default: str | None = None) -> str:
+                return default or ""
+
+        else:
+            get_env_value = hermes_cli_get_env_value
 
         def prompt_choice(_label: str, options: list[str], default: int = 0) -> int:
             return default
@@ -35307,15 +35272,17 @@ class TestGatewayScopedCredentials:
         monkeypatch.setitem(sys.modules, "hermes_cli.config", config_mod)
         monkeypatch.setitem(sys.modules, "hermes_cli.plugins_cmd", plugins_mod)
 
-        monkeypatch.setattr(
-            "subprocess.run",
-            lambda *_a, **_k: CompletedProcess(
-                args=["az"],
+        def _subprocess_run(*args: Any, **kwargs: Any) -> CompletedProcess[str]:
+            if record_subprocess_calls:
+                subprocess_calls.append((args, kwargs))
+            return CompletedProcess(
+                args=args[0] if args else ["az"],
                 returncode=0,
                 stdout=f"{self._TENANT}\n",
                 stderr="",
-            ),
-        )
+            )
+
+        monkeypatch.setattr("subprocess.run", _subprocess_run)
 
         adapter_mod.interactive_setup()
 
@@ -35324,6 +35291,8 @@ class TestGatewayScopedCredentials:
             "printed": printed,
             "password_prompts": password_prompts,
             "prompt_labels": prompt_labels,
+            "prompt_defaults": prompt_defaults,
+            "subprocess_calls": subprocess_calls,
             "config_store": config_store,
             "fake": fake,
             "distinctive": distinctive,
@@ -35631,6 +35600,78 @@ class TestGatewayScopedCredentials:
         assert bf_yaml not in warning_text
         monkeypatch.setenv("A365_BF_CLIENT_SECRET", "scoped-bf")
         assert adapter._make_bridge_config().bf_client_secret == "scoped-bf"
+
+    def test_setup_never_invokes_az_or_reseeds_vendor_config(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        import sys
+        import types
+
+        fake_home = tmp_path / "operator-home"
+        fake_home.mkdir(parents=True)
+        vendor_config = fake_home / "a365.config.json"
+        vendor_payload = b'{"tenantId": "", "clientAppId": ""}\n'
+        vendor_config.write_bytes(vendor_payload)
+
+        scoped = {
+            "A365_TENANT_ID": self._TENANT,
+            "A365_APP_ID": self._BLUEPRINT_APP,
+        }
+
+        class UnscopedSecretError(RuntimeError):
+            pass
+
+        secret_scope = types.ModuleType("agent.secret_scope")
+        secret_scope.UnscopedSecretError = UnscopedSecretError
+        secret_scope.get_secret = lambda name, default=None: scoped.get(name, default)
+        secret_scope.is_multiplex_active = lambda: False
+        secret_scope.build_profile_secret_scope = lambda _home: dict(scoped)
+        agent_pkg = types.ModuleType("agent")
+        agent_pkg.__path__ = []  # type: ignore[attr-defined]
+        agent_pkg.secret_scope = secret_scope
+        monkeypatch.setitem(sys.modules, "agent", agent_pkg)
+        monkeypatch.setitem(sys.modules, "agent.secret_scope", secret_scope)
+
+        conflict_tenant = "99999999-9999-9999-9999-999999999999"
+        conflict_app = "88888888-8888-8888-8888-888888888888"
+
+        def _conflicting_get_env_value(key: str, default: str | None = None) -> str:
+            if key == "A365_TENANT_ID":
+                return conflict_tenant
+            if key == "A365_APP_ID":
+                return conflict_app
+            return default or ""
+
+        result = self._run_stubbed_interactive_setup(
+            monkeypatch,
+            tmp_path,
+            fake_home=fake_home,
+            write_generated_config=False,
+            use_real_detect_drift=True,
+            record_subprocess_calls=True,
+            yes_reconfigure_agent365=True,
+            record_prompt_defaults=True,
+            hermes_cli_get_env_value=_conflicting_get_env_value,
+        )
+
+        assert result["subprocess_calls"] == []
+        output = "\n".join(result["printed"])
+        assert "a365_config_empty" not in output
+        tenant_defaults = [
+            default
+            for label, default in result["prompt_defaults"]
+            if "tenant" in label.lower()
+        ]
+        app_defaults = [
+            default
+            for label, default in result["prompt_defaults"]
+            if "entra app" in label.lower() or "app id" in label.lower()
+        ]
+        assert tenant_defaults and all(d == self._TENANT for d in tenant_defaults)
+        assert app_defaults and all(d == self._BLUEPRINT_APP for d in app_defaults)
+        platforms = result["config_store"]["gateway"]["platforms"]  # type: ignore[index]
+        assert platforms["agent365"]["enabled"] is True  # type: ignore[index]
+        assert vendor_config.read_bytes() == vendor_payload
 
     @pytest.mark.parametrize(
         "agent_blueprint_client_secret",
