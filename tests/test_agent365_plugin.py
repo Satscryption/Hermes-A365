@@ -34262,7 +34262,14 @@ class TestHandoff:
 
     def test_mint_handoff_link_unknown_conv(self, monkeypatch: pytest.MonkeyPatch) -> None:
         a = _make_adapter(monkeypatch)
-        assert a._mint_handoff_link("ghost", reason="x", authority=None) is None
+        inbound = _make_inbound(conv_id="conv-cc")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        auth = _handoff_authority_for(a, inbound)
+        assert a._mint_handoff_link("ghost", reason="x", authority=auth) is None
+        assert a._handoff_tokens == {}
 
     def test_remember_handoff_stamps_validated_path_not_body(
         self, monkeypatch: pytest.MonkeyPatch
@@ -34329,8 +34336,17 @@ class TestHandoff:
         a = _make_adapter(monkeypatch)
         inbound = _make_inbound(conv_id="conv-cc")
         inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        assert a._maybe_append_handoff_link("conv-cc", "body", None) == "body"
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        auth = _handoff_authority_for(a, inbound)
+        assert not a._handoff_link_enabled
+        assert a._maybe_append_handoff_link("conv-cc", "body", auth) == "body"
+        assert a._handoff_tokens == {}
+        a._handoff_link_enabled = True
+        out = a._maybe_append_handoff_link("conv-cc", "body", auth)
+        assert "Continue in Teams" in out
+        assert a._handoff_tokens
 
     def test_append_handoff_link_env_on_without_pin_route(
         self, monkeypatch: pytest.MonkeyPatch
@@ -34371,11 +34387,22 @@ class TestHandoff:
     def test_append_handoff_link_personal_unchanged(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("A365_HANDOFF_LINK", "1")
         a = _make_adapter(monkeypatch)
-        # _make_inbound default is personal.
-        a._conversations.upsert(
-            adapter_mod.ConversationRef.from_activity(_make_inbound(conv_id="conv-dm"))
-        )
-        assert a._maybe_append_handoff_link("conv-dm", "body", None) == "body"
+        dm = _make_inbound(conv_id="conv-dm")
+        dm["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(dm))
+        _bind_origin_db(a, _FakeOriginDb({"sess-dm": _live_origin_row(chat_id="conv-dm")}))
+        dm_auth = _handoff_authority_for(a, dm)
+        assert a._maybe_append_handoff_link("conv-dm", "body", dm_auth) == "body"
+        assert a._handoff_tokens == {}
+        group = _make_inbound(conv_id="conv-cc")
+        group["conversation"]["conversationType"] = "groupChat"
+        group["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(group))
+        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        group_auth = _handoff_authority_for(a, group)
+        out = a._maybe_append_handoff_link("conv-cc", "body", group_auth)
+        assert "Continue in Teams" in out
+        assert a._handoff_tokens
 
     def test_append_handoff_link_never_exceeds_message_bound(
         self, monkeypatch: pytest.MonkeyPatch
