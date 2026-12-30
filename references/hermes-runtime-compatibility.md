@@ -239,7 +239,7 @@ That commit sits on top of:
 `v2026.7.20` contains the pin symbols in that table and predates
 `hermes_state_registry`. This adapter imports
 `hermes_state_registry.acquire` and, on `ImportError`, stores no session
-id. Without a supported external admission route, the adapter does not mint continuation links and the pin stays skipped until the resolution floor below.
+id. The adapter does not mint continuation links and skips the pin until a public external continuation route exists, regardless of the resolution floor below.
 
 **Resolution floor.** The adapter can open the shared `SessionDB` and
 resolve the origin row. `hermes_state_registry.acquire` lands in

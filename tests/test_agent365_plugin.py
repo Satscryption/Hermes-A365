@@ -285,6 +285,7 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch, **extra_overrides: Any) -> An
     extra.update(extra_overrides)
     cfg = _StubPlatformConfig(extra=extra)
     adapter = adapter_mod.Agent365Adapter(cfg)
+    # Production defaults leave the external pin route off; enable it for handoff tests.
     adapter._handoff_external_pin_supported = types.MethodType(lambda _self: True, adapter)
     return adapter
 
@@ -34254,22 +34255,26 @@ class TestHandoff:
         assert ref.validated_path == "B"
 
     @pytest.mark.asyncio
-    async def test_handle_handoff_action_known_token(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_handle_handoff_action_known_token(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
         a = _make_adapter(monkeypatch)
-        a._handoff_tokens["tok-1"] = {"conversation_id": "conv-cc", "chat_type": "groupChat"}
-        ctx = adapter_mod.invoke.build_invoke_context(
-            {
-                "type": "invoke",
-                "name": "handoff/action",
-                "value": {"continuation": "tok-1"},
-                "conversation": {"id": "conv-teams"},
-            },
-            claims=None,
-            path_tag="A",
-        )
-        resp = await a._handle_handoff_action(ctx)
+        _seed_copilot_origin(a)
+        a._handoff_tokens["tok-1"] = {
+            "conversation_id": "conv-cc",
+            "chat_type": "groupChat",
+            "tenant_id": a.tenant_id,
+            "user_aad": _HANDOFF_USER,
+            "hermes_session_id": "sess-cc",
+            "reason": "test",
+            "minted_at": time.time() - adapter_mod._HANDOFF_TOKEN_TTL_SEC - 1,
+        }
+        with caplog.at_level(logging.WARNING, logger="hermes_a365.plugin.adapter"):
+            resp = await a._handle_handoff_action(_handoff_ctx("tok-1"))
         assert resp.status == 200
         assert "tok-1" in a._handoff_tokens
+        assert "expired token" in caplog.text
+        assert "external_admission" not in caplog.text
 
     @pytest.mark.asyncio
     async def test_handle_handoff_action_unknown_token(
@@ -34295,6 +34300,24 @@ class TestHandoff:
         inbound["conversation"]["conversationType"] = "groupChat"
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
         assert a._maybe_append_handoff_link("conv-cc", "body") == "body"
+
+    def test_append_handoff_link_env_on_without_pin_route(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("A365_HANDOFF_LINK", "1")
+        monkeypatch.setenv("A365_TENANT_ID", "11111111-1111-1111-1111-111111111111")
+        monkeypatch.setenv("A365_APP_ID", "22222222-2222-2222-2222-222222222222")
+        monkeypatch.setenv("A365_BLUEPRINT_CLIENT_SECRET", "fake-secret")
+        monkeypatch.setenv("A365_ALLOW_ALL_USERS", "1")
+        _write_matching_allow_all_profile()
+        cfg = _StubPlatformConfig(extra={"slug": "test-agent", "port": 0})
+        a = adapter_mod.Agent365Adapter(cfg)
+        inbound = _make_inbound(conv_id="conv-cc")
+        inbound["conversation"]["conversationType"] = "groupChat"
+        inbound["from"]["aadObjectId"] = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        assert a._maybe_append_handoff_link("conv-cc", "body") == "body"
+        assert a._handoff_tokens == {}
 
     def test_append_handoff_link_enabled_nonpersonal(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("A365_HANDOFF_LINK", "1")
@@ -38622,6 +38645,7 @@ class TestUpnObjectIdAllowlist:
             activity = _make_inbound(path="B")
             activity["from"] = {"id": "29:opaque", "aadObjectId": self.OID}
             expected = self.OID if direct_oid else self.UPN.upper()
+            rt.adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(activity))
             ctx = adapter_mod.invoke.build_invoke_context(
                 {
                     "type": "invoke",
@@ -38640,14 +38664,13 @@ class TestUpnObjectIdAllowlist:
             )
             assert event.source.user_id == expected
             assert event.source.user_id in users
-            origin_user_id = rt.adapter._origin_lookup_user_id(ctx.conv["id"], self.OID)
             db = MagicMock()
             db.find_session_by_origin.return_value = "session-1"
             db.get_session.return_value = {
                 "id": "session-1",
                 "source": rt.adapter.platform.value,
                 "chat_id": ctx.conv["id"],
-                "user_id": origin_user_id,
+                "user_id": expected,
                 "session_key": "origin-key",
             }
             monkeypatch.setattr(rt.adapter, "_open_handoff_session_db", lambda: db)
@@ -38658,10 +38681,10 @@ class TestUpnObjectIdAllowlist:
                 )
                 == "session-1"
             )
-            assert db.find_session_by_origin.call_args.kwargs["user_id"] == origin_user_id
+            assert db.find_session_by_origin.call_args.kwargs["user_id"] == expected
 
     async def test_handoff_external_event_obeys_gateway_denial(self, runtime, monkeypatch):
-        users = (self.UPN.upper(),)
+        users = (self.UPN.upper(), "19:copilot")
         async with runtime(users) as rt:
             bridge = adapter_mod._import_bridge()
             monkeypatch.setattr(
@@ -38682,6 +38705,7 @@ class TestUpnObjectIdAllowlist:
             origin["from"] = {"id": "19:copilot", "aadObjectId": self.OID}
             rt.adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(origin))
             origin_user_id = rt.adapter._origin_lookup_user_id("conv-cc", self.OID)
+            assert origin_user_id == "19:copilot"
             row = _live_origin_row(user_id=origin_user_id)
             _bind_origin_db(rt.adapter, _FakeOriginDb({"sess-cc": row}))
             link = rt.adapter._mint_handoff_link("conv-cc", reason="test")
@@ -38691,14 +38715,23 @@ class TestUpnObjectIdAllowlist:
 
             external_events: list[Any] = []
             agent_ran: list[bool] = []
+            ledger_user_ids: list[str] = []
 
-            async def gateway_handle(event: Any) -> None:
+            real_handle = adapter_mod.Agent365Adapter.handle_message
+
+            async def capture_handle(self, event: Any) -> None:
                 external_events.append(event)
+                await real_handle(self, event)
+
+            async def stub_handle(self, event: Any) -> None:
+                record = self._event_turn_authority(event)
+                if record is not None:
+                    ledger_user_ids.append(record.user_id)
                 if getattr(event, "internal", False):
                     agent_ran.append(True)
-                    await _StubBasePlatformAdapter.handle_message(rt.adapter, event)
 
-            rt.adapter.handle_message = gateway_handle
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", capture_handle)
+            monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", stub_handle)
 
             invoke_activity = {
                 "type": "invoke",
@@ -38727,7 +38760,10 @@ class TestUpnObjectIdAllowlist:
             assert event.internal is False
             assert getattr(event, "allow_gateway_control", True) is False
             assert event.source.user_id == self.UPN.upper()
+            assert origin_user_id == "19:copilot"
+            assert event.source.user_id != origin_user_id
             assert event.source.user_id != token_user_aad
+            assert ledger_user_ids == [self.UPN.lower()]
             assert agent_ran == []
 
     @pytest.mark.parametrize(
