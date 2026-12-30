@@ -642,7 +642,7 @@ hermes gateway setup --platform agent365
 ```
 
 The wizard (slice 19r in v0.2.0; hardened in v0.4.0 by 19r-bis +
-19r-a-bis) prompts through the generated-config path, tenant id,
+19r-a-bis) prompts through tenant id,
 blueprint app id, slug, port, secret guidance, and allow-all
 toggle. It patches `~/.hermes/.env` (env vars) and
 `~/.hermes/config.yaml` (`plugins.enabled` +
@@ -653,6 +653,9 @@ surfaces drift (orphan slugs, missing `tenantId` / `clientAppId` in
 `config.yaml` write is skipped when the agent365 stanza hasn't
 materially changed, keeping the file
 git-reviewable across wizard re-runs.
+
+The wizard does not read `a365.generated.config.json`. Supply the
+blueprint app id (`agentBlueprintId`) at its prompt.
 
 After the wizard, start the gateway. The gateway reads sender policy from
 the active Hermes profile scope (the same keys Hermes surfaces from

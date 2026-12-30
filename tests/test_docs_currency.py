@@ -306,6 +306,28 @@ def _assert_readme_setup_wizard_symlink_wording(readme_text: str) -> None:
     assert "Wizard now creates / repairs" not in norm
 
 
+def _assert_readme_setup_wizard_no_generated_config_prompt(readme_text: str) -> None:
+    norm = re.sub(r"\s+", " ", readme_text)
+    assert "the generated-config path, tenant id" not in norm
+    assert "The wizard does not read `a365.generated.config.json`." in norm
+
+
+def test_readme_setup_wizard_does_not_prompt_generated_config_path() -> None:
+    text = README.read_text()
+    _assert_readme_setup_wizard_no_generated_config_prompt(text)
+
+    reverted = text.replace(
+        "19r-a-bis) prompts through tenant id,\n",
+        "19r-a-bis) prompts through the generated-config path, tenant id,\n",
+    ).replace(
+        "\nThe wizard does not read `a365.generated.config.json`. Supply the\n"
+        "blueprint app id (`agentBlueprintId`) at its prompt.\n\n",
+        "\n",
+    )
+    with pytest.raises(AssertionError):
+        _assert_readme_setup_wizard_no_generated_config_prompt(reverted)
+
+
 def test_readme_setup_wizard_no_xdg_symlink_repair() -> None:
     text = README.read_text()
     _assert_readme_setup_wizard_symlink_wording(text)
