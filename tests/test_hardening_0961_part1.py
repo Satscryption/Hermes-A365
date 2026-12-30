@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from dataclasses import replace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -30,6 +31,7 @@ from test_agent365_plugin import (
     _handoff_authority_for,
     _handoff_ctx,
     _handoff_mint,
+    _live_origin_row,
     _make_adapter,
     _make_inbound,
     _seed_copilot_origin,
@@ -810,6 +812,12 @@ class TestMintHandoffGuard:
         inbound = _make_inbound(conv_id="conv-cc")
         inbound["conversation"]["conversationType"] = "groupChat"
         adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        monkeypatch.setattr(
+            adapter,
+            "_lookup_live_origin_session",
+            lambda **kwargs: "sess-cc",
+        )
         auth = _handoff_authority_for(adapter, inbound)
         assert adapter._mint_handoff_link("conv-cc", reason="test", authority=auth) is None
 
@@ -821,5 +829,11 @@ class TestMintHandoffGuard:
         inbound["conversation"].pop("tenantId", None)
         inbound["recipient"].pop("tenantId", None)
         adapter._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        auth = _handoff_authority_for(adapter, inbound)
+        _bind_origin_db(adapter, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        monkeypatch.setattr(
+            adapter,
+            "_lookup_live_origin_session",
+            lambda **kwargs: "sess-cc",
+        )
+        auth = replace(_handoff_authority_for(adapter, inbound), tenant_id="")
         assert adapter._mint_handoff_link("conv-cc", reason="test", authority=auth) is None

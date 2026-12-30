@@ -27,7 +27,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -34266,7 +34266,19 @@ class TestHandoff:
         inbound["conversation"]["conversationType"] = "groupChat"
         inbound["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
-        _bind_origin_db(a, _FakeOriginDb({"sess-cc": _live_origin_row()}))
+        ghost_inbound = _make_inbound(conv_id="ghost")
+        ghost_inbound["conversation"]["conversationType"] = "groupChat"
+        ghost_inbound["from"]["aadObjectId"] = _HANDOFF_USER
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(ghost_inbound))
+        _bind_origin_db(
+            a,
+            _FakeOriginDb(
+                {
+                    "sess-cc": _live_origin_row(),
+                    "sess-ghost": _live_origin_row(session_id="sess-ghost", chat_id="ghost"),
+                }
+            ),
+        )
         auth = _handoff_authority_for(a, inbound)
         assert a._mint_handoff_link("ghost", reason="x", authority=auth) is None
         assert a._handoff_tokens == {}
@@ -34390,9 +34402,15 @@ class TestHandoff:
         dm = _make_inbound(conv_id="conv-dm")
         dm["from"]["aadObjectId"] = _HANDOFF_USER
         a._conversations.upsert(adapter_mod.ConversationRef.from_activity(dm))
-        _bind_origin_db(a, _FakeOriginDb({"sess-dm": _live_origin_row(chat_id="conv-dm")}))
+        _bind_origin_db(
+            a,
+            _FakeOriginDb(
+                {"sess-dm": _live_origin_row(session_id="sess-dm", chat_id="conv-dm")}
+            ),
+        )
         dm_auth = _handoff_authority_for(a, dm)
         assert a._maybe_append_handoff_link("conv-dm", "body", dm_auth) == "body"
+        assert TestHandoffTurnAuthorityBinding._suffix(a, "conv-dm", dm_auth) == ""
         assert a._handoff_tokens == {}
         group = _make_inbound(conv_id="conv-cc")
         group["conversation"]["conversationType"] = "groupChat"
@@ -35466,6 +35484,8 @@ class TestHandoffTurnAuthorityBinding:
             replace(base_auth, session_key=""),
             _handoff_authority_for(adapter, no_aad_inbound),
             replace(base_auth, tenant_id=_HANDOFF_OTHER_TENANT),
+            replace(base_auth, reply_activity=cast(Any, "not-a-dict")),
+            replace(base_auth, reply_activity={"conversation": {}}),
             None,
         ]
         for auth in cases:
@@ -35654,7 +35674,30 @@ class TestHandoffTurnAuthorityBinding:
             adapter_mod.ConversationRef.from_activity(registry_inbound)
         )
         assert adapter._mint_handoff_link("conv-cc", reason="t", authority=auth) is None
+        assert self._append(adapter, "conv-cc", "body", auth) == "body"
+        assert self._suffix(adapter, "conv-cc", auth) == ""
         assert adapter._handoff_tokens == {}
+
+    def test_mint_suppressed_when_registry_aad_contradicts_frozen(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter, inbound = self._ready_row(monkeypatch)
+        auth = _handoff_authority_for(adapter, inbound)
+        registry_inbound = copy.deepcopy(inbound)
+        registry_inbound["from"]["aadObjectId"] = _HANDOFF_OTHER_USER
+        adapter._conversations.upsert(
+            adapter_mod.ConversationRef.from_activity(registry_inbound)
+        )
+        assert adapter._mint_handoff_link("conv-cc", reason="t", authority=auth) is None
+        assert adapter._handoff_tokens == {}
+
+    def test_turn_buffer_handoff_suffix_empty_when_disabled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter, inbound = self._ready_row(monkeypatch)
+        adapter._handoff_link_enabled = False
+        auth = _handoff_authority_for(adapter, inbound)
+        assert self._suffix(adapter, "conv-cc", auth) == ""
 
     def test_append_without_authority_never_reads_registry(
         self, monkeypatch: pytest.MonkeyPatch
@@ -35672,8 +35715,20 @@ class TestHandoffTurnAuthorityBinding:
                 raise AssertionError("registry get without turn authority")
 
         adapter._conversations = _SpyConversations()
+        mint = MagicMock(side_effect=adapter._mint_handoff_link)
+        monkeypatch.setattr(adapter, "_mint_handoff_link", mint)
         assert self._append(adapter, chat, "body", None) == "body"
+        mint.assert_not_called()
         assert self._suffix(adapter, chat, None) == ""
+
+    def test_suffix_skips_mint_without_frozen_authority(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter, _ = self._ready_row(monkeypatch)
+        mint = MagicMock(side_effect=adapter._mint_handoff_link)
+        monkeypatch.setattr(adapter, "_mint_handoff_link", mint)
+        assert self._suffix(adapter, "conv-cc", object()) == ""
+        mint.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
