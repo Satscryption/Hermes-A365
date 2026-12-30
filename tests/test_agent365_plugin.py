@@ -38747,11 +38747,23 @@ class TestUpnObjectIdAllowlist:
                 },
                 "from": {"id": "29:opaque", "aadObjectId": self.OID},
             }
-            response = rt.client.post(
-                "/api/messages",
-                json=invoke_activity,
-                headers={"Authorization": "Bearer a.b.c"},
-            )
+            import httpx
+
+            transport = httpx.ASGITransport(app=rt.adapter._app)
+            async with httpx.AsyncClient(
+                transport=transport, base_url="http://testserver"
+            ) as client:
+
+                async def post_invoke() -> Any:
+                    return await client.post(
+                        "/api/messages",
+                        json=invoke_activity,
+                        headers={"Authorization": "Bearer a.b.c"},
+                    )
+
+                # ASGITransport registers the awaiting task as the chat inbound
+                # owner until the request finishes; keep that off the test task.
+                response = await asyncio.create_task(post_invoke())
             assert response.status_code == 200
             assert response.json() == {}
             await _settle_handoff(rt.adapter)
