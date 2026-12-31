@@ -2524,33 +2524,33 @@ class Agent365Adapter(BasePlatformAdapter):
         with self._unresolved_delivery_lock:
             if cache.completed_delivery(delivery_id):
                 return None, {"status": "duplicate"}
-            if delivery_id in self._unresolved_delivery_attempts:
-                return None, {"status": "unavailable", "reason": "delivery_inflight"}
-            hold_cap = _import_bridge().MAX_PRE_AUTH_IN_FLIGHT_POSTS
-            if len(self._unresolved_delivery_attempts) >= hold_cap:
+            cap = _import_bridge().MAX_PRE_AUTH_IN_FLIGHT_POSTS
+            if delivery_id in self._unresolved_delivery_attempts or len(self._unresolved_delivery_attempts) >= cap:  # noqa: E501
                 return None, {"status": "unavailable", "reason": "delivery_inflight"}
             self._delivery_attempt_seq += 1
             token = self._delivery_attempt_seq
             self._unresolved_delivery_attempts[delivery_id] = token
         return (delivery_id, token, activity_type), None
 
-    def _clear_inbound_delivery_hold(self, hold: tuple[str, int, str]) -> None:
+    def _release_inbound_delivery(self, hold: tuple[str, int, str] | None) -> None:
+        if hold is None:
+            return
         delivery_id, token, _activity_type = hold
         with self._unresolved_delivery_lock:
             if self._unresolved_delivery_attempts.get(delivery_id) == token:
                 self._unresolved_delivery_attempts.pop(delivery_id, None)
 
-    def _release_inbound_delivery(self, hold: tuple[str, int, str] | None) -> None:
-        if hold is not None:
-            self._clear_inbound_delivery_hold(hold)
-
     def _finish_inbound_delivery(self, hold: tuple[str, int, str] | None) -> None:
         if hold is None:
             return
-        self._clear_inbound_delivery_hold(hold)
+        delivery_id, token, activity_type = hold
+        with self._unresolved_delivery_lock:
+            if self._unresolved_delivery_attempts.get(delivery_id) != token:
+                return
+            self._unresolved_delivery_attempts.pop(delivery_id, None)
         cache = self._idempotency_cache
         if cache is not None:
-            cache.finish_plugin_delivery(hold[0], activity_type=hold[2])
+            cache.finish_plugin_delivery(delivery_id, activity_type=activity_type)
 
     def _outbound_delivery_json(
         self,
@@ -2922,7 +2922,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 return JSONResponse(resp.body, status_code=resp.status)
 
             # Slice 19i — dedupe (conversationId, activityId). A retryable
-            # teardown-backlog response forgets its key below so the connector
+            # teardown-backlog response releases this attempt token below so the
             # can retry; successful lifecycle controls remain deduped so a
             # stale remove/add retry cannot cross a later reinstall/uninstall.
             delivery_id = bridge._activity_delivery_id(
@@ -2937,13 +2937,15 @@ class Agent365Adapter(BasePlatformAdapter):
                 status_code = 503 if delivery_early.get("reason") else 200
                 return JSONResponse(delivery_early, status_code=status_code)
 
+            _delivery_done = [False]
+            if delivery_reservation and (t := asyncio.current_task()):
+                t.add_done_callback(lambda _t, h=delivery_reservation, d=_delivery_done: self._release_inbound_delivery(h) if not d[0] else None)  # noqa: E501
+
             def _ack(body: dict[str, Any]) -> Any:
                 return self._outbound_delivery_json(body, delivery_reservation)
 
             def _retry(body: dict[str, Any]) -> Any:
-                return self._outbound_delivery_json(
-                    body, delivery_reservation, retry=True, status_code=503
-                )
+                return self._outbound_delivery_json(body, delivery_reservation, retry=True, status_code=503)  # noqa: E501
 
             # #80 — Teams messageReaction add/remove, only after the serviceUrl,
             # JWT, end-user, and replay gates above. The body tenant is checked
@@ -3069,6 +3071,7 @@ class Agent365Adapter(BasePlatformAdapter):
                             self._enforce_registry_cap(ref.conversation_id)
                         except BaseException:
                             _complete_persist_mutation(reservation[0], reservation[1])
+                            self._release_inbound_delivery(delivery_reservation)
                             raise
                         await self._persist_conversations(reservation)
                 logger.info(
@@ -3186,8 +3189,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 self._enforce_registry_cap(ref.conversation_id)
             except BaseException:
                 _complete_persist_mutation(reservation[0], reservation[1])
-                if delivery_reservation is not None:
-                    self._release_inbound_delivery(delivery_reservation)
+                self._release_inbound_delivery(delivery_reservation)
                 raise
             await self._persist_conversations(reservation)
 
@@ -3210,8 +3212,6 @@ class Agent365Adapter(BasePlatformAdapter):
                 )
             except BaseException:
                 self._release_media_paths(request_media_leases)
-                if delivery_reservation is not None:
-                    self._release_inbound_delivery(delivery_reservation)
                 raise
             if not self._inbound_lifecycle_is_current(
                 chat_id,
@@ -3229,8 +3229,6 @@ class Agent365Adapter(BasePlatformAdapter):
                 event.source = admission_event.source
             except BaseException:
                 self._release_media_paths(request_media_leases)
-                if delivery_reservation is not None:
-                    self._release_inbound_delivery(delivery_reservation)
                 raise
             # M11 (#105): `handle_message` spawns the real turn as a base
             # background task and returns — the turn (incl. any approval/clarify
@@ -3278,8 +3276,6 @@ class Agent365Adapter(BasePlatformAdapter):
             try:
                 await self.handle_message(event)
             except BaseException:
-                if delivery_reservation is not None:
-                    self._release_inbound_delivery(delivery_reservation)
                 if sk is not None:
                     self._release_request_media_leases(sk, request_media_leases)
                 else:

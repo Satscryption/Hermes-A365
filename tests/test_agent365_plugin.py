@@ -1686,6 +1686,216 @@ class TestMessagesRoute:
         assert a._unresolved_delivery_attempts[second_id] == res2[1]
         a._finish_inbound_delivery(res2)
 
+    def test_same_delivery_id_stale_release_and_finish_respect_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        cache = a._idempotency_cache
+        assert cache is not None
+        delivery_id = "scoped-delivery-id"
+        first, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert first is not None
+        a._release_inbound_delivery(first)
+        second, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert second is not None
+        stale = (delivery_id, first[1], "message")
+        a._release_inbound_delivery(stale)
+        assert a._unresolved_delivery_attempts[delivery_id] == second[1]
+        a._finish_inbound_delivery(stale)
+        assert cache.completed_delivery(delivery_id) is False
+        assert a._unresolved_delivery_attempts[delivery_id] == second[1]
+        _, early = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert early == {"status": "unavailable", "reason": "delivery_inflight"}
+
+    @pytest.mark.asyncio
+    async def test_cancel_during_persist_releases_hold_and_retry_dispatches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
+        persist_calls = 0
+        persist_started = asyncio.Event()
+
+        async def gated_persist(_reservation: Any = None) -> None:
+            nonlocal persist_calls
+            persist_calls += 1
+            if persist_calls == 1:
+                persist_started.set()
+                await asyncio.Event().wait()
+
+        monkeypatch.setattr(a, "_persist_conversations", gated_persist)
+        transport = httpx.ASGITransport(app=a.build_app())
+        body = _make_inbound(conv_id="conv-cancel-persist", activity_id="persist-cancel-1")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers)
+            )
+            await persist_started.wait()
+            assert persist_calls == 1
+            delivery_id = bridge._activity_delivery_id(
+                body, validated_path="A", tenant_id=a.tenant_id
+            )
+            assert delivery_id in a._unresolved_delivery_attempts
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError, httpx.ReadError, httpx.HTTPError):
+                await first
+            assert delivery_id not in a._unresolved_delivery_attempts
+            retried = await client.post("/api/messages", json=body, headers=headers)
+            assert retried.status_code == 200
+            assert retried.json()["status"] == "dispatched"
+            assert len(a._handled_events) == 1
+
+    @pytest.mark.asyncio
+    async def test_cancel_during_reserve_releases_hold_and_retry_dispatches(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
+        reserve_calls = 0
+        reserve_started = asyncio.Event()
+        original_reserve = a._reserve_registry_mutation
+
+        async def gated_reserve() -> Any:
+            nonlocal reserve_calls
+            reserve_calls += 1
+            if reserve_calls == 1:
+                reserve_started.set()
+                await asyncio.Event().wait()
+            return await original_reserve()
+
+        monkeypatch.setattr(a, "_reserve_registry_mutation", gated_reserve)
+        transport = httpx.ASGITransport(app=a.build_app())
+        body = _make_inbound(conv_id="conv-cancel-reserve", activity_id="reserve-cancel-1")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers)
+            )
+            await reserve_started.wait()
+            delivery_id = bridge._activity_delivery_id(
+                body, validated_path="A", tenant_id=a.tenant_id
+            )
+            assert delivery_id in a._unresolved_delivery_attempts
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError, httpx.ReadError, httpx.HTTPError):
+                await first
+            assert delivery_id not in a._unresolved_delivery_attempts
+            retried = await client.post("/api/messages", json=body, headers=headers)
+            assert retried.status_code == 200
+            assert retried.json()["status"] == "dispatched"
+            assert len(a._handled_events) == 1
+
+    @pytest.mark.asyncio
+    async def test_lifecycle_upsert_error_releases_hold_and_retry_not_inflight(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
+        upsert_calls = 0
+        original_upsert = a._conversations.upsert
+
+        def failing_upsert(ref: Any) -> None:
+            nonlocal upsert_calls
+            upsert_calls += 1
+            if upsert_calls == 1:
+                raise RuntimeError("lifecycle upsert failed")
+            original_upsert(ref)
+
+        monkeypatch.setattr(a._conversations, "upsert", failing_upsert)
+        lifecycle = _make_inbound(path="B", conv_id="conv-lc-upsert", activity_id="lc-up-1")
+        lifecycle.pop("text", None)
+        lifecycle.update(type="installationUpdate", action="add")
+        headers = {"Authorization": "Bearer a.b.c"}
+        delivery_id = bridge._activity_delivery_id(
+            lifecycle, validated_path="A", tenant_id=a.tenant_id
+        )
+        transport_err = httpx.ASGITransport(app=a.build_app(), raise_app_exceptions=False)
+        async with httpx.AsyncClient(transport=transport_err, base_url="http://test") as client:
+            failed = await client.post("/api/messages", json=lifecycle, headers=headers)
+            assert failed.status_code == 500
+            assert delivery_id not in a._unresolved_delivery_attempts
+            retried = await client.post("/api/messages", json=lifecycle, headers=headers)
+            assert retried.status_code == 200
+            assert retried.json()["status"] == "acked"
+
+    @pytest.mark.asyncio
+    async def test_cancel_before_accept_dispatches_once_on_retry(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
+        pre_accept = asyncio.Event()
+        host_calls = 0
+        reserve_calls = 0
+        original_reserve = a._reserve_registry_mutation
+
+        async def gated_handle(event: Any) -> None:
+            nonlocal host_calls
+            host_calls += 1
+            a._handled_events.append(event)
+
+        async def gated_reserve() -> Any:
+            nonlocal reserve_calls
+            reserve_calls += 1
+            if reserve_calls == 1:
+                pre_accept.set()
+                await asyncio.Event().wait()
+            return await original_reserve()
+
+        monkeypatch.setattr(a, "_reserve_registry_mutation", gated_reserve)
+        monkeypatch.setattr(a, "handle_message", gated_handle)
+        transport = httpx.ASGITransport(app=a.build_app())
+        body = _make_inbound(conv_id="conv-cancel-pre-accept", activity_id="pre-accept-1")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers)
+            )
+            await pre_accept.wait()
+            assert host_calls == 0
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError, httpx.ReadError, httpx.HTTPError):
+                await first
+            assert a._handled_events == []
+            retried = await client.post("/api/messages", json=body, headers=headers)
+            assert retried.status_code == 200
+            assert retried.json()["status"] == "dispatched"
+            assert len(a._handled_events) == 1
+
     def test_preparation_failure_releases_delivery_reservation(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -1728,11 +1938,13 @@ class TestMessagesRoute:
         a._http_client = MagicMock()
         host_entered = asyncio.Event()
         release_host = asyncio.Event()
+        handle_finished = asyncio.Event()
 
         async def gated_handle(event: Any) -> None:
             a._handled_events.append(event)
             host_entered.set()
             await release_host.wait()
+            handle_finished.set()
 
         monkeypatch.setattr(a, "handle_message", gated_handle)
         transport = httpx.ASGITransport(app=a.build_app())
@@ -1742,7 +1954,7 @@ class TestMessagesRoute:
             task = asyncio.create_task(client.post("/api/messages", json=body, headers=headers))
             await host_entered.wait()
             release_host.set()
-            await asyncio.sleep(0)
+            await handle_finished.wait()
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, httpx.ReadError, httpx.HTTPError):
                 await task
@@ -1752,8 +1964,16 @@ class TestMessagesRoute:
     def test_delivery_scope_retains_path_sender_recipient_and_type(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        from fastapi.testclient import TestClient
+
         bridge = adapter_mod._import_bridge()
         a = _make_adapter(monkeypatch)
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
         base = _make_inbound(conv_id="conv-scope", activity_id="scope1")
         id_base = bridge._activity_delivery_id(
             base, validated_path="A", tenant_id=a.tenant_id
@@ -1773,8 +1993,117 @@ class TestMessagesRoute:
             validated_path="A",
             tenant_id=a.tenant_id,
         )
+        changed_recipient = bridge._activity_delivery_id(
+            {**base, "recipient": {**base["recipient"], "id": "agent-other"}},
+            validated_path="A",
+            tenant_id=a.tenant_id,
+        )
         assert id_base is not None
-        assert {changed_path, changed_sender, changed_type} != {id_base}
+        assert {changed_path, changed_sender, changed_type, changed_recipient} != {id_base}
+        client = TestClient(a.build_app())
+        headers = {"Authorization": "Bearer a.b.c"}
+        first_body = {**base, "id": "scope-a"}
+        second_body = {
+            **base,
+            "id": "scope-b",
+            "recipient": {**base["recipient"], "id": "agent-other"},
+        }
+        first = client.post("/api/messages", json=first_body, headers=headers)
+        second = client.post("/api/messages", json=second_body, headers=headers)
+        assert first.json()["status"] == "dispatched"
+        assert second.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 2
+
+    def test_delivery_token_guards_fail_when_release_ignores_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        delivery_id = "guard-release"
+        first, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert first is not None
+        a._release_inbound_delivery(first)
+        second, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert second is not None
+
+        def loose_release(hold: Any) -> None:
+            if hold is None:
+                return
+            a._unresolved_delivery_attempts.pop(hold[0], None)
+
+        monkeypatch.setattr(a, "_release_inbound_delivery", loose_release)
+        a._release_inbound_delivery(first)
+        with pytest.raises(AssertionError):
+            assert (
+                delivery_id in a._unresolved_delivery_attempts
+                and a._unresolved_delivery_attempts[delivery_id] == second[1]
+            )
+
+    def test_delivery_token_guards_fail_when_finish_ignores_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        cache = a._idempotency_cache
+        assert cache is not None
+        delivery_id = "guard-finish"
+        first, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        a._release_inbound_delivery(first)
+        second, _ = a._begin_inbound_delivery(delivery_id, {"type": "message"})
+        assert second is not None
+
+        def loose_finish(hold: Any) -> None:
+            if hold is None:
+                return
+            cache.finish_plugin_delivery(hold[0], activity_type=hold[2])
+            a._unresolved_delivery_attempts.pop(hold[0], None)
+
+        monkeypatch.setattr(a, "_finish_inbound_delivery", loose_finish)
+        a._finish_inbound_delivery(first)
+        with pytest.raises(AssertionError):
+            assert (
+                not cache.completed_delivery(delivery_id)
+                and a._unresolved_delivery_attempts.get(delivery_id) == second[1]
+            )
+
+    @pytest.mark.asyncio
+    async def test_delivery_token_guards_fail_when_cancel_skips_release(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+        a._http_client = MagicMock()
+        persist_started = asyncio.Event()
+
+        async def gated_persist(_reservation: Any = None) -> None:
+            persist_started.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(a, "_persist_conversations", gated_persist)
+        monkeypatch.setattr(a, "_release_inbound_delivery", lambda _hold: None)
+        transport = httpx.ASGITransport(app=a.build_app())
+        body = _make_inbound(conv_id="conv-guard-cancel", activity_id="guard-cancel-1")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers)
+            )
+            await persist_started.wait()
+            delivery_id = bridge._activity_delivery_id(
+                body, validated_path="A", tenant_id=a.tenant_id
+            )
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError, httpx.ReadError, httpx.HTTPError):
+                await first
+            with pytest.raises(AssertionError):
+                assert delivery_id not in a._unresolved_delivery_attempts
 
     @pytest.mark.asyncio
     async def test_inflight_retry_cannot_ack_failed_delivery(

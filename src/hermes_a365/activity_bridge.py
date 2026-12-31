@@ -2450,7 +2450,7 @@ class _IdempotencyCache:
 
     Capacity evicts completed tombstones and plugin-accepted keys. Serve work
     and retryable replies apply backpressure until completion or TTL expiry.
-    ``is_duplicate`` retains the plugin's pre-dispatch ``forget`` contract.
+    ``completed_delivery`` is read-only; hosts complete via ``finish_plugin_delivery``.
     """
 
     seen: dict[str, _DeliveryRecord] = field(default_factory=dict)
@@ -2508,11 +2508,10 @@ class _IdempotencyCache:
     def finish_plugin_delivery(
         self, delivery_id: str, *, now: float | None = None, activity_type: str = ""
     ) -> None:
-        claimed = self.claim(delivery_id, now=now, activity_type=activity_type)
-        if claimed == "new":
-            record = self.record(delivery_id)
-            if record is not None:
-                record.state = "plugin_received"
+        if self.claim(delivery_id, now=now, activity_type=activity_type) == "new" and (
+            record := self.record(delivery_id)
+        ):
+            record.state = "plugin_received"
 
     def _release_result(self, record: _DeliveryRecord) -> None:
         self.result_bytes -= record.result_bytes
