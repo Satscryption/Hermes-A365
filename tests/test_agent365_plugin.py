@@ -32835,6 +32835,23 @@ class TestTurnFrame:
         assert session_key
         first_turn = asyncio.create_task(a._process_message_background(event_a1, session_key))
         await asyncio.sleep(0.05)
+        pending_snapshot = copy.deepcopy(a._pending_messages)
+        fifo_snapshot = {key: list(queue) for key, queue in a._pending_turn_fifo.items()}
+        import httpx
+
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response_b = await client.post(
+                "/api/messages",
+                json=activities[1],
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response_b.status_code == 503
+        assert response_b.json()["reason"] == "origin_busy"
+        assert a._pending_messages == pending_snapshot
+        assert {
+            key: list(queue) for key, queue in a._pending_turn_fifo.items()
+        } == fifo_snapshot
         inbound_b = activities[1]
         event_b = a._activity_to_event(
             inbound_b, media=([], [], adapter_mod.MessageType.TEXT)
@@ -33600,6 +33617,7 @@ class TestTurnFrame:
             "runner_sentinel",
             "pending_without_authority",
             "session_task",
+            "active_sessions_only",
         ],
     )
     async def test_busy_single_leftover_ledger_refuses_matching_sender_http(
@@ -34080,6 +34098,23 @@ class TestTurnFrame:
         (first,) = await self._admit(runtime, activities[0])
         sk = a._session_key_for(first)
         events = [first]
+        import httpx
+
+        pending_snapshot = copy.deepcopy(a._pending_messages)
+        fifo_snapshot = {key: list(queue) for key, queue in a._pending_turn_fifo.items()}
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response_b = await client.post(
+                "/api/messages",
+                json=activities[1],
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response_b.status_code == 503
+        assert response_b.json()["reason"] == "origin_busy"
+        assert a._pending_messages == pending_snapshot
+        assert {
+            key: list(queue) for key, queue in a._pending_turn_fifo.items()
+        } == fifo_snapshot
         for inbound in activities[1:]:
             event = a._activity_to_event(
                 inbound, media=([], [], adapter_mod.MessageType.TEXT)
@@ -34473,6 +34508,8 @@ class TestTurnFrame:
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch, same_user: bool
     ) -> None:
         """Partial gateway merger I/O; real route, queue guards and ledger lifecycle."""
+        import httpx
+
         a = runtime.adapter
         a._pending_turn_fifo_max = 2
 
@@ -34500,7 +34537,36 @@ class TestTurnFrame:
                     message_id=f"queued-{index}",
                     authorized_user_id=str(inbound["from"]["id"]),
                 )
+                if index == 1:
+                    pending_snapshot = copy.deepcopy(a._pending_messages)
+                    fifo_snapshot = {
+                        key: list(queue) for key, queue in a._pending_turn_fifo.items()
+                    }
+                    transport = httpx.ASGITransport(app=a.build_app())
+                    async with httpx.AsyncClient(
+                        transport=transport, base_url="http://testserver"
+                    ) as client:
+                        blocked = await client.post(
+                            "/api/messages",
+                            json=inbound,
+                            headers={"Authorization": "Bearer a.b.c"},
+                        )
+                    assert blocked.status_code == 503
+                    assert blocked.json()["reason"] == "origin_busy"
+                    assert a._pending_messages == pending_snapshot
+                    assert {
+                        key: list(queue) for key, queue in a._pending_turn_fifo.items()
+                    } == fifo_snapshot
+                handled_before = len(a._handled_events)
+                fifo_before = len(a._pending_turn_fifo.get(sk, ()))
                 await a.handle_message(event)
+                merged = len(a._handled_events) > handled_before or len(
+                    a._pending_turn_fifo.get(sk, ())
+                ) > fifo_before
+                refused = not merged
+                assert merged or refused
+                if refused:
+                    assert event not in a._handled_events[handled_before:]
             assert len(a._turn_authority_ledger) <= (1 if same_user else 3)
         sk = a._session_key_for(a._handled_events[0])
         await a.cancel_session_processing(sk)

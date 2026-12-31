@@ -241,12 +241,16 @@ def test_plugin_readme_pins_busy_session_four_field_phrase() -> None:
     text = PLUGIN_README.read_text(encoding="utf-8")
     busy = _section_by_heading(text, "### Busy-session caveat")
     assert "same sender, conversation, tenant, and session" in busy
+    assert "every origin, including the same sender, gets" in busy
+    assert "retryable HTTP 503 (`origin_busy`) until the session is idle" in busy
 
 
 def test_readme_pins_busy_session_reaction_wording() -> None:
     text = README.read_text()
     limits = _section(text, "## Known limitations", "## Security model")
     assert "same sender, conversation, tenant, and session" in limits
+    assert "every origin, including the same sender, gets" in limits
+    assert "`origin_busy` until the session is idle" in limits
     assert "Other senders' reactions record without a turn (HTTP 200)" in limits
     reverted = limits.replace(
         " Other senders' reactions record without a turn (HTTP 200).",
@@ -453,7 +457,10 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
 def test_security_model_pins_busy_session_origin_admission() -> None:
     text = SECURITY_MODEL.read_text()
     busy = _security_paragraph(text, "**Busy-session origin admission.**")
+    assert "While a Hermes session key is busy," in busy
     assert "new ordinary messages must present the same proven turn authority tuple" in busy
+    assert "every origin, including the same sender, receives HTTP 503" in busy
+    assert "until the session is idle" in busy
     assert "HTTP 503" in busy and "origin_busy" in busy
     assert "Other senders' reactions record without a turn (HTTP 200)" in busy
     reverted = text.replace(

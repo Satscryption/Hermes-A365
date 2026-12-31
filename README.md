@@ -161,7 +161,9 @@ are documented limits and known issues for this release, not regressions.
   turns keep their normal reply origin. While a conversation session is busy,
   ordinary messages from a different sender, conversation, tenant, session, or unproven origin are
   refused with a retryable HTTP 503 (`origin_busy`); only the same sender, conversation, tenant, and session can
-  queue another turn. Other senders' reactions record without a turn (HTTP 200). A queued recursive
+  queue another turn when a live owner is proven for that busy session. While busy without a proven live owner
+  (for example leftover ledger state or queued work without one), every origin, including the same sender, gets
+  `origin_busy` until the session is idle. Other senders' reactions record without a turn (HTTP 200). A queued recursive
   follow-up while a session is busy may still lack a fresh origin binding. See
   the
   [Rule 9 caveat](src/hermes_a365/plugin/README.md#busy-session-caveat-hermes-plugin-catalog-rule-9)
