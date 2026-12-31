@@ -237,6 +237,12 @@ def test_readme_what_works_file_consent() -> None:
     assert "docs/SURFACE.md" not in file_row
 
 
+def test_plugin_readme_pins_busy_session_four_field_phrase() -> None:
+    text = PLUGIN_README.read_text(encoding="utf-8")
+    busy = _section_by_heading(text, "### Busy-session caveat")
+    assert "same sender, conversation, tenant, and session" in busy
+
+
 def test_readme_pins_busy_session_reaction_wording() -> None:
     text = README.read_text()
     limits = _section(text, "## Known limitations", "## Security model")

@@ -4872,11 +4872,12 @@ class Agent365Adapter(BasePlatformAdapter):
             entering, sole_key = exclude_record, own_key
         elif proven:
             return incoming_key not in proven
-        elif any(
-            self._authority_key(r) == incoming_key
+        elif {
+            k
             for r in ledger.values()
             if r.session_key == sk and self._is_own_turn_authority(r)
-        ):
+            if (k := self._authority_key(r))
+        } == {incoming_key}:
             return False
         if (getattr(self, "_turn_frame_stack_tokens", None) or {}).get(sk) or sk in (
             getattr(self, "_active_sessions", None) or {}

@@ -33431,7 +33431,6 @@ class TestTurnFrame:
         hold = asyncio.create_task(asyncio.Event().wait())
         a._session_tasks[session_key] = hold
         reaction = _reaction_activity(added=[{"type": "like"}])
-        reaction.pop("from", None)
         monkeypatch.setattr(a, "_incoming_admission_authority_key", lambda *_a, **_k: ())
         handle_calls: list[Any] = []
         real_handle = a.handle_message
@@ -33528,6 +33527,90 @@ class TestTurnFrame:
         assert blocked.json()["reason"] == "origin_busy"
         hold.cancel()
         await asyncio.gather(hold, return_exceptions=True)
+
+    async def test_busy_empty_proven_refuses_dual_ownerless_ledger_with_session_task(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        session_key = "busy-dual-ownerless-session-task"
+        conv_id = "conv-dual-ownerless"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        hold = asyncio.create_task(asyncio.Event().wait())
+        a._session_tasks[session_key] = hold
+        seed = _make_inbound(conv_id=conv_id, activity_id="seed-ownerless")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(seed))
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-ownerless"
+        inbound_a = _make_inbound(activity_id="leftover-a", conv_id=conv_id)
+        inbound_a["from"]["id"] = "user-a"
+        inbound_b = _make_inbound(activity_id="leftover-b", conv_id=conv_id)
+        inbound_b["from"]["id"] = "user-b"
+        assert a.admit_turn_authority(
+            inbound_a, session_key, message_id="leftover-a", authorized_user_id="user-a"
+        )
+        assert a.admit_turn_authority(
+            inbound_b, session_key, message_id="leftover-b", authorized_user_id="user-b"
+        )
+        inbound_b2 = _make_inbound(activity_id="blocked-b2", conv_id=conv_id, text="blocked")
+        inbound_b2["from"]["id"] = "user-b"
+        inbound_b2["conversation"]["conversationType"] = "groupChat"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/messages",
+                json=inbound_b2,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-ownerless"
+        hold.cancel()
+        await asyncio.gather(hold, return_exceptions=True)
+
+    async def test_busy_empty_proven_refuses_dual_stream_retained_origins(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        conv_id = "conv-1"
+        session_key = f"agent:main:agent365:dm:{conv_id}"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        inbound_a = _make_inbound(activity_id="stream-a", conv_id=conv_id)
+        inbound_a["from"]["id"] = "user-a"
+        inbound_b = _make_inbound(activity_id="stream-b", conv_id=conv_id)
+        inbound_b["from"]["id"] = "user-b"
+        assert a.admit_turn_authority(
+            inbound_a, session_key, message_id="stream-a", authorized_user_id="user-a"
+        )
+        assert a.admit_turn_authority(
+            inbound_b, session_key, message_id="stream-b", authorized_user_id="user-b"
+        )
+        record_a = a._ledger_record_for_message("stream-a", conv_id)
+        record_b = a._ledger_record_for_message("stream-b", conv_id)
+        assert record_a is not None and record_b is not None
+        a._streams[(conv_id, "retain-a")] = {"authority_record": record_a, "chat_id": conv_id}
+        a._streams[(conv_id, "retain-b")] = {"authority_record": record_b, "chat_id": conv_id}
+        inbound_blocked = _make_inbound(activity_id="blocked-b3", conv_id=conv_id, text="blocked")
+        inbound_blocked["from"]["id"] = "user-b"
+        inbound_blocked["conversation"]["conversationType"] = "groupChat"
+        base_calls: list[Any] = []
+
+        async def counting_super(base: Any, event: Any) -> None:
+            base_calls.append(event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", counting_super)
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/messages",
+                json=inbound_blocked,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        assert base_calls == []
 
     async def test_active_turns_full_forgets_delivery_id_for_retry(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch
