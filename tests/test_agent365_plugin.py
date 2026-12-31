@@ -32516,6 +32516,9 @@ class TestPathBM2R1:
             sk = a._session_key_for(event)
             if sk:
                 a._session_tasks[sk] = owner
+                record = a._ledger_record_for_message(str(event.message_id), conv_id)
+                if record is not None:
+                    a._own_turn_authority(record, owner)
 
         monkeypatch.setattr(a, "handle_message", capture_handle)
 
@@ -32560,6 +32563,33 @@ class TestPathBM2R1:
         assert a._agent365_promote_fifo_head_to_slot(sk)
         assert str(a._pending_messages[sk].message_id) == str(fifo_wave[2].message_id)
         assert sk not in a._pending_turn_fifo
+
+        a._pending_messages[sk] = _StubMessageEvent(
+            text="ownerless-pending", message_id="ownerless-pending"
+        )
+        ownerless_fifo = a._pending_turn_fifo_for(sk)
+        ownerless_fifo.clear()
+        ownerless_fifo.append(
+            _StubMessageEvent(text="ownerless-fifo", message_id="ownerless-fifo")
+        )
+        for oid in list(a._turn_authority_owners):
+            a._turn_authority_owners.pop(oid, None)
+
+        follow_body = _make_inbound(
+            conv_id=conv_id,
+            activity_id="burst-follow-busy",
+            text="same sender while fifo holds session",
+            path="B",
+        )
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            blocked_follow = await client.post(
+                "/api/messages",
+                json=follow_body,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert blocked_follow.status_code == 503
+        assert blocked_follow.json()["reason"] == "origin_busy"
+        assert len(admitted_events) == 50
 
         dup_body = activities[0]
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
@@ -32673,6 +32703,27 @@ class TestPathBM2R1:
 
         owner.cancel()
         await asyncio.gather(owner, return_exceptions=True)
+        a._session_tasks.pop(sk, None)
+        a._pending_messages.pop(sk, None)
+        a._pending_turn_fifo.pop(sk, None)
+        for oid in list(a._turn_authority_owners):
+            a._turn_authority_owners.pop(oid, None)
+        for mid, record in list(a._turn_authority_ledger.items()):
+            if record.session_key == sk:
+                a._turn_authority_ledger.pop(mid, None)
+        a._agent_turn_admissions.pop(sk, None)
+        a._active_sessions.pop(sk, None)
+        a._turn_frame_stack_tokens.pop(sk, None)
+        assert not a._handoff_session_key_busy(sk)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            retry_follow = await client.post(
+                "/api/messages",
+                json=follow_body,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert retry_follow.status_code == 200, retry_follow.text
+        assert retry_follow.json()["status"] == "dispatched"
+        assert len(admitted_events) == 51
 
 
 # ---------------------------------------------------------------------------
@@ -33489,7 +33540,7 @@ class TestTurnFrame:
         owner_a.cancel()
         await asyncio.gather(owner_a, return_exceptions=True)
 
-    async def test_busy_empty_proven_allows_only_matching_ledger_authority(
+    async def test_busy_empty_proven_refuses_matching_ledger_without_live_owner(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import httpx
@@ -33508,7 +33559,7 @@ class TestTurnFrame:
         async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
             inbound_same = _make_inbound(activity_id="same-a2", conv_id="conv-1", text="follow")
             inbound_same["from"]["id"] = "user-a"
-            ok = await client.post(
+            blocked_same = await client.post(
                 "/api/messages",
                 json=inbound_same,
                 headers={"Authorization": "Bearer a.b.c"},
@@ -33516,17 +33567,112 @@ class TestTurnFrame:
             inbound_other = _make_inbound(activity_id="other-b", conv_id="conv-1", text="blocked")
             inbound_other["from"]["id"] = "user-b"
             inbound_other["conversation"]["conversationType"] = "groupChat"
-            blocked = await client.post(
+            blocked_other = await client.post(
                 "/api/messages",
                 json=inbound_other,
                 headers={"Authorization": "Bearer a.b.c"},
             )
-        assert ok.status_code == 200
-        assert ok.json()["status"] == "dispatched"
-        assert blocked.status_code == 503
-        assert blocked.json()["reason"] == "origin_busy"
-        hold.cancel()
-        await asyncio.gather(hold, return_exceptions=True)
+            assert blocked_same.status_code == 503
+            assert blocked_same.json()["reason"] == "origin_busy"
+            assert blocked_other.status_code == 503
+            assert blocked_other.json()["reason"] == "origin_busy"
+            hold.cancel()
+            await asyncio.gather(hold, return_exceptions=True)
+            a._session_tasks.pop(session_key, None)
+            for oid in list(a._turn_authority_owners):
+                a._turn_authority_owners.pop(oid, None)
+            for mid, record in list(a._turn_authority_ledger.items()):
+                if record.session_key == session_key:
+                    a._turn_authority_ledger.pop(mid, None)
+            retry_same = await client.post(
+                "/api/messages",
+                json=inbound_same,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert retry_same.status_code == 200, retry_same.text
+        assert retry_same.json()["status"] == "dispatched"
+
+    @pytest.mark.parametrize(
+        "busy_kind",
+        [
+            "unbound_frame",
+            "admission_only",
+            "runner_sentinel",
+            "pending_without_authority",
+            "session_task",
+        ],
+    )
+    async def test_busy_single_leftover_ledger_refuses_matching_sender_http(
+        self,
+        runtime: Any,
+        monkeypatch: pytest.MonkeyPatch,
+        busy_kind: str,
+    ) -> None:
+        import httpx
+
+        a = runtime.adapter
+        conv_id = "conv-single-leftover"
+        session_key = f"busy-single-leftover-{busy_kind}"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        seed = _make_inbound(conv_id=conv_id, activity_id="seed-leftover")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(seed))
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-leftover"
+        inbound_a = _make_inbound(activity_id="leftover-a", conv_id=conv_id, text="held")
+        inbound_a["from"]["id"] = "user-a"
+        assert a.admit_turn_authority(
+            inbound_a, session_key, message_id="leftover-a", authorized_user_id="user-a"
+        )
+        owner_task = self._set_busy_session_kind(a, session_key, busy_kind)
+        inbound_retry = _make_inbound(
+            activity_id=f"blocked-a-{busy_kind}", conv_id=conv_id, text="retry blocked"
+        )
+        inbound_retry["from"]["id"] = "user-a"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/messages",
+                json=inbound_retry,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-leftover"
+        if owner_task is not None:
+            owner_task.cancel()
+            await asyncio.gather(owner_task, return_exceptions=True)
+
+    async def test_busy_fifo_only_refuses_cross_origin_http(
+        self, runtime: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from collections import deque
+
+        import httpx
+
+        a = runtime.adapter
+        conv_id = "conv-fifo-only-busy"
+        session_key = "busy-fifo-only-signal"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        seed = _make_inbound(conv_id=conv_id, activity_id="seed-fifo-only")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(seed))
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-fifo-only"
+        a._pending_turn_fifo[session_key] = deque(
+            [_StubMessageEvent(text="fifo-only", message_id="fifo-only-event")]
+        )
+        inbound_b = _make_inbound(
+            activity_id="blocked-fifo-only", conv_id=conv_id, text="blocked"
+        )
+        inbound_b["from"]["id"] = "user-b"
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        transport = httpx.ASGITransport(app=a.build_app())
+        async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
+            response = await client.post(
+                "/api/messages",
+                json=inbound_b,
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        assert a._conversations.get(conv_id).last_inbound_activity_id == "seed-fifo-only"
 
     async def test_busy_empty_proven_refuses_dual_ownerless_ledger_with_session_task(
         self, runtime: Any, monkeypatch: pytest.MonkeyPatch

@@ -424,7 +424,26 @@ class TestMultiplexProfileIsolationAndRestart:
         monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
         hold = asyncio.create_task(asyncio.Event().wait())
         a._agent_turn_admissions[session_key] = hold
-        monkeypatch.setattr(a, "_reserve_registry_mutation", AsyncMock(return_value=object()))
+        import threading
+
+        persist_state = {
+            "next": 0,
+            "written": 0,
+            "owner_next": 0,
+            "current_owner": 1,
+            "handoff_owner": 0,
+            "handoff_cutoff": 0,
+            "pending": set(),
+            "mutation_next": 1,
+            "mutations": {1},
+            "retired_owners": {},
+            "lock": threading.Lock(),
+        }
+        monkeypatch.setattr(
+            a,
+            "_reserve_registry_mutation",
+            AsyncMock(return_value=(persist_state, 1, 1)),
+        )
         _install_fake_uvicorn_connect(monkeypatch)
         monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
         monkeypatch.setattr(a, "_activate_persist_owner", AsyncMock(return_value=1))
