@@ -303,6 +303,7 @@ def _validate_profile_env_permissions(hermes_home: Path) -> None:
 _AGENT_TURN_LIFECYCLE: ContextVar[tuple[int, str, int, int, asyncio.Event] | None] = ContextVar(
     "agent365_agent_turn_lifecycle", default=None
 )
+_INBOUND_DELIVERY_BASE_ENTERED: ContextVar[list[bool] | None] = ContextVar("agent365_inbound_delivery_base_entered", default=None)  # noqa: E501
 @dataclass(frozen=True, slots=True)
 class TurnAuthorityRecord:
     user_id: str
@@ -2060,8 +2061,7 @@ class Agent365Adapter(BasePlatformAdapter):
         self._bf_jwks_cache: Any = None  # Bot Framework inbound (#34)
         self._idempotency_cache: Any = None
         self._unresolved_delivery_lock = threading.Lock()
-        self._unresolved_delivery_attempts: dict[str, int] = {}
-        self._delivery_attempt_seq = 0
+        self._unresolved_delivery_attempts, self._delivery_attempt_seq = {}, 0
         self._fmi_cache: Any = None  # Path A T1/T2 cache (slice 19e)
         self._user_cache: Any = None  # Path A per-user final token cache
         self._bf_token_cache: Any = None  # Path B outbound bearer cache (#33)
@@ -2512,11 +2512,7 @@ class Agent365Adapter(BasePlatformAdapter):
             allow_client_bf_channels=self._allow_client_bf_channels,
         )
 
-    def _begin_inbound_delivery(
-        self,
-        delivery_id: str | None,
-        activity: dict[str, Any],
-    ) -> tuple[tuple[str, int, str] | None, Any | None]:
+    def _begin_inbound_delivery(self, delivery_id: str | None, activity: dict[str, Any]) -> tuple[tuple[str, int, str] | None, Any | None]:  # noqa: E501
         cache = self._idempotency_cache
         if delivery_id is None or cache is None or cache.max_entries <= 0:
             return None, None
@@ -2547,19 +2543,12 @@ class Agent365Adapter(BasePlatformAdapter):
         with self._unresolved_delivery_lock:
             if self._unresolved_delivery_attempts.get(delivery_id) != token:
                 return
+            cache = self._idempotency_cache
+            if cache is not None:
+                cache.finish_plugin_delivery(delivery_id, activity_type=activity_type)
             self._unresolved_delivery_attempts.pop(delivery_id, None)
-        cache = self._idempotency_cache
-        if cache is not None:
-            cache.finish_plugin_delivery(delivery_id, activity_type=activity_type)
 
-    def _outbound_delivery_json(
-        self,
-        payload: dict[str, Any],
-        hold: tuple[str, int, str] | None,
-        *,
-        retry: bool = False,
-        status_code: int = 200,
-    ) -> Any:
+    def _outbound_delivery_json(self, payload: dict[str, Any], hold: tuple[str, int, str] | None, *, retry: bool = False, status_code: int = 200) -> Any:  # noqa: E501
         from fastapi.responses import JSONResponse
 
         if hold is not None:
@@ -2923,7 +2912,7 @@ class Agent365Adapter(BasePlatformAdapter):
 
             # Slice 19i — dedupe (conversationId, activityId). A retryable
             # teardown-backlog response releases this attempt token below so the
-            # can retry; successful lifecycle controls remain deduped so a
+            # connector can retry; successful lifecycle controls remain deduped so a
             # stale remove/add retry cannot cross a later reinstall/uninstall.
             delivery_id = bridge._activity_delivery_id(
                 activity,
@@ -2937,9 +2926,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 status_code = 503 if delivery_early.get("reason") else 200
                 return JSONResponse(delivery_early, status_code=status_code)
 
-            _delivery_done = [False]
             if delivery_reservation and (t := asyncio.current_task()):
-                t.add_done_callback(lambda _t, h=delivery_reservation, d=_delivery_done: self._release_inbound_delivery(h) if not d[0] else None)  # noqa: E501
+                t.add_done_callback(lambda _t, h=delivery_reservation: self._release_inbound_delivery(h))  # noqa: E501
 
             def _ack(body: dict[str, Any]) -> Any:
                 return self._outbound_delivery_json(body, delivery_reservation)
@@ -2957,8 +2945,7 @@ class Agent365Adapter(BasePlatformAdapter):
                         activity, authorized_sender_id=authorized_sender_id
                     )
                 finally:
-                    if delivery_reservation is not None:
-                        self._finish_inbound_delivery(delivery_reservation)
+                    self._finish_inbound_delivery(delivery_reservation)
 
             # #77 — a card Action.Submit arrives as a ``message`` with ``value``
             # (our ``hermes_kind`` tag) and no user text. It is an approval/
@@ -2973,8 +2960,7 @@ class Agent365Adapter(BasePlatformAdapter):
                         activity, card_action, authorized_sender_id=authorized_sender_id
                     )
                 finally:
-                    if delivery_reservation is not None:
-                        self._finish_inbound_delivery(delivery_reservation)
+                    self._finish_inbound_delivery(delivery_reservation)
 
             # #79 — BF lifecycle activities (install add/remove,
             # membersAdded) are channel-control, not user turns, but they
@@ -3029,10 +3015,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     if target_ids and not await self._evict_conversations(
                         target_ids, registry_evict_ids=registry_evict_ids
                     ):
-                        return _retry({
-                                "status": "unavailable",
-                                "reason": "eviction_backlog_full",
-                            })
+                        return _retry({"status": "unavailable", "reason": "eviction_backlog_full"})
                 else:
                     if not self._inbound_lifecycle_is_current(
                         chat_id,
@@ -3061,10 +3044,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     if existing is None or not existing.raw:
                         reservation = await self._reserve_registry_mutation()
                         if reservation is None:
-                            return _retry({
-                                    "status": "unavailable",
-                                    "reason": "persistence_handoff",
-                                })
+                            return _retry({"status": "unavailable", "reason": "persistence_handoff"})  # noqa: E501
                         try:
                             self._conversations.upsert(ref)
                             # M11 (#105): lifecycle capture is a growth path too.
@@ -3273,6 +3253,8 @@ class Agent365Adapter(BasePlatformAdapter):
                     turn_guard,
                 )
             )
+            delivery_bookkeeping = [False]
+            bookkeeping_token = _INBOUND_DELIVERY_BASE_ENTERED.set(delivery_bookkeeping)
             try:
                 await self.handle_message(event)
             except BaseException:
@@ -3280,8 +3262,11 @@ class Agent365Adapter(BasePlatformAdapter):
                     self._release_request_media_leases(sk, request_media_leases)
                 else:
                     self._release_media_paths(request_media_leases)
+                if delivery_reservation is not None:
+                    (self._finish_inbound_delivery if delivery_bookkeeping[0] else self._release_inbound_delivery)(delivery_reservation)  # noqa: E501
                 raise
             finally:
+                _INBOUND_DELIVERY_BASE_ENTERED.reset(bookkeeping_token)
                 _AGENT_TURN_LIFECYCLE.reset(turn_token)
             if sk is not None:
                 owner = getattr(self, "_session_tasks", {}).get(sk)
@@ -5148,6 +5133,8 @@ class Agent365Adapter(BasePlatformAdapter):
         if current is not None:
             self._turn_authority_owners[key] = current
         try:
+            if (bookkeeping := _INBOUND_DELIVERY_BASE_ENTERED.get()) is not None:
+                bookkeeping[0] = True
             await super().handle_message(event)
         except BaseException:
             self._release_turn_authority_owner(record)

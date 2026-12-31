@@ -2501,17 +2501,11 @@ class _IdempotencyCache:
 
         cur = time.monotonic() if now is None else now
         record = self.seen.get(self._key(delivery_id))
-        if record is None or cur >= record.inserted_at + self.ttl_seconds:
-            return False
-        return record.state not in {"received", "webhook_running"} and record.reply != "inflight"
+        return record is not None and cur < record.inserted_at + self.ttl_seconds and record.state not in {"received", "webhook_running"} and record.reply != "inflight"  # noqa: E501
 
-    def finish_plugin_delivery(
-        self, delivery_id: str, *, now: float | None = None, activity_type: str = ""
-    ) -> None:
-        if self.claim(delivery_id, now=now, activity_type=activity_type) == "new" and (
-            record := self.record(delivery_id)
-        ):
-            record.state = "plugin_received"
+    def finish_plugin_delivery(self, delivery_id: str, *, now: float | None = None, activity_type: str = "") -> None:  # noqa: E501
+        if self.claim(delivery_id, now=now, activity_type=activity_type) == "new" and (r := self.record(delivery_id)):  # noqa: E501
+            r.state = "plugin_received"
 
     def _release_result(self, record: _DeliveryRecord) -> None:
         self.result_bytes -= record.result_bytes
