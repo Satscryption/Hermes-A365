@@ -4853,6 +4853,8 @@ class Agent365Adapter(BasePlatformAdapter):
         for record in ledger.values():
             if record.session_key != sk or not self._is_own_turn_authority(record):
                 continue
+            if exclude_record is not None and record is exclude_record:
+                continue
             if not (key := self._authority_key(record)):
                 continue
             oid = (record.conversation_id, record.message_id)
@@ -4864,7 +4866,6 @@ class Agent365Adapter(BasePlatformAdapter):
         entering, sole_key = None, incoming_key
         if exclude_record is not None:
             own_key = self._authority_key(exclude_record)
-            proven.discard(own_key)
             if proven:
                 return incoming_key not in proven
             if incoming_key != own_key:
