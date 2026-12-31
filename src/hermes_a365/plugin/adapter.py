@@ -303,8 +303,6 @@ def _validate_profile_env_permissions(hermes_home: Path) -> None:
 _AGENT_TURN_LIFECYCLE: ContextVar[tuple[int, str, int, int, asyncio.Event] | None] = ContextVar(
     "agent365_agent_turn_lifecycle", default=None
 )
-
-
 @dataclass(frozen=True, slots=True)
 class TurnAuthorityRecord:
     user_id: str
@@ -2061,6 +2059,9 @@ class Agent365Adapter(BasePlatformAdapter):
         self._jwks_cache: Any = None  # AAD-v2 / A365 path (slice 19f)
         self._bf_jwks_cache: Any = None  # Bot Framework inbound (#34)
         self._idempotency_cache: Any = None
+        self._unresolved_delivery_lock = threading.Lock()
+        self._unresolved_delivery_attempts: dict[str, int] = {}
+        self._delivery_attempt_seq = 0
         self._fmi_cache: Any = None  # Path A T1/T2 cache (slice 19e)
         self._user_cache: Any = None  # Path A per-user final token cache
         self._bf_token_cache: Any = None  # Path B outbound bearer cache (#33)
@@ -2511,6 +2512,60 @@ class Agent365Adapter(BasePlatformAdapter):
             allow_client_bf_channels=self._allow_client_bf_channels,
         )
 
+    def _begin_inbound_delivery(
+        self,
+        delivery_id: str | None,
+        activity: dict[str, Any],
+    ) -> tuple[tuple[str, int, str] | None, Any | None]:
+        cache = self._idempotency_cache
+        if delivery_id is None or cache is None or cache.max_entries <= 0:
+            return None, None
+        activity_type = str(activity.get("type") or "")
+        with self._unresolved_delivery_lock:
+            if cache.completed_delivery(delivery_id):
+                return None, {"status": "duplicate"}
+            if delivery_id in self._unresolved_delivery_attempts:
+                return None, {"status": "unavailable", "reason": "delivery_inflight"}
+            hold_cap = _import_bridge().MAX_PRE_AUTH_IN_FLIGHT_POSTS
+            if len(self._unresolved_delivery_attempts) >= hold_cap:
+                return None, {"status": "unavailable", "reason": "delivery_inflight"}
+            self._delivery_attempt_seq += 1
+            token = self._delivery_attempt_seq
+            self._unresolved_delivery_attempts[delivery_id] = token
+        return (delivery_id, token, activity_type), None
+
+    def _clear_inbound_delivery_hold(self, hold: tuple[str, int, str]) -> None:
+        delivery_id, token, _activity_type = hold
+        with self._unresolved_delivery_lock:
+            if self._unresolved_delivery_attempts.get(delivery_id) == token:
+                self._unresolved_delivery_attempts.pop(delivery_id, None)
+
+    def _release_inbound_delivery(self, hold: tuple[str, int, str] | None) -> None:
+        if hold is not None:
+            self._clear_inbound_delivery_hold(hold)
+
+    def _finish_inbound_delivery(self, hold: tuple[str, int, str] | None) -> None:
+        if hold is None:
+            return
+        self._clear_inbound_delivery_hold(hold)
+        cache = self._idempotency_cache
+        if cache is not None:
+            cache.finish_plugin_delivery(hold[0], activity_type=hold[2])
+
+    def _outbound_delivery_json(
+        self,
+        payload: dict[str, Any],
+        hold: tuple[str, int, str] | None,
+        *,
+        retry: bool = False,
+        status_code: int = 200,
+    ) -> Any:
+        from fastapi.responses import JSONResponse
+
+        if hold is not None:
+            (self._release_inbound_delivery if retry else self._finish_inbound_delivery)(hold)
+        return JSONResponse(payload, status_code=status_code)
+
     # ── FastAPI app construction (separated for testability) ──────────────
 
     def build_app(self) -> Any:
@@ -2875,17 +2930,33 @@ class Agent365Adapter(BasePlatformAdapter):
                 validated_path=validated_path or "",
                 tenant_id=self.tenant_id,
             )
-            if delivery_id is not None and self._idempotency_cache.is_duplicate(delivery_id):
-                return JSONResponse({"status": "duplicate"})
+            delivery_reservation, delivery_early = self._begin_inbound_delivery(
+                delivery_id, activity
+            )
+            if delivery_early is not None:
+                status_code = 503 if delivery_early.get("reason") else 200
+                return JSONResponse(delivery_early, status_code=status_code)
+
+            def _ack(body: dict[str, Any]) -> Any:
+                return self._outbound_delivery_json(body, delivery_reservation)
+
+            def _retry(body: dict[str, Any]) -> Any:
+                return self._outbound_delivery_json(
+                    body, delivery_reservation, retry=True, status_code=503
+                )
 
             # #80 — Teams messageReaction add/remove, only after the serviceUrl,
             # JWT, end-user, and replay gates above. The body tenant is checked
             # inside the handler (fail closed). This does not update the
             # conversation registry: a reaction is not a reply target.
             if str(activity.get("type") or "").casefold() == "messagereaction":
-                return await self._handle_message_reaction(
-                    activity, authorized_sender_id=authorized_sender_id
-                )
+                try:
+                    return await self._handle_message_reaction(
+                        activity, authorized_sender_id=authorized_sender_id
+                    )
+                finally:
+                    if delivery_reservation is not None:
+                        self._finish_inbound_delivery(delivery_reservation)
 
             # #77 — a card Action.Submit arrives as a ``message`` with ``value``
             # (our ``hermes_kind`` tag) and no user text. It is an approval/
@@ -2895,9 +2966,13 @@ class Agent365Adapter(BasePlatformAdapter):
             # wasteful).
             card_action = self._extract_card_action(activity)
             if card_action is not None:
-                return await self._handle_card_action(
-                    activity, card_action, authorized_sender_id=authorized_sender_id
-                )
+                try:
+                    return await self._handle_card_action(
+                        activity, card_action, authorized_sender_id=authorized_sender_id
+                    )
+                finally:
+                    if delivery_reservation is not None:
+                        self._finish_inbound_delivery(delivery_reservation)
 
             # #79 — BF lifecycle activities (install add/remove,
             # membersAdded) are channel-control, not user turns, but they
@@ -2952,22 +3027,17 @@ class Agent365Adapter(BasePlatformAdapter):
                     if target_ids and not await self._evict_conversations(
                         target_ids, registry_evict_ids=registry_evict_ids
                     ):
-                        if delivery_id is not None:
-                            self._idempotency_cache.forget(delivery_id)
-                        return JSONResponse(
-                            {
+                        return _retry({
                                 "status": "unavailable",
                                 "reason": "eviction_backlog_full",
-                            },
-                            status_code=503,
-                        )
+                            })
                 else:
                     if not self._inbound_lifecycle_is_current(
                         chat_id,
                         request_generation,
                         request_chat_generation,
                     ):
-                        return JSONResponse({"status": "acked", "reason": "lifecycle_changed"})
+                        return _ack({"status": "acked", "reason": "lifecycle_changed"})
                     ref = ConversationRef.from_activity(activity)
                 if ref is not None:
                     self._note_copilot_member_added_pending(
@@ -2989,15 +3059,10 @@ class Agent365Adapter(BasePlatformAdapter):
                     if existing is None or not existing.raw:
                         reservation = await self._reserve_registry_mutation()
                         if reservation is None:
-                            if delivery_id is not None:
-                                self._idempotency_cache.forget(delivery_id)
-                            return JSONResponse(
-                                {
+                            return _retry({
                                     "status": "unavailable",
                                     "reason": "persistence_handoff",
-                                },
-                                status_code=503,
-                            )
+                                })
                         try:
                             self._conversations.upsert(ref)
                             # M11 (#105): lifecycle capture is a growth path too.
@@ -3012,7 +3077,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     lifecycle_action,
                     lifecycle_conv_id or "?(no conv.id)",
                 )
-                return JSONResponse({"status": "acked", "lifecycle": lifecycle_action})
+                return _ack({"status": "acked", "lifecycle": lifecycle_action})
 
             # Slice 19q — channel-control + synthetic agents-channel
             # probes ack-and-bail before the registry upsert. They're
@@ -3028,14 +3093,14 @@ class Agent365Adapter(BasePlatformAdapter):
                     bridge._safe_log_field(activity.get("type")),
                     bridge._safe_log_field(event_type),
                 )
-                return JSONResponse({"status": "acked", "reason": "unhandled_type"})
+                return _ack({"status": "acked", "reason": "unhandled_type"})
 
             if not self._inbound_lifecycle_is_current(
                 chat_id,
                 request_generation,
                 request_chat_generation,
             ):
-                return JSONResponse({"status": "acked", "reason": "lifecycle_changed"})
+                return _ack({"status": "acked", "reason": "lifecycle_changed"})
 
             # Dispatchable messages need a real activity id: the steady-state
             # outbound path replies to that activity. Lifecycle/control events
@@ -3043,7 +3108,7 @@ class Agent365Adapter(BasePlatformAdapter):
             activity_id = activity.get("id")
             if not isinstance(activity_id, str) or not activity_id:
                 logger.warning("inbound acked without dispatch: missing or invalid activity id")
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                return _ack({"status": "acked", "reason": "unroutable"})
 
             if not _inbound_message_has_agent_content(activity):
                 logger.debug(
@@ -3051,7 +3116,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     bridge._safe_log_field(activity.get("type")),
                     bridge._safe_log_field(activity_id),
                 )
-                return JSONResponse({"status": "acked", "reason": "empty_message"})
+                return _ack({"status": "acked", "reason": "empty_message"})
 
             admission_event = self._activity_to_event(
                 activity,
@@ -3061,10 +3126,7 @@ class Agent365Adapter(BasePlatformAdapter):
             sk = self._session_key_for(admission_event)
             admission_key = sk or f"agent365:{chat_id}"
             if not self._reserve_agent_turn_admission(admission_key):
-                return JSONResponse(
-                    {"status": "unavailable", "reason": "active_turns_full"},
-                    status_code=503,
-                )
+                return _retry({"status": "unavailable", "reason": "active_turns_full"})
 
             # Slice 19o — upsert into the durable registry. ``send()``,
             # ``send_typing()``, and ``send_image()`` all look up by
@@ -3082,19 +3144,14 @@ class Agent365Adapter(BasePlatformAdapter):
                     "inbound acked without dispatch: unroutable conversation reference type=%s",
                     str(activity.get("type") or ""),
                 )
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                return _ack({"status": "acked", "reason": "unroutable"})
 
             # L4 (#100): stamp the validated path so later decoupled mints
             # off this ref bind to it, not the body.
             ref.validated_path = validated_path
             reservation = await self._reserve_registry_mutation()
             if reservation is None:
-                if delivery_id is not None:
-                    self._idempotency_cache.forget(delivery_id)
-                return JSONResponse(
-                    {"status": "unavailable", "reason": "persistence_handoff"},
-                    status_code=503,
-                )
+                return _retry({"status": "unavailable", "reason": "persistence_handoff"})
             try:
                 # Check the durable registry before recording this inbound.
                 first_inbound_for_conversation = ref.conversation_id not in self._conversations
@@ -3129,6 +3186,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 self._enforce_registry_cap(ref.conversation_id)
             except BaseException:
                 _complete_persist_mutation(reservation[0], reservation[1])
+                if delivery_reservation is not None:
+                    self._release_inbound_delivery(delivery_reservation)
                 raise
             await self._persist_conversations(reservation)
 
@@ -3137,7 +3196,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 request_generation,
                 request_chat_generation,
             ):
-                return JSONResponse({"status": "acked", "reason": "lifecycle_changed"})
+                return _ack({"status": "acked", "reason": "lifecycle_changed"})
 
             # Build event + dispatch through Hermes' loop.
             # #76 — download any inbound attachments (images/files) into the
@@ -3151,6 +3210,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 )
             except BaseException:
                 self._release_media_paths(request_media_leases)
+                if delivery_reservation is not None:
+                    self._release_inbound_delivery(delivery_reservation)
                 raise
             if not self._inbound_lifecycle_is_current(
                 chat_id,
@@ -3158,7 +3219,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 request_chat_generation,
             ):
                 self._release_media_paths(request_media_leases)
-                return JSONResponse({"status": "acked", "reason": "lifecycle_changed"})
+                return _ack({"status": "acked", "reason": "lifecycle_changed"})
             try:
                 event = self._activity_to_event(
                     activity,
@@ -3168,6 +3229,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 event.source = admission_event.source
             except BaseException:
                 self._release_media_paths(request_media_leases)
+                if delivery_reservation is not None:
+                    self._release_inbound_delivery(delivery_reservation)
                 raise
             # M11 (#105): `handle_message` spawns the real turn as a base
             # background task and returns — the turn (incl. any approval/clarify
@@ -3193,7 +3256,7 @@ class Agent365Adapter(BasePlatformAdapter):
             ):
                 self._release_media_paths(request_media_leases)
                 self._release_agent_turn_admission(admission_key)
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                return _ack({"status": "acked", "reason": "unroutable"})
             activity_id = str(activity.get("id") or "")
             if activity_id:
                 admitted = self._ledger_record_for_message(activity_id, ref.conversation_id)
@@ -3215,6 +3278,8 @@ class Agent365Adapter(BasePlatformAdapter):
             try:
                 await self.handle_message(event)
             except BaseException:
+                if delivery_reservation is not None:
+                    self._release_inbound_delivery(delivery_reservation)
                 if sk is not None:
                     self._release_request_media_leases(sk, request_media_leases)
                 else:
@@ -3235,7 +3300,7 @@ class Agent365Adapter(BasePlatformAdapter):
             else:
                 self._release_media_paths(request_media_leases)
                 self._release_agent_turn_admission(admission_key)
-            return JSONResponse({"status": "dispatched"})
+            return _ack({"status": "dispatched"})
 
         return app
 

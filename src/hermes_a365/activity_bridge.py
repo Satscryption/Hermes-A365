@@ -2496,6 +2496,24 @@ class _IdempotencyCache:
     def record(self, delivery_id: str) -> _DeliveryRecord | None:
         return self.seen.get(self._key(delivery_id))
 
+    def completed_delivery(self, delivery_id: str, *, now: float | None = None) -> bool:
+        import time
+
+        cur = time.monotonic() if now is None else now
+        record = self.seen.get(self._key(delivery_id))
+        if record is None or cur >= record.inserted_at + self.ttl_seconds:
+            return False
+        return record.state not in {"received", "webhook_running"} and record.reply != "inflight"
+
+    def finish_plugin_delivery(
+        self, delivery_id: str, *, now: float | None = None, activity_type: str = ""
+    ) -> None:
+        claimed = self.claim(delivery_id, now=now, activity_type=activity_type)
+        if claimed == "new":
+            record = self.record(delivery_id)
+            if record is not None:
+                record.state = "plugin_received"
+
     def _release_result(self, record: _DeliveryRecord) -> None:
         self.result_bytes -= record.result_bytes
         record.result = None
