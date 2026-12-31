@@ -242,7 +242,7 @@ def test_plugin_readme_pins_busy_session_four_field_phrase() -> None:
     busy = _section_by_heading(text, "### Busy-session caveat")
     assert "same sender, conversation, tenant, and session" in busy
     assert (
-        ""
+        "can continue queuing turns when a live owner is proven for that busy session"
         in busy
     )
     assert "every origin, including the same sender, gets" in busy
@@ -275,7 +275,7 @@ def test_readme_known_limitations_invoke_and_busy() -> None:
 
     assert "#414" in limits
     assert (
-        ""
+        "queue another turn when a live owner is proven for that busy session"
         in limits
     )
     assert "origin_busy" in limits
@@ -468,7 +468,7 @@ def test_security_model_pins_busy_session_origin_admission() -> None:
     assert "While a Hermes session key is busy," in busy
     assert "new ordinary messages must present the same proven turn authority tuple" in busy
     assert (
-        ""
+        "as the work already holding that key when a live owner is proven for that key"
         in busy
     )
     assert "every origin, including the same sender, receives HTTP 503" in busy
