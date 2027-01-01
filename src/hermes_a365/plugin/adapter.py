@@ -85,7 +85,7 @@ import weakref
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextvars import ContextVar, Token
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, fields
 from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -325,7 +325,7 @@ class _InboundDeliveryAttempt:
     terminal_success: bool = False
     admission_key: str | None = None
     session_key: str | None = None
-    media_leases: set[Path] = field(default_factory=set)
+    media_leases: set[Path] | None = None
 
 
 _INBOUND_DELIVERY_ATTEMPT: ContextVar[_InboundDeliveryAttempt | None] = ContextVar(
@@ -2930,8 +2930,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 card_resp = await self._handle_card_action(
                     activity, card_action, authorized_sender_id=authorized_sender_id
                 )
-                if getattr(card_resp, "status_code", None) == 200:
-                    attempt.terminal_success = True
+                attempt.terminal_success = True
                 return card_resp
 
             # #79 — BF lifecycle activities (install add/remove,
@@ -3102,6 +3101,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     {"status": "unavailable", "reason": "active_turns_full"},
                     status_code=503,
                 )
+            attempt.admission_key = admission_key
 
             # Slice 19o — upsert into the durable registry. ``send()``,
             # ``send_typing()``, and ``send_image()`` all look up by
@@ -3223,7 +3223,6 @@ class Agent365Adapter(BasePlatformAdapter):
             # target underneath it.
             turn_guard = asyncio.Event()
             origin_key = sk if sk is not None else admission_key
-            attempt.admission_key = admission_key
             attempt.media_leases = request_media_leases
             attempt.session_key = sk
             if not self.admit_turn_authority(
@@ -3264,28 +3263,17 @@ class Agent365Adapter(BasePlatformAdapter):
             attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(attempt)
             try:
                 await self.handle_message(event)
-            except BaseException:
-                if sk is not None:
-                    self._release_request_media_leases(sk, request_media_leases)
-                else:
-                    self._release_media_paths(request_media_leases)
-                raise
             finally:
                 _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
                 _AGENT_TURN_LIFECYCLE.reset(turn_token)
             if sk is not None:
                 owner = getattr(self, "_session_tasks", {}).get(sk)
-                if isinstance(owner, asyncio.Task):
+                if isinstance(owner, asyncio.Task) and not owner.done():
                     self._note_session_task_chat(sk)
                     self._watch_agent_turn_owner(sk, turn_guard, owner)
+                    attempt.media_leases = None
                 elif sk not in getattr(self, "_active_sessions", {}):
                     self._agent_turn_guards.pop(sk, None)
-                    self._release_request_media_leases(sk, request_media_leases)
-                else:
-                    self._release_request_media_leases(sk, request_media_leases)
-            else:
-                self._release_media_paths(request_media_leases)
-                self._release_agent_turn_admission(admission_key)
             attempt.terminal_success = True
             return JSONResponse({"status": "dispatched"})
 
@@ -4720,6 +4708,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 return "inflight"
             if self._plugin_delivery_completed(delivery_id):
                 return "duplicate"
+            if current is None and len(self._unresolved_deliveries) >= cache.max_entries:
+                return "busy"
             now = time.monotonic()
             claimed = cache.claim(delivery_id, now=now, activity_type=activity_type)
             if claimed == "inflight":
@@ -4728,9 +4718,6 @@ class Agent365Adapter(BasePlatformAdapter):
                 return "busy"
             if claimed == "done":
                 return "duplicate"
-            record = cache.record(delivery_id)
-            if record is not None:
-                record.state = "plugin_received"
             self._unresolved_deliveries[delivery_id] = attempt
             attempt.delivery_id = delivery_id
             return "new"
@@ -4753,43 +4740,54 @@ class Agent365Adapter(BasePlatformAdapter):
 
     def _rollback_inbound_attempt(self, attempt: _InboundDeliveryAttempt) -> None:
         record = attempt.record
-        try:
-            if record is not None:
-                key = (record.conversation_id, record.message_id)
-                ledger_match = self._turn_authority_ledger.get(key) is record
-                if ledger_match and not self._turn_authority_record_is_live(record):
-                    self._turn_authority_ledger.pop(key, None)
-                    self._turn_authority_owners.pop(key, None)
-                    self._drop_coalesced_turn_authority_record(record)
-        finally:
-            try:
-                if attempt.admission_key:
-                    self._release_agent_turn_admission(attempt.admission_key)
-                if attempt.media_leases:
-                    if attempt.session_key:
-                        self._release_request_media_leases(
-                            attempt.session_key, attempt.media_leases
-                        )
+        if record is not None:
+            key = (record.conversation_id, record.message_id)
+            ledger_match = self._turn_authority_ledger.get(key) is record
+            if ledger_match and not self._turn_authority_record_is_live(record):
+                self._turn_authority_ledger.pop(key, None)
+                self._turn_authority_owners.pop(key, None)
+                self._drop_coalesced_turn_authority_record(record)
+
+    def _finish_inbound_delivery_reservation(self, attempt: _InboundDeliveryAttempt) -> None:
+        delivery_id = attempt.delivery_id
+        cache = self._idempotency_cache
+        if not delivery_id:
+            return
+        with self._delivery_reservation_lock:
+            if self._unresolved_deliveries.get(delivery_id) is not attempt:
+                return
+            if cache is not None and cache.max_entries > 0:
+                if attempt.host_entered or attempt.terminal_success:
+                    record = cache.record(delivery_id)
+                    if record is not None:
+                        cache.complete(delivery_id, record, reason="done")
                     else:
-                        self._release_media_paths(attempt.media_leases)
-            finally:
-                cache = self._idempotency_cache
-                delivery_id = attempt.delivery_id
-                if cache is not None and delivery_id:
-                    rec = cache.record(delivery_id)
-                    if rec is not None:
-                        cache.forget(delivery_id)
+                        cache.is_duplicate(delivery_id)
+                else:
+                    cache.forget(delivery_id)
+            self._unresolved_deliveries.pop(delivery_id, None)
 
     def _settle_inbound_attempt(self, attempt: _InboundDeliveryAttempt | None) -> None:
         if attempt is None:
             return
-        delivery_id = attempt.delivery_id
         try:
-            if attempt.host_entered or attempt.terminal_success:
-                return
-            self._rollback_inbound_attempt(attempt)
+            if not (attempt.host_entered or attempt.terminal_success):
+                self._rollback_inbound_attempt(attempt)
         finally:
-            self._release_inbound_delivery_token(delivery_id, attempt)
+            owner_task = asyncio.current_task()
+            if (
+                attempt.admission_key
+                and owner_task is not None
+                and self._agent_turn_admissions.get(attempt.admission_key) is owner_task
+            ):
+                self._agent_turn_admissions.pop(attempt.admission_key, None)
+            leases = attempt.media_leases
+            if leases:
+                if attempt.session_key:
+                    self._release_request_media_leases(attempt.session_key, leases)
+                else:
+                    self._release_media_paths(leases)
+            self._finish_inbound_delivery_reservation(attempt)
 
     def _turn_authority_claims_reply_to(self, record: TurnAuthorityRecord, reply_to: str) -> bool:
         anchor = str(reply_to or "").strip()
