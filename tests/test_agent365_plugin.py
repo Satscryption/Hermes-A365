@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import copy
 import hashlib
 import importlib
@@ -1915,20 +1916,494 @@ class TestInboundDeliveryAttemptPlumbing:
         await a.handle_message(_StubMessageEvent(text="direct", message_id="none"))
         assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
 
-    def test_post_leaves_inbound_attempt_contextvar_unset(
+    @staticmethod
+    def _settle_contextvar_probe(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> list[Any]:
+        reads: list[Any] = []
+        orig = adapter_mod.Agent365Adapter._settle_inbound_attempt
+
+        def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+            reads.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+            orig(self, attempt)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+        return reads
+
+    @pytest.mark.asyncio
+    async def test_post_leaves_inbound_attempt_contextvar_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        settle_reads = self._settle_contextvar_probe(monkeypatch)
+        body = _make_inbound()
+        headers = {"Authorization": "Bearer a.b.c"}
+        transport = ASGITransport(app=a.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post("/api/messages", json=body, headers=headers)
+        assert response.status_code == 200
+        assert settle_reads == [None]
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+        from fastapi.testclient import TestClient
+
+        orig_handle = _StubBasePlatformAdapter.handle_message
+
+        async def boom(self: Any, _event: Any) -> None:
+            raise RuntimeError("base failed")
+
+        a_exc = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        settle_reads_exc = self._settle_contextvar_probe(monkeypatch)
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom)
+        a_exc._http_client = MagicMock()
+        response_exc = TestClient(a_exc.build_app(), raise_server_exceptions=False).post(
+            "/api/messages",
+            json=body,
+            headers=headers,
+        )
+        assert response_exc.status_code == 500
+        assert settle_reads_exc == [None]
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", orig_handle)
+        a_cancel = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        settle_reads_cancel = self._settle_contextvar_probe(monkeypatch)
+        a_cancel._http_client = MagicMock()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def hold_first(self: Any, event: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                barrier.set()
+                await release.wait()
+            else:
+                await orig_handle(self, event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", hold_first)
+        transport = ASGITransport(app=a_cancel.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            post_task = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers),
+            )
+            await asyncio.wait_for(barrier.wait(), timeout=2)
+            post_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await post_task
+        release.set()
+        assert settle_reads_cancel == [None]
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+    @pytest.mark.asyncio
+    async def test_host_entry_child_task_inherits_no_delivery_attempt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        child_at_start: list[Any] = []
+        child_after_request: list[Any] = []
+        child_started = asyncio.Event()
+        orig_handle = _StubBasePlatformAdapter.handle_message
+
+        async def spawn_child(self: Any, event: Any) -> None:
+            async def child() -> None:
+                child_at_start.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+                child_started.set()
+                await asyncio.sleep(0)
+
+            child_task = asyncio.create_task(child())
+            await orig_handle(self, event)
+            await child_task
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", spawn_child)
+        transport = ASGITransport(app=a.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/api/messages",
+                json=_make_inbound(),
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+        assert response.status_code == 200
+        await asyncio.wait_for(child_started.wait(), timeout=2)
+        child_after_request.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+        assert child_at_start == [None]
+        assert child_after_request == [None]
+
+    def test_reaction_dispatch_sets_host_entered_on_request_attempt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        self._patch_jwt(monkeypatch)
+        attempts, _, _ = self._track_settlement(monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        inbound = _make_inbound(conv_id="conv-1", activity_id="user-act")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        a._http_client = MagicMock()
+        response = TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_reaction_activity(added=[{"type": "LIKE"}]),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert response.status_code == 200
+        assert attempts[0].host_entered is True
+
+    def test_reaction_record_only_leaves_host_entered_false(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         from fastapi.testclient import TestClient
 
         a = _make_adapter(monkeypatch)
         self._patch_jwt(monkeypatch)
+        attempts, _, _ = self._track_settlement(monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
         a._http_client = MagicMock()
-        TestClient(a.build_app()).post(
+        response = TestClient(a.build_app()).post(
             "/api/messages",
-            json=_make_inbound(),
+            json=_reaction_activity(added=[{"type": "LIKE"}]),
             headers={"Authorization": "Bearer a.b.c"},
         )
-        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+        assert response.status_code == 200
+        assert attempts[0].host_entered is False
+
+    def test_settlement_does_not_clear_inbound_attempt_record(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        attempts, _, records = self._track_settlement(monkeypatch)
+        a._http_client = MagicMock()
+        response = TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_make_inbound(activity_id="act-keep-record"),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert response.json()["status"] == "dispatched"
+        ledger = attempts[0].record
+        assert ledger is not None
+        assert records[0] is ledger
+        assert attempts[0].record is ledger
+
+    @pytest.mark.asyncio
+    async def test_delivery_attempt_guards_neutralised_fail_assertions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        orig_settle = adapter_mod.Agent365Adapter._settle_inbound_attempt
+        orig_handle_message = adapter_mod.Agent365Adapter.handle_message
+        orig_dispatch_reaction = adapter_mod.Agent365Adapter._dispatch_reaction_events
+        real_cv = adapter_mod._INBOUND_DELIVERY_ATTEMPT
+
+        class _SelectiveResetContext:
+            def __init__(self, inner: Any, *, skip_reset_at: int) -> None:
+                self._inner = inner
+                self._skip_reset_at = skip_reset_at
+                self._reset_count = 0
+
+            def get(self) -> Any:
+                return self._inner.get()
+
+            def set(self, value: Any) -> Any:
+                return self._inner.set(value)
+
+            def reset(self, token: Any) -> None:
+                self._reset_count += 1
+                if self._reset_count == self._skip_reset_at:
+                    return
+                self._inner.reset(token)
+
+        def install_selective_route_reset() -> _SelectiveResetContext:
+            proxy = _SelectiveResetContext(real_cv, skip_reset_at=2)
+            monkeypatch.setattr(adapter_mod, "_INBOUND_DELIVERY_ATTEMPT", proxy)
+            return proxy
+
+        async def leaky_handle_message_no_unbind(self: Any, event: Any) -> None:
+            record = self._event_turn_authority(event)
+            if record is None:
+                return
+            key = (record.conversation_id, record.message_id)
+            attempt = adapter_mod._INBOUND_DELIVERY_ATTEMPT.get()
+            try:
+                if attempt is not None:
+                    attempt.host_entered = True
+                await _StubBasePlatformAdapter.handle_message(self, event)
+            except BaseException:
+                self._release_turn_authority_owner(record)
+                raise
+            else:
+                if self._turn_authority_ledger.get(key) is not record:
+                    return
+                owner = self._session_tasks.get(record.session_key)
+                if owner is not None and not owner.done():
+                    self._own_turn_authority(record, owner)
+                else:
+                    self._release_turn_authority_owner(record)
+
+        async def leaky_handle_message_no_restore(self: Any, event: Any) -> None:
+            record = self._event_turn_authority(event)
+            if record is None:
+                return
+            key = (record.conversation_id, record.message_id)
+            attempt = adapter_mod._INBOUND_DELIVERY_ATTEMPT.get()
+            unbind_token = None
+            try:
+                if attempt is not None:
+                    attempt.host_entered = True
+                    unbind_token = adapter_mod._INBOUND_DELIVERY_ATTEMPT.set(None)
+                await _StubBasePlatformAdapter.handle_message(self, event)
+            except BaseException:
+                self._release_turn_authority_owner(record)
+                raise
+            else:
+                if self._turn_authority_ledger.get(key) is not record:
+                    return
+                owner = self._session_tasks.get(record.session_key)
+                if owner is not None and not owner.done():
+                    self._own_turn_authority(record, owner)
+                else:
+                    self._release_turn_authority_owner(record)
+            finally:
+                del unbind_token
+
+        async def dispatch_without_attempt_bind(
+            self: Any,
+            activity: dict[str, Any],
+            changes: list[tuple[str, str]],
+            *,
+            authorized_sender_id: str,
+            inbound_attempt: adapter_mod._InboundDeliveryAttempt | None = None,
+        ) -> None:
+            await orig_dispatch_reaction(
+                self,
+                activity,
+                changes,
+                authorized_sender_id=authorized_sender_id,
+                inbound_attempt=None,
+            )
+
+        def settle_clears_record(
+            self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None
+        ) -> None:
+            if attempt is not None:
+                attempt.record = None
+
+        async def run_post_settle_probe() -> list[Any]:
+            probe_reads: list[Any] = []
+
+            def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+                probe_reads.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+                orig_settle(self, attempt)
+
+            a = _make_adapter(monkeypatch)
+            TestInboundDeliveryAttemptPlumbing._patch_jwt(monkeypatch)
+            a._http_client = MagicMock()
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+            transport = ASGITransport(app=a.build_app())
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post(
+                    "/api/messages",
+                    json=_make_inbound(),
+                    headers={"Authorization": "Bearer a.b.c"},
+                )
+            return probe_reads
+
+        async def run_child_probe() -> list[Any]:
+            child_reads: list[Any] = []
+            child_started = asyncio.Event()
+            orig_stub = _StubBasePlatformAdapter.handle_message
+
+            async def spawn(self: Any, event: Any) -> None:
+                async def child() -> None:
+                    child_reads.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+                    child_started.set()
+
+                child_task = asyncio.create_task(child())
+                await orig_stub(self, event)
+                await child_task
+
+            monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", spawn)
+            a = _make_adapter(monkeypatch)
+            TestInboundDeliveryAttemptPlumbing._patch_jwt(monkeypatch)
+            a._http_client = MagicMock()
+            transport = ASGITransport(app=a.build_app())
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post(
+                    "/api/messages",
+                    json=_make_inbound(),
+                    headers={"Authorization": "Bearer a.b.c"},
+                )
+            await asyncio.wait_for(child_started.wait(), timeout=2)
+            return child_reads
+
+        async def run_after_handle_message_probe(impl: Any) -> Any:
+            after_host: list[Any] = []
+
+            async def wrap(self: Any, event: Any) -> None:
+                await impl(self, event)
+                after_host.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", wrap)
+            a = _make_adapter(monkeypatch)
+            TestInboundDeliveryAttemptPlumbing._patch_jwt(monkeypatch)
+            a._http_client = MagicMock()
+            transport = ASGITransport(app=a.build_app())
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post(
+                    "/api/messages",
+                    json=_make_inbound(),
+                    headers={"Authorization": "Bearer a.b.c"},
+                )
+            return after_host[0] if after_host else "missing"
+
+        def run_reaction_host_entered() -> bool:
+            settle_impl = adapter_mod.Agent365Adapter._settle_inbound_attempt
+            a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+            TestInboundDeliveryAttemptPlumbing._patch_jwt(monkeypatch)
+            attempts: list[adapter_mod._InboundDeliveryAttempt] = []
+
+            def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+                if attempt is not None:
+                    attempts.append(attempt)
+                settle_impl(self, attempt)
+
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+            a._remember_bot_reply("reply-1", conversation_id="conv-1")
+            inbound = _make_inbound(conv_id="conv-1", activity_id="user-act")
+            a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+            a._http_client = MagicMock()
+            from fastapi.testclient import TestClient
+
+            TestClient(a.build_app()).post(
+                "/api/messages",
+                json=_reaction_activity(added=[{"type": "LIKE"}]),
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            return bool(attempts) and attempts[0].host_entered
+
+        def run_record_preserved() -> bool:
+            settle_impl = adapter_mod.Agent365Adapter._settle_inbound_attempt
+            a = _make_adapter(monkeypatch)
+            TestInboundDeliveryAttemptPlumbing._patch_jwt(monkeypatch)
+            attempts: list[adapter_mod._InboundDeliveryAttempt] = []
+
+            def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+                if attempt is not None:
+                    attempts.append(attempt)
+                settle_impl(self, attempt)
+
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+            a._http_client = MagicMock()
+            from fastapi.testclient import TestClient
+
+            TestClient(a.build_app()).post(
+                "/api/messages",
+                json=_make_inbound(activity_id="act-guard"),
+                headers={"Authorization": "Bearer a.b.c"},
+            )
+            return bool(attempts) and attempts[0].record is not None
+
+        cases: list[tuple[str, str, Any, Any, Any]] = [
+            (
+                "route_contextvar_reset",
+                "cv_reset",
+                lambda: None,
+                run_post_settle_probe,
+                lambda v: v == [None],
+            ),
+            (
+                "handle_message_restore",
+                "handle_message",
+                lambda: monkeypatch.setattr(
+                    adapter_mod.Agent365Adapter,
+                    "handle_message",
+                    leaky_handle_message_no_restore,
+                ),
+                run_after_handle_message_probe,
+                lambda v: isinstance(v, adapter_mod._InboundDeliveryAttempt),
+            ),
+            (
+                "unbind_before_super",
+                "handle_message",
+                lambda: monkeypatch.setattr(
+                    adapter_mod.Agent365Adapter,
+                    "handle_message",
+                    leaky_handle_message_no_unbind,
+                ),
+                run_child_probe,
+                lambda v: v == [None],
+            ),
+            (
+                "reaction_path_attempt_bind",
+                "dispatch",
+                lambda: monkeypatch.setattr(
+                    adapter_mod.Agent365Adapter,
+                    "_dispatch_reaction_events",
+                    dispatch_without_attempt_bind,
+                ),
+                run_reaction_host_entered,
+                lambda v: v is True,
+            ),
+            (
+                "settlement_record_noop",
+                "settle",
+                lambda: monkeypatch.setattr(
+                    adapter_mod.Agent365Adapter, "_settle_inbound_attempt", settle_clears_record
+                ),
+                run_record_preserved,
+                lambda v: v is True,
+            ),
+        ]
+
+        for _name, kind, neutralise, probe, ok in cases:
+            if kind == "cv_reset":
+                install_selective_route_reset()
+                broken = await probe()
+                assert not ok(broken)
+                monkeypatch.setattr(
+                    adapter_mod,
+                    "_INBOUND_DELIVERY_ATTEMPT",
+                    contextvars.ContextVar("agent365_inbound_delivery_attempt", default=None),
+                )
+                fixed = await probe()
+                assert ok(fixed)
+                monkeypatch.setattr(adapter_mod, "_INBOUND_DELIVERY_ATTEMPT", real_cv)
+                continue
+
+            neutralise()
+            if _name == "handle_message_restore":
+                impl = adapter_mod.Agent365Adapter.handle_message
+                broken = await run_after_handle_message_probe(impl)
+            else:
+                broken = await probe() if asyncio.iscoroutinefunction(probe) else probe()
+            assert not ok(broken)
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", orig_settle)
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", orig_handle_message)
+            monkeypatch.setattr(
+                adapter_mod.Agent365Adapter, "_dispatch_reaction_events", orig_dispatch_reaction
+            )
+            monkeypatch.setattr(
+                _StubBasePlatformAdapter, "handle_message", _StubBasePlatformAdapter.handle_message
+            )
+            if _name == "handle_message_restore":
+                fixed = await run_after_handle_message_probe(orig_handle_message)
+            else:
+                fixed = await probe() if asyncio.iscoroutinefunction(probe) else probe()
+            assert ok(fixed)
 
 
 class TestMessagesRoutePathBDispatch:

@@ -2896,7 +2896,9 @@ class Agent365Adapter(BasePlatformAdapter):
             # conversation registry: a reaction is not a reply target.
             if str(activity.get("type") or "").casefold() == "messagereaction":
                 return await self._handle_message_reaction(
-                    activity, authorized_sender_id=authorized_sender_id
+                    activity,
+                    authorized_sender_id=authorized_sender_id,
+                    inbound_attempt=attempt,
                 )
 
             # #77 — a card Action.Submit arrives as a ``message`` with ``value``
@@ -4655,7 +4657,6 @@ class Agent365Adapter(BasePlatformAdapter):
     def _settle_inbound_attempt(self, attempt: _InboundDeliveryAttempt | None) -> None:
         if attempt is None:
             return
-        attempt.record = None
 
     def _turn_authority_claims_reply_to(self, record: TurnAuthorityRecord, reply_to: str) -> bool:
         anchor = str(reply_to or "").strip()
@@ -5121,12 +5122,11 @@ class Agent365Adapter(BasePlatformAdapter):
         if current is not None:
             self._turn_authority_owners[key] = current
         attempt = _INBOUND_DELIVERY_ATTEMPT.get()
-        attempt_var_token: Token | None = None
-        if attempt is not None:
-            attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(attempt)
+        unbind_token: Token | None = None
         try:
             if attempt is not None:
                 attempt.host_entered = True
+                unbind_token = _INBOUND_DELIVERY_ATTEMPT.set(None)
             await super().handle_message(event)
         except BaseException:
             self._release_turn_authority_owner(record)
@@ -5140,8 +5140,8 @@ class Agent365Adapter(BasePlatformAdapter):
             else:
                 self._release_turn_authority_owner(record)
         finally:
-            if attempt_var_token is not None:
-                _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
+            if unbind_token is not None:
+                _INBOUND_DELIVERY_ATTEMPT.reset(unbind_token)
 
     async def cancel_session_processing(self, session_key: str, **kwargs: Any) -> None:
         self._clear_session_pending_turn_state(session_key)
@@ -13176,7 +13176,11 @@ class Agent365Adapter(BasePlatformAdapter):
         return total
 
     async def _handle_message_reaction(
-        self, activity: dict[str, Any], *, authorized_sender_id: str
+        self,
+        activity: dict[str, Any],
+        *,
+        authorized_sender_id: str,
+        inbound_attempt: _InboundDeliveryAttempt | None = None,
     ) -> Any:
         """Record a Teams ``messageReaction`` and emit Hermes reaction events.
 
@@ -13233,7 +13237,12 @@ class Agent365Adapter(BasePlatformAdapter):
         if not applied:
             return JSONResponse({"status": "acked", "reason": "unrelated"})
         if self._reactions_dispatch_agent_turn:
-            await self._dispatch_reaction_events(activity, applied, authorized_sender_id=user_id)
+            await self._dispatch_reaction_events(
+                activity,
+                applied,
+                authorized_sender_id=user_id,
+                inbound_attempt=inbound_attempt,
+            )
         return JSONResponse({"status": "acked", "reactions": len(applied)})
 
     def _stored_reaction_changes(
@@ -13319,6 +13328,7 @@ class Agent365Adapter(BasePlatformAdapter):
         changes: list[tuple[str, str]],
         *,
         authorized_sender_id: str,
+        inbound_attempt: _InboundDeliveryAttempt | None = None,
     ) -> None:
         """Emit one Hermes reaction event per applied add/remove.
 
@@ -13388,11 +13398,16 @@ class Agent365Adapter(BasePlatformAdapter):
                     turn_guard,
                 )
             )
+            attempt_var_token: Token | None = None
             try:
+                if inbound_attempt is not None:
+                    attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(inbound_attempt)
                 await self.handle_message(event)
             except Exception:
                 logger.exception("agent365 messageReaction turn failed action=%s", action)
             finally:
+                if attempt_var_token is not None:
+                    _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
                 _AGENT_TURN_LIFECYCLE.reset(turn_token)
             if sk is None:
                 self._release_agent_turn_admission(admission_key)
