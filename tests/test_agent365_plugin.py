@@ -3426,6 +3426,104 @@ class TestDeliveryRetryOutcomes:
             assert dup.json()["status"] == "duplicate"
             a._handled_events.clear()
 
+    @pytest.mark.parametrize("retiring_set", ("registry", "active"))
+    def test_retiring_chat_refuses_reaction_without_handling(
+        self, monkeypatch: pytest.MonkeyPatch, retiring_set: str
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        conv = f"conv-retiring-react-{retiring_set}"
+        if retiring_set == "registry":
+            a._registry_evicting_chats.add(conv)
+        else:
+            a._retiring_chats.add(conv)
+        payload = _reaction_activity(conv_id=conv, activity_id=f"react-{retiring_set}")
+        response = client.post(
+            "/api/messages", json=payload, headers={"Authorization": "Bearer a.b.c"}
+        )
+        assert response.status_code == 200
+        assert response.json()["reason"] == "conversation_retiring"
+        assert a._handled_events == []
+
+    def test_retiring_registry_eviction_refuses_card_without_answer(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        conv = "conv-retiring-card"
+        a._registry_evicting_chats.add(conv)
+        body = _make_inbound(conv_id=conv, activity_id="act-card-retire", text="")
+        body["value"] = {
+            "hermes_kind": "exec_approval",
+            "capability": "missing",
+            "choice_id": "once",
+        }
+        response = client.post(
+            "/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"}
+        )
+        assert response.status_code == 200
+        assert response.json()["reason"] == "conversation_retiring"
+
+    def test_unauthorized_eligible_on_retiring_chat_stays_forbidden(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a._allow_all_users = False
+        a._allowed_users = ("allowed-only",)
+        client = self._client(a, monkeypatch)
+        conv = "conv-retiring-unauth"
+        a._retiring_chats.add(conv)
+        body = _make_inbound(conv_id=conv, activity_id="act-unauth-retire")
+        body["from"] = {"id": "denied-user"}
+        response = client.post(
+            "/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"}
+        )
+        assert response.status_code == 403
+        assert a._handled_events == []
+
+    @pytest.mark.parametrize(
+        ("retiring_set", "kind"),
+        [
+            ("registry", "missing_id"),
+            ("active", "empty"),
+            ("registry", "card"),
+            ("active", "lifecycle"),
+        ],
+    )
+    def test_non_eligible_retiring_traffic_stays_terminal_ack(
+        self, monkeypatch: pytest.MonkeyPatch, retiring_set: str, kind: str
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        conv = f"conv-retiring-{kind}-{retiring_set}"
+        if retiring_set == "registry":
+            a._registry_evicting_chats.add(conv)
+        else:
+            a._retiring_chats.add(conv)
+        headers = {"Authorization": "Bearer a.b.c"}
+        if kind == "lifecycle":
+            body = TestLifecycleCapture._lifecycle_body(
+                conv_id=conv,
+                id=f"life-{kind}",
+                type="installationUpdate",
+                action="add",
+            )
+            expected_reason = "lifecycle_changed"
+        else:
+            body = _make_inbound(conv_id=conv, activity_id=f"act-{kind}")
+            if kind == "missing_id":
+                del body["id"]
+            elif kind == "empty":
+                body["text"] = ""
+                body.pop("attachments", None)
+            elif kind == "card":
+                body["text"] = ""
+                body["value"] = {"hermes_kind": "exec_approval", "capability": "x"}
+            expected_reason = "conversation_retiring"
+        response = client.post("/api/messages", json=body, headers=headers)
+        assert response.status_code == 200
+        assert response.json()["reason"] == expected_reason
+
     def test_lifecycle_persistence_handoff_releases_delivery(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3465,13 +3563,13 @@ class TestDeliveryRetryOutcomes:
         self._patch_jwt(monkeypatch)
         orig_upsert = a._conversations.upsert
 
+        boom_calls = {"n": 0}
+
         def boom_once(ref: Any) -> None:
-            boom_once.calls += 1  # type: ignore[attr-defined]
-            if boom_once.calls == 1:  # type: ignore[attr-defined]
+            boom_calls["n"] += 1
+            if boom_calls["n"] == 1:
                 raise RuntimeError("upsert boom")
             orig_upsert(ref)
-
-        boom_once.calls = 0  # type: ignore[attr-defined]
         monkeypatch.setattr(a._conversations, "upsert", boom_once)
         body = TestLifecycleCapture._lifecycle_body(
             conv_id="conv-upsert-boom",
@@ -3506,6 +3604,8 @@ class TestDeliveryRetryOutcomes:
         assert not cache.completed_delivery("held", now=now + 3)
         record.state = "webhook_running"
         assert not cache.completed_delivery("held", now=now + 4)
+        record.reply = "held"
+        assert not cache.completed_delivery("held", now=now + 4.5)
         record.reply = "inflight"
         record.state = "done"
         assert not cache.completed_delivery("held", now=now + 5)
@@ -3713,6 +3813,131 @@ class TestDeliveryRetryOutcomes:
         monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
         ok = client.post("/api/messages", json=body, headers=headers)
         assert ok.json()["status"] == "dispatched"
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_lifecycle_changed_after_deferred_uninstall_backlog_full(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_CHAT_LIFECYCLE_GENERATIONS", 1)
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        conv = "conv-backlog-uninstall-msg"
+        ref = adapter_mod.ConversationRef.from_activity(_make_inbound(conv_id=conv))
+        assert ref is not None
+        a._conversations.upsert(ref)
+        a._chat_lifecycle_generation["conv-block"] = 1
+        a._chat_lifecycle_sequence = 1
+        a._active_sessions["session-block"] = asyncio.Event()
+        a._session_key_to_conv["session-block"] = "conv-block"
+        headers = {"Authorization": "Bearer a.b.c"}
+        client = TestLifecycleCapture._client(a, monkeypatch)
+        uninstall_resp = client.post(
+            "/api/messages",
+            json=TestLifecycleCapture._lifecycle_body(
+                conv_id=conv,
+                type="installationUpdate",
+                action="remove",
+            ),
+            headers=headers,
+        )
+        assert uninstall_resp.status_code == 503
+        assert uninstall_resp.json()["reason"] == "eviction_backlog_full"
+        assert conv in a._conversations
+        body = _make_inbound(conv_id=conv, activity_id="act-backlog-uninstall")
+        checks = {"n": 0}
+        orig = adapter_mod.Agent365Adapter._inbound_lifecycle_is_current
+
+        def fail_after_persist(
+            self: Any, chat_id: str, generation: int, chat_generation: int
+        ) -> bool:
+            checks["n"] += 1
+            if checks["n"] >= 2:
+                return False
+            return orig(self, chat_id, generation, chat_generation)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_inbound_lifecycle_is_current",
+            fail_after_persist,
+        )
+        stale = client.post("/api/messages", json=body, headers=headers)
+        assert stale.status_code == 503
+        assert stale.json()["reason"] == "lifecycle_changed"
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        assert not a._idempotency_cache.completed_delivery(delivery_id)
+        a._active_sessions.pop("session-block", None)
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
+        ok = client.post("/api/messages", json=body, headers=headers)
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_lifecycle_changed_after_uninstall_and_reinstall_stays_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        conv = "conv-uninstall-reinstall-msg"
+        ref = adapter_mod.ConversationRef.from_activity(_make_inbound(conv_id=conv))
+        assert ref is not None
+        a._conversations.upsert(ref)
+        client = TestLifecycleCapture._client(a, monkeypatch)
+        headers = {"Authorization": "Bearer a.b.c"}
+        removed = client.post(
+            "/api/messages",
+            json=TestLifecycleCapture._lifecycle_body(
+                conv_id=conv,
+                type="installationUpdate",
+                action="remove",
+            ),
+            headers=headers,
+        )
+        installed = client.post(
+            "/api/messages",
+            json=TestLifecycleCapture._lifecycle_body(
+                conv_id=conv,
+                id="install-after-remove",
+                type="installationUpdate",
+                action="add",
+            ),
+            headers=headers,
+        )
+        assert removed.status_code == 200
+        assert installed.status_code == 200
+        body = _make_inbound(conv_id=conv, activity_id="act-reinstall-race")
+        checks = {"n": 0}
+        orig = adapter_mod.Agent365Adapter._inbound_lifecycle_is_current
+
+        def fail_after_persist(
+            self: Any, chat_id: str, generation: int, chat_generation: int
+        ) -> bool:
+            checks["n"] += 1
+            if checks["n"] >= 2:
+                return False
+            return orig(self, chat_id, generation, chat_generation)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_inbound_lifecycle_is_current",
+            fail_after_persist,
+        )
+        stale = client.post("/api/messages", json=body, headers=headers)
+        assert stale.status_code == 503
+        assert stale.json()["reason"] == "lifecycle_changed"
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        assert not a._idempotency_cache.completed_delivery(delivery_id)
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
+        ok = client.post("/api/messages", json=body, headers=headers)
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert ok.status_code == 200
+        assert ok.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
+        assert dup.json()["status"] == "duplicate"
 
 
 class TestMessagesRoutePathBDispatch:
@@ -4419,6 +4644,7 @@ class TestLifecycleCapture:
 
         assert response.status_code == 200
         assert response.json()["reason"] == "lifecycle_changed"
+        assert "conv-retiring-control" not in a._conversations
         assert a._handled_events == []
 
     def test_deferred_uninstall_retry_is_not_deduplicated(
