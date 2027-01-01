@@ -2460,6 +2460,915 @@ class TestInboundDeliveryAttemptPlumbing:
             assert ok(fixed)
 
 
+class TestInboundDeliveryReservations:
+    @staticmethod
+    def _patch_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+
+    @staticmethod
+    def _client(a: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from fastapi.testclient import TestClient
+
+        TestInboundDeliveryReservations._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        return TestClient(a.build_app())
+
+    def test_inflight_retry_cannot_ack_failed_delivery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-inflight-retry")
+        headers = {"Authorization": "Bearer a.b.c"}
+        gate = threading.Event()
+        release = threading.Event()
+        prepare_calls = 0
+        orig_prepare = a._reserve_registry_mutation
+
+        async def hold_first_prepare(*args: Any, **kwargs: Any) -> Any:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                gate.set()
+                await asyncio.to_thread(release.wait, 30)
+                return None
+            return await orig_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(a, "_reserve_registry_mutation", hold_first_prepare)
+        first_response: list[Any] = []
+
+        def run_first() -> None:
+            first_response.append(client.post("/api/messages", json=body, headers=headers))
+
+        first = threading.Thread(target=run_first, daemon=True)
+        first.start()
+        assert gate.wait(timeout=5)
+        cache = a._idempotency_cache
+        assert cache is not None
+        bridge = adapter_mod._import_bridge()
+        held_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert held_id is not None
+        cache.forget(held_id)
+        replay = client.post("/api/messages", json=body, headers=headers)
+        assert replay.status_code == 503
+        assert replay.json()["reason"] == "delivery_inflight"
+        assert prepare_calls == 1
+        release.set()
+        first.join(timeout=10)
+        assert first_response
+        assert first_response[0].status_code == 503
+        assert first_response[0].json()["reason"] == "persistence_handoff"
+        monkeypatch.setattr(a, "_reserve_registry_mutation", orig_prepare)
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
+        again = client.post("/api/messages", json=body, headers=headers)
+        assert again.json()["status"] == "duplicate"
+
+    def test_active_turns_full_leaves_delivery_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: False)
+        body = _make_inbound(activity_id="act-turns-full")
+        first = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        assert first.status_code == 503
+        assert first.json()["reason"] == "active_turns_full"
+        assert a._unresolved_deliveries == {}
+        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: True)
+        retry = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        assert retry.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
+
+    def test_completed_delivery_lookup_preserves_cache_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch, idempotency_max_entries=3)
+        client = self._client(a, monkeypatch)
+        headers = {"Authorization": "Bearer a.b.c"}
+        keys_before: list[str] = []
+        for index in range(3):
+            body = _make_inbound(activity_id=f"act-order-{index}", conv_id=f"conv-o-{index}")
+            client.post("/api/messages", json=body, headers=headers)
+            keys_before = list(a._idempotency_cache.seen.keys())
+        replay = client.post(
+            "/api/messages",
+            json=_make_inbound(activity_id="act-order-0", conv_id="conv-o-0"),
+            headers=headers,
+        )
+        assert replay.json()["status"] == "duplicate"
+        assert list(a._idempotency_cache.seen.keys()) == keys_before
+
+    def test_unresolved_delivery_survives_completed_cache_pressure(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        a = _make_adapter(monkeypatch, idempotency_max_entries=2)
+        client = self._client(a, monkeypatch)
+        headers = {"Authorization": "Bearer a.b.c"}
+        cache = a._idempotency_cache
+        assert cache is not None
+        bridge = adapter_mod._import_bridge()
+        gate = threading.Event()
+        release = threading.Event()
+        prepare_calls = 0
+        orig_prepare = a._reserve_registry_mutation
+
+        async def hold_first_prepare(*args: Any, **kwargs: Any) -> Any:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                gate.set()
+                await asyncio.to_thread(release.wait, 30)
+                return None
+            return await orig_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(a, "_reserve_registry_mutation", hold_first_prepare)
+        held_body = _make_inbound(activity_id="act-pressure-held", conv_id="conv-pressure")
+        held_id = bridge._activity_delivery_id(held_body, validated_path="A", tenant_id=a.tenant_id)
+        assert held_id is not None
+
+        def complete(index: int) -> str:
+            body = _make_inbound(
+                activity_id=f"act-pressure-done-{index}",
+                conv_id=f"conv-pressure-done-{index}",
+            )
+            key = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+            assert key is not None
+            response = client.post("/api/messages", json=body, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["status"] == "dispatched"
+            record = cache.record(key)
+            assert record is not None
+            assert record.state == "done"
+            assert set(a._unresolved_deliveries) == {held_id}
+            return key
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(client.post, "/api/messages", json=held_body, headers=headers)
+            try:
+                assert gate.wait(timeout=5)
+                assert set(a._unresolved_deliveries) == {held_id}
+                token = a._unresolved_deliveries[held_id]
+                held = cache.record(held_id)
+                assert held is not None
+                initial_state = held.state
+
+                oldest = complete(1)
+                assert len(cache.seen) == cache.max_entries == 2
+                newest = complete(2)
+                assert newest != oldest
+                assert cache.record(held_id) is held
+                assert initial_state == held.state == "received"
+                assert cache.record(oldest) is None
+                assert a._unresolved_deliveries.get(held_id) is token
+
+                replay = client.post("/api/messages", json=held_body, headers=headers)
+                assert replay.status_code == 503
+                assert replay.json()["reason"] == "delivery_inflight"
+                assert prepare_calls == 3
+            finally:
+                release.set()
+            failed = first.result(timeout=10)
+        assert failed.status_code == 503
+        assert failed.json()["reason"] == "persistence_handoff"
+        assert not a._unresolved_deliveries
+        assert cache.record(held_id) is None
+        held_retry = client.post("/api/messages", json=held_body, headers=headers)
+        assert held_retry.status_code == 200
+        assert held_retry.json()["status"] == "dispatched"
+        dup = client.post("/api/messages", json=held_body, headers=headers)
+        assert dup.status_code == 200
+        assert dup.json()["status"] == "duplicate"
+        assert len(a._handled_events) == 3
+
+    def test_outstanding_token_budget_blocks_when_cache_accepts_claims(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch, idempotency_max_entries=3)
+        client = self._client(a, monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        headers = {"Authorization": "Bearer a.b.c"}
+        bodies = [
+            _make_inbound(activity_id=f"act-budget-{index}") for index in range(3)
+        ]
+        for body in bodies:
+            delivery_id = bridge._activity_delivery_id(
+                body, validated_path="A", tenant_id=a.tenant_id
+            )
+            assert delivery_id is not None
+            a._unresolved_deliveries[delivery_id] = adapter_mod._InboundDeliveryAttempt()
+        body_c = _make_inbound(activity_id="act-budget-c")
+        blocked = client.post("/api/messages", json=body_c, headers=headers)
+        assert blocked.status_code == 503
+        assert blocked.json()["reason"] == "delivery_inflight"
+
+    def test_same_delivery_id_map_guard_without_cache_claim(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        self._client(a, monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(activity_id="act-map-guard")
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        holder = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
+        a._unresolved_deliveries[delivery_id] = holder
+        fresh = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
+        assert (
+            a._reserve_inbound_delivery(delivery_id, fresh, activity_type="message") == "inflight"
+        )
+
+    def test_preparation_failure_releases_delivery_reservation(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        monkeypatch.setattr(a, "_reserve_registry_mutation", AsyncMock(return_value=None))
+        body = _make_inbound(activity_id="act-prep-fail")
+        resp = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        assert resp.status_code == 503
+        assert resp.json()["reason"] == "persistence_handoff"
+        assert a._unresolved_deliveries == {}
+
+    def test_pre_host_lookup_failure_retries_once_then_duplicate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        calls = 0
+        orig = adapter_mod.Agent365Adapter._event_turn_authority
+
+        def boom_once(self: Any, event: Any) -> Any:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("lookup boom")
+            return orig(self, event)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_event_turn_authority", boom_once)
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        body = _make_inbound(activity_id="act-lookup-fail")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        assert first.status_code == 500
+        assert len(a._handled_events) == 0
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 1
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+        assert not a._media_leases_by_session
+
+    def test_coalesced_attachment_failure_releases_and_retries(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        calls = 0
+        orig = adapter_mod.Agent365Adapter._attach_coalesced_turn_authority
+
+        def boom_once(self: Any, record: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("attach boom")
+            orig(self, record)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter, "_attach_coalesced_turn_authority", boom_once
+        )
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        body = _make_inbound(activity_id="act-attach-fail")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        assert first.status_code == 500
+        assert len(a._handled_events) == 0
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.json()["status"] == "dispatched"
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_live_owner_retains_ledger_row_on_dispatch_unavailable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        loop = asyncio.new_event_loop()
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-live-owner", conv_id="conv-live")
+        ref = adapter_mod.ConversationRef.from_activity(body)
+        assert ref is not None
+        a._conversations.upsert(ref)
+        a.admit_turn_authority(body, "live-sk", message_id="act-live-owner")
+        record = a._ledger_record_for_message("act-live-owner", "conv-live")
+        assert record is not None
+        owner = loop.create_task(asyncio.sleep(60))
+        a._turn_authority_owners[("conv-live", "act-live-owner")] = owner
+        resp = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        owner.cancel()
+        assert resp.status_code == 503
+        assert resp.json()["reason"] == "dispatch_unavailable"
+        assert a._turn_authority_ledger[("conv-live", "act-live-owner")] is record
+        loop.close()
+
+    def test_unrelated_session_owner_does_not_block_rollback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        body = _make_inbound(activity_id="act-rollback", conv_id="conv-rb")
+        other = _make_inbound(activity_id="act-other", conv_id="conv-rb")
+        ref = adapter_mod.ConversationRef.from_activity(body)
+        assert ref is not None
+        a._conversations.upsert(ref)
+        probe = a._activity_to_event(
+            body,
+            media=([], [], adapter_mod.MessageType.TEXT),
+            authorized_user_id="user-1",
+        )
+        real_sk = a._session_key_for(probe)
+        assert real_sk is not None
+        a.admit_turn_authority(other, real_sk, message_id="act-other")
+        other_rec = a._ledger_record_for_message("act-other", "conv-rb")
+        assert other_rec is not None
+        loop = asyncio.new_event_loop()
+        live = loop.create_task(asyncio.sleep(60))
+        a._session_tasks[real_sk] = live
+        a._turn_authority_owners[("conv-rb", "act-other")] = live
+        calls = 0
+        orig = adapter_mod.Agent365Adapter._attach_coalesced_turn_authority
+
+        def boom_once(self: Any, record: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError("attach")
+            orig(self, record)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter, "_attach_coalesced_turn_authority", boom_once
+        )
+        from fastapi.testclient import TestClient
+
+        client_exc = TestClient(a.build_app(), raise_server_exceptions=False)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        first = client_exc.post(
+            "/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"}
+        )
+        assert first.status_code == 500
+        assert a._ledger_record_for_message("act-rollback", "conv-rb") is None
+        assert a._ledger_record_for_message("act-other", "conv-rb") is other_rec
+        live.cancel()
+        loop.close()
+
+    @pytest.mark.asyncio
+    async def test_host_exception_then_retry_is_duplicate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        async def boom(self: Any, _event: Any) -> None:
+            raise RuntimeError("host boom")
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom)
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        transport = ASGITransport(app=a.build_app(), raise_app_exceptions=False)
+        body = _make_inbound(activity_id="act-host-exc")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/api/messages", json=body, headers=headers)
+            assert first.status_code == 500
+            second = await client.post("/api/messages", json=body, headers=headers)
+            assert second.status_code == 200
+            assert second.json()["status"] == "duplicate"
+
+    @pytest.mark.asyncio
+    async def test_cancellation_after_host_observation_then_duplicate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def hold(self: Any, event: Any) -> None:
+            nonlocal calls
+            calls += 1
+            barrier.set()
+            await release.wait()
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", hold)
+        transport = ASGITransport(app=a.build_app())
+        body = _make_inbound(activity_id="act-cancel-host")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            task = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers),
+            )
+            await asyncio.wait_for(barrier.wait(), timeout=5)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        release.set()
+        assert calls == 1
+        from fastapi.testclient import TestClient
+
+        retry = TestClient(a.build_app()).post(
+            "/api/messages", json=body, headers=headers
+        )
+        assert retry.status_code == 200
+        retry_body = retry.json()
+        assert retry_body["status"] == "duplicate"
+
+    def test_delivery_scope_retains_path_sender_recipient_and_type(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import threading
+
+        bridge = adapter_mod._import_bridge()
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        base = _make_inbound(activity_id="act-scope-base", conv_id="conv-scope")
+        variant = dict(base)
+        variant["recipient"] = dict(base["recipient"])
+        variant["recipient"]["id"] = "agent-2"
+        gate = threading.Event()
+        release = threading.Event()
+        prepare_calls = 0
+        orig_prepare = a._reserve_registry_mutation
+
+        async def hold_first_prepare(*args: Any, **kwargs: Any) -> Any:
+            nonlocal prepare_calls
+            prepare_calls += 1
+            if prepare_calls == 1:
+                gate.set()
+                await asyncio.to_thread(release.wait, 30)
+            return await orig_prepare(*args, **kwargs)
+
+        monkeypatch.setattr(a, "_reserve_registry_mutation", hold_first_prepare)
+        headers = {"Authorization": "Bearer a.b.c"}
+        worker = threading.Thread(
+            target=lambda: client.post("/api/messages", json=base, headers=headers),
+            daemon=True,
+        )
+        worker.start()
+        assert gate.wait(timeout=5)
+        overlap = client.post("/api/messages", json=base, headers=headers)
+        assert overlap.status_code == 503
+        assert overlap.json()["reason"] == "delivery_inflight"
+        different = client.post("/api/messages", json=variant, headers=headers)
+        assert different.status_code == 200
+        assert different.json()["status"] == "dispatched"
+        release.set()
+        worker.join(timeout=15)
+        assert prepare_calls >= 1
+        assert len(a._handled_events) == 2
+        key_base = bridge._activity_delivery_id(base, validated_path="A", tenant_id=a.tenant_id)
+        key_variant = bridge._activity_delivery_id(
+            variant, validated_path="A", tenant_id=a.tenant_id
+        )
+        assert key_base is not None and key_variant is not None
+        assert key_base != key_variant
+        dup_base = client.post("/api/messages", json=base, headers=headers)
+        assert dup_base.json()["status"] == "duplicate"
+        dup_variant = client.post("/api/messages", json=variant, headers=headers)
+        assert dup_variant.json()["status"] == "duplicate"
+        assert len(a._handled_events) == 2
+
+    def test_delivery_key_field_variations_are_distinct(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        bridge = adapter_mod._import_bridge()
+        tenant = "11111111-1111-1111-1111-111111111111"
+        base = _make_inbound(
+            activity_id="act-k", conv_id="conv-k", text="hello", path="A"
+        )
+        base_key = bridge._activity_delivery_id(base, validated_path="A", tenant_id=tenant)
+        assert base_key is not None
+        variants: list[dict[str, Any]] = []
+        v = dict(base)
+        v["id"] = "act-k2"
+        variants.append(v)
+        v = dict(base)
+        v["conversation"] = dict(base["conversation"])
+        v["conversation"]["id"] = "conv-k2"
+        variants.append(v)
+        v = dict(base)
+        v["recipient"] = dict(base["recipient"])
+        v["recipient"]["id"] = "agent-9"
+        variants.append(v)
+        v = dict(base)
+        v["type"] = "conversationUpdate"
+        variants.append(v)
+        for item in variants:
+            key = bridge._activity_delivery_id(item, validated_path="A", tenant_id=tenant)
+            assert key is not None
+            assert key != base_key
+
+    def test_stale_cleanup_token_does_not_remove_replacement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(activity_id="act-stale-tok")
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        stale = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
+        fresh = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
+        a._unresolved_deliveries[delivery_id] = fresh
+        assert delivery_id in a._unresolved_deliveries
+        a._finish_inbound_delivery_reservation(stale)
+        assert delivery_id in a._unresolved_deliveries
+        assert a._unresolved_deliveries[delivery_id] is fresh
+
+    def test_equal_replacement_record_not_removed_by_stale_rollback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        fields = dict(
+            user_id="u",
+            conversation_id="conv-repl",
+            tenant_id=a.tenant_id.lower(),
+            session_key="sk",
+            message_id="mid",
+            reply_activity={"id": "mid"},
+            adapter_id=id(a),
+        )
+        stale_record = adapter_mod.TurnAuthorityRecord(**fields)
+        replacement = adapter_mod.TurnAuthorityRecord(**fields)
+        a._turn_authority_ledger[("conv-repl", "mid")] = replacement
+        stale = adapter_mod._InboundDeliveryAttempt(record=stale_record)
+        a._rollback_inbound_attempt(stale)
+        assert a._ledger_record_for_message("mid", "conv-repl") is replacement
+
+    def test_completion_recorded_before_token_removed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        cache = a._idempotency_cache
+        assert cache is not None
+        orig_complete = cache.complete
+        observed: list[str] = []
+
+        def complete_while_token_installed(
+            delivery_id: str, record: Any, reason: str = "done"
+        ) -> None:
+            if a._unresolved_deliveries.get(delivery_id) is None:
+                observed.append("token_missing")
+            else:
+                observed.append("token_present")
+            orig_complete(delivery_id, record, reason=reason)
+
+        monkeypatch.setattr(cache, "complete", complete_while_token_installed)
+        body = _make_inbound(activity_id="act-claim-order")
+        resp = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        assert resp.json()["status"] == "dispatched"
+        assert observed == ["token_present"]
+        assert a._unresolved_deliveries == {}
+
+    def test_stale_settlement_cannot_forget_replacement_claim(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(activity_id="act-stale-forget")
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        stale = adapter_mod._InboundDeliveryAttempt()
+        assert (
+            a._reserve_inbound_delivery(delivery_id, stale, activity_type="message") == "new"
+        )
+        fresh = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
+        cache = a._idempotency_cache
+        assert cache is not None
+        a._unresolved_deliveries[delivery_id] = fresh
+        assert delivery_id in a._unresolved_deliveries
+        a._finish_inbound_delivery_reservation(stale)
+        assert delivery_id in a._unresolved_deliveries
+        assert a._unresolved_deliveries[delivery_id] is fresh
+        record = cache.record(delivery_id)
+        assert record is not None
+        assert record.state == "received"
+
+    @pytest.mark.asyncio
+    async def test_settlement_clears_matching_turn_admission(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        admission_key = "agent:main:agent365:dm:conv-admission"
+        owner = asyncio.current_task()
+        assert owner is not None
+        a._agent_turn_admissions[admission_key] = owner
+        attempt = adapter_mod._InboundDeliveryAttempt(admission_key=admission_key)
+        a._settle_inbound_attempt(attempt)
+        assert admission_key not in a._agent_turn_admissions
+
+    @pytest.mark.asyncio
+    async def test_terminal_settlement_releases_media_leases(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import tempfile
+
+        a = _make_adapter(monkeypatch)
+        self._client(a, monkeypatch)
+        released: list[set[Path]] = []
+        orig_release = adapter_mod.Agent365Adapter._release_media_paths
+
+        def capture_release(_self: Any, paths: set[Path]) -> None:
+            released.append(set(paths))
+            orig_release(paths)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_release_media_paths", capture_release)
+        media_file = Path(tempfile.mkstemp(suffix=".bin")[1])
+        attempt = adapter_mod._InboundDeliveryAttempt()
+        attempt.terminal_success = True
+        attempt.media_leases = {media_file}
+        a._settle_inbound_attempt(attempt)
+        assert released and media_file in released[0]
+
+    def test_terminal_ack_releases_request_admission_and_media(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import tempfile
+
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-term-release")
+        ref = adapter_mod.ConversationRef.from_activity(body)
+        assert ref is not None
+        a._conversations.upsert(ref)
+        released: list[set[Path]] = []
+        orig_release = adapter_mod.Agent365Adapter._release_media_paths
+
+        def capture_release(self: Any, paths: set[Path]) -> None:
+            released.append(set(paths))
+            orig_release(paths)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_release_media_paths", capture_release)
+        media_file = Path(tempfile.mkstemp(suffix=".bin")[1])
+
+        async def lease_media(
+            _activity: Any, *, validated_path: str, lease_paths: set[Path]
+        ) -> Any:
+            lease_paths.add(media_file)
+            return ([], [], adapter_mod.MessageType.TEXT)
+
+        monkeypatch.setattr(a, "_extract_inbound_media", lease_media)
+        monkeypatch.setattr(a, "admit_turn_authority", lambda *a, **k: False)
+        monkeypatch.setattr(a, "_ledger_record_for_message", lambda *a, **k: None)
+        resp = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
+        assert resp.json()["status"] == "acked"
+        assert a._agent_turn_admissions == {}
+        assert released and media_file in released[0]
+
+    @pytest.mark.asyncio
+    async def test_settlement_finishes_when_resource_release_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import tempfile
+
+        a = _make_adapter(monkeypatch)
+        self._client(a, monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(activity_id="act-release-boom")
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        media_file = Path(tempfile.mkstemp(suffix=".bin")[1])
+        attempt = adapter_mod._InboundDeliveryAttempt()
+        assert a._reserve_inbound_delivery(delivery_id, attempt, activity_type="message") == "new"
+        attempt.terminal_success = True
+        attempt.media_leases = {media_file}
+        attempt.admission_key = None
+
+        def boom_release(_self: Any, paths: set[Path]) -> None:
+            raise RuntimeError("release failed")
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_release_media_paths", boom_release)
+        with pytest.raises(RuntimeError, match="release failed"):
+            a._settle_inbound_attempt(attempt)
+        assert a._unresolved_deliveries == {}
+        assert a._plugin_delivery_completed(delivery_id)
+        replay = self._client(a, monkeypatch).post(
+            "/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"}
+        )
+        assert replay.json()["status"] == "duplicate"
+
+    @pytest.mark.asyncio
+    async def test_card_forbidden_response_replays_as_duplicate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        value = {
+            "hermes_kind": "exec_approval",
+            "capability": "missing-cap",
+            "request_id": "req-403",
+        }
+        body = _make_inbound(activity_id="act-card-403", text="")
+        body["value"] = value
+        body["from"] = {"id": "owner@example.com", "userPrincipalName": "owner@example.com"}
+        transport = ASGITransport(app=a.build_app())
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/api/messages", json=body, headers=headers)
+            assert first.status_code == 403
+            assert first.json()["status"] == "card_action_rejected"
+            second = await client.post("/api/messages", json=body, headers=headers)
+        assert second.status_code == 200
+        assert second.json()["status"] == "duplicate"
+
+    def test_cancellation_before_host_acceptance_stays_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        attach_calls = 0
+        orig_attach = adapter_mod.Agent365Adapter._attach_coalesced_turn_authority
+
+        def cancel_before_host(self: Any, record: Any) -> None:
+            nonlocal attach_calls
+            attach_calls += 1
+            if attach_calls == 1:
+                raise asyncio.CancelledError()
+            orig_attach(self, record)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_attach_coalesced_turn_authority",
+            cancel_before_host,
+        )
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        body = _make_inbound(activity_id="act-pre-host-cancel")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        assert first.status_code == 500
+        assert attach_calls == 1
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.status_code == 200
+        assert retry.json()["status"] == "dispatched"
+
+    def test_post_host_registry_failure_still_completes_delivery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+
+        async def boom_after_host(self: Any, event: Any) -> None:
+            self._handled_events.append(event)
+            raise RuntimeError("bookkeeping boom")
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom_after_host)
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        body = _make_inbound(activity_id="act-post-host-book")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        assert first.status_code == 500
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.status_code == 200
+        assert retry.json()["status"] == "duplicate"
+
+    @pytest.mark.asyncio
+    async def test_reusable_asgi_transport_replays_completed_delivery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        app = a.build_app()
+        transport = ASGITransport(app=app)
+        body = _make_inbound(activity_id="act-asgi-reuse")
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = await client.post("/api/messages", json=body, headers=headers)
+            assert first.json()["status"] == "dispatched"
+            second = await client.post("/api/messages", json=body, headers=headers)
+            assert second.json()["status"] == "duplicate"
+
+    def test_rebuilt_app_honours_completed_delivery_cache(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-rebuild")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        assert first.json()["status"] == "dispatched"
+        assert a._idempotency_cache is not None
+        client2 = self._client(a, monkeypatch)
+        replay = client2.post("/api/messages", json=body, headers=headers)
+        assert replay.json()["status"] == "duplicate"
+
+    def test_missing_activity_id_is_not_deduped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-drop-id")
+        headers = {"Authorization": "Bearer a.b.c"}
+        del body["id"]
+        first = client.post("/api/messages", json=body, headers=headers)
+        second = client.post("/api/messages", json=body, headers=headers)
+        assert first.json()["status"] == "acked"
+        assert second.json()["status"] == "acked"
+        assert a._unresolved_deliveries == {}
+
+    def test_invoke_activity_bypasses_delivery_dedupe(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-invoke-dedupe", conv_id="conv-invoke-dedupe")
+        body["type"] = "invoke"
+        body["name"] = "task/fetch"
+        body["value"] = {"commandId": "invoke-dedupe"}
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        second = client.post("/api/messages", json=body, headers=headers)
+        assert first.status_code == 200
+        assert second.status_code == 200
+        first_body = first.json()
+        second_body = second.json()
+        assert first_body.get("task", {}).get("type") == "continue"
+        assert second_body.get("task", {}).get("type") == "continue"
+        assert first_body.get("status") != "duplicate"
+        assert second_body.get("status") != "duplicate"
+
+    @pytest.mark.asyncio
+    async def test_slow_fixture_teardown_still_releases_resources(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+
+        async def slow_handle(self: Any, event: Any) -> None:
+            await asyncio.sleep(0.2)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", slow_handle)
+        probe = _make_inbound(activity_id="act-slow-teardown")
+        admission = a._activity_to_event(
+            probe,
+            media=([], [], adapter_mod.MessageType.TEXT),
+            authorized_user_id="user-1",
+        )
+        admission_key = a._session_key_for(admission) or "agent365:conv-1"
+        transport = ASGITransport(app=a.build_app())
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            await client.post("/api/messages", json=probe, headers=headers)
+        await asyncio.sleep(0.05)
+        assert admission_key not in a._agent_turn_admissions
+
+    def test_disabled_dedupe_skips_reservation_map(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch, idempotency_max_entries=0)
+        client = self._client(a, monkeypatch)
+        body = _make_inbound(activity_id="act-nodedupe")
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=body, headers=headers)
+        second = client.post("/api/messages", json=body, headers=headers)
+        assert first.json()["status"] == "dispatched"
+        assert second.json()["status"] == "dispatched"
+        assert len(a._handled_events) == 2
+
 class TestMessagesRoutePathBDispatch:
     """#34 — route handler peeks the unverified ``iss`` claim and
     dispatches to ``validate_inbound_jwt_bf`` for Path B (classic Bot
