@@ -4722,15 +4722,6 @@ class Agent365Adapter(BasePlatformAdapter):
             attempt.delivery_id = delivery_id
             return "new"
 
-    def _release_inbound_delivery_token(
-        self, delivery_id: str | None, attempt: _InboundDeliveryAttempt
-    ) -> None:
-        if not delivery_id:
-            return
-        with self._delivery_reservation_lock:
-            if self._unresolved_deliveries.get(delivery_id) is attempt:
-                self._unresolved_deliveries.pop(delivery_id, None)
-
     def _turn_authority_record_is_live(self, record: TurnAuthorityRecord) -> bool:
         key = (record.conversation_id, record.message_id)
         if self._turn_authority_ledger.get(key) is not record:
@@ -4774,20 +4765,22 @@ class Agent365Adapter(BasePlatformAdapter):
             if not (attempt.host_entered or attempt.terminal_success):
                 self._rollback_inbound_attempt(attempt)
         finally:
-            owner_task = asyncio.current_task()
-            if (
-                attempt.admission_key
-                and owner_task is not None
-                and self._agent_turn_admissions.get(attempt.admission_key) is owner_task
-            ):
-                self._agent_turn_admissions.pop(attempt.admission_key, None)
-            leases = attempt.media_leases
-            if leases:
-                if attempt.session_key:
-                    self._release_request_media_leases(attempt.session_key, leases)
-                else:
-                    self._release_media_paths(leases)
-            self._finish_inbound_delivery_reservation(attempt)
+            try:
+                owner_task = asyncio.current_task()
+                if (
+                    attempt.admission_key
+                    and owner_task is not None
+                    and self._agent_turn_admissions.get(attempt.admission_key) is owner_task
+                ):
+                    self._agent_turn_admissions.pop(attempt.admission_key, None)
+                leases = attempt.media_leases
+                if leases:
+                    if attempt.session_key:
+                        self._release_request_media_leases(attempt.session_key, leases)
+                    else:
+                        self._release_media_paths(leases)
+            finally:
+                self._finish_inbound_delivery_reservation(attempt)
 
     def _turn_authority_claims_reply_to(self, record: TurnAuthorityRecord, reply_to: str) -> bool:
         anchor = str(reply_to or "").strip()
