@@ -2686,7 +2686,7 @@ class TestInboundDeliveryReservations:
         a._unresolved_deliveries[delivery_id] = holder
         fresh = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
         assert (
-            a._reserve_inbound_delivery(delivery_id, fresh, activity_type="message") == "inflight"
+            a._begin_inbound_delivery(delivery_id, fresh, activity_type="message") == "inflight"
         )
 
     def test_preparation_failure_releases_delivery_reservation(
@@ -3060,7 +3060,7 @@ class TestInboundDeliveryReservations:
         assert delivery_id is not None
         stale = adapter_mod._InboundDeliveryAttempt()
         assert (
-            a._reserve_inbound_delivery(delivery_id, stale, activity_type="message") == "new"
+            a._begin_inbound_delivery(delivery_id, stale, activity_type="message") == "new"
         )
         fresh = adapter_mod._InboundDeliveryAttempt(delivery_id=delivery_id)
         cache = a._idempotency_cache
@@ -3159,7 +3159,7 @@ class TestInboundDeliveryReservations:
         assert delivery_id is not None
         media_file = Path(tempfile.mkstemp(suffix=".bin")[1])
         attempt = adapter_mod._InboundDeliveryAttempt()
-        assert a._reserve_inbound_delivery(delivery_id, attempt, activity_type="message") == "new"
+        assert a._begin_inbound_delivery(delivery_id, attempt, activity_type="message") == "new"
         attempt.terminal_success = True
         attempt.media_leases = {media_file}
         attempt.admission_key = None
@@ -3171,7 +3171,7 @@ class TestInboundDeliveryReservations:
         with pytest.raises(RuntimeError, match="release failed"):
             a._settle_inbound_attempt(attempt)
         assert a._unresolved_deliveries == {}
-        assert a._plugin_delivery_completed(delivery_id)
+        assert a._idempotency_cache.completed_delivery(delivery_id)
         replay = self._client(a, monkeypatch).post(
             "/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"}
         )
@@ -3368,6 +3368,352 @@ class TestInboundDeliveryReservations:
         assert first.json()["status"] == "dispatched"
         assert second.json()["status"] == "dispatched"
         assert len(a._handled_events) == 2
+
+
+class TestDeliveryRetryOutcomes:
+    @staticmethod
+    def _patch_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+
+    @staticmethod
+    def _client(a: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from fastapi.testclient import TestClient
+
+        TestDeliveryRetryOutcomes._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        return TestClient(a.build_app())
+
+    def test_eligible_retiring_turn_remains_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        for retiring_set, conv in (
+            ("registry", "conv-retiring-registry"),
+            ("active", "conv-retiring-active"),
+        ):
+            a = _make_adapter(monkeypatch)
+            client = self._client(a, monkeypatch)
+            if retiring_set == "registry":
+                a._registry_evicting_chats.add(conv)
+            else:
+                a._retiring_chats.add(conv)
+            body = _make_inbound(conv_id=conv, activity_id=f"act-{conv}")
+            headers = {"Authorization": "Bearer a.b.c"}
+            refused = client.post("/api/messages", json=body, headers=headers)
+            assert refused.status_code == 503
+            assert refused.json()["reason"] == "conversation_retiring"
+            assert a._handled_events == []
+            cache = a._idempotency_cache
+            assert cache is not None
+            delivery_id = adapter_mod._import_bridge()._activity_delivery_id(
+                body, validated_path="A", tenant_id=a.tenant_id
+            )
+            assert delivery_id is not None
+            record = cache.record(delivery_id)
+            if record is not None:
+                assert record.state == "received"
+            a._registry_evicting_chats.discard(conv)
+            a._retiring_chats.discard(conv)
+            retry = client.post("/api/messages", json=body, headers=headers)
+            assert retry.status_code == 200
+            assert retry.json()["status"] == "dispatched"
+            assert len(a._handled_events) == 1
+            dup = client.post("/api/messages", json=body, headers=headers)
+            assert dup.json()["status"] == "duplicate"
+            a._handled_events.clear()
+
+    def test_lifecycle_persistence_handoff_releases_delivery(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = TestInboundDeliveryReservations._client(a, monkeypatch)
+        monkeypatch.setattr(a, "_reserve_registry_mutation", AsyncMock(return_value=None))
+        body = TestLifecycleCapture._lifecycle_body(
+            conv_id="conv-life-handoff",
+            id="install-handoff",
+            type="installationUpdate",
+            action="add",
+        )
+        headers = {"Authorization": "Bearer a.b.c"}
+        refused = client.post("/api/messages", json=body, headers=headers)
+        assert refused.status_code == 503, refused.json()
+        assert refused.json()["reason"] == "persistence_handoff"
+        assert a._unresolved_deliveries == {}
+        cache = a._idempotency_cache
+        assert cache is not None
+        delivery_id = adapter_mod._import_bridge()._activity_delivery_id(
+            body, validated_path="A", tenant_id=a.tenant_id
+        )
+        assert delivery_id is not None
+        assert not cache.completed_delivery(delivery_id)
+        assert "conv-life-handoff" not in a._conversations
+        monkeypatch.delattr(a, "_reserve_registry_mutation", raising=False)
+        ack = client.post("/api/messages", json=body, headers=headers)
+        assert ack.status_code == 200
+        assert ack.json()["lifecycle"] == "upsert"
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_lifecycle_upsert_exception_leaves_delivery_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        orig_upsert = a._conversations.upsert
+
+        def boom_once(ref: Any) -> None:
+            boom_once.calls += 1  # type: ignore[attr-defined]
+            if boom_once.calls == 1:  # type: ignore[attr-defined]
+                raise RuntimeError("upsert boom")
+            orig_upsert(ref)
+
+        boom_once.calls = 0  # type: ignore[attr-defined]
+        monkeypatch.setattr(a._conversations, "upsert", boom_once)
+        body = TestLifecycleCapture._lifecycle_body(
+            conv_id="conv-upsert-boom",
+            type="installationUpdate",
+            action="add",
+        )
+        headers = {"Authorization": "Bearer a.b.c"}
+        from fastapi.testclient import TestClient
+
+        a._http_client = MagicMock()
+        failing = TestClient(a.build_app(), raise_server_exceptions=False)
+        boom = failing.post("/api/messages", json=body, headers=headers)
+        assert boom.status_code == 500
+        assert a._unresolved_deliveries == {}
+        monkeypatch.setattr(a._conversations, "upsert", orig_upsert)
+        ok = failing.post("/api/messages", json=body, headers=headers)
+        assert ok.json()["lifecycle"] == "upsert"
+        assert ok.json()["status"] == "acked"
+
+    def test_completed_lookup_excludes_transition_states(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cache = adapter_mod._import_bridge()._IdempotencyCache(ttl_seconds=3600.0)
+        now = 1000.0
+        assert cache.claim("held", now=now, activity_type="message") == "new"
+        record = cache.record("held")
+        assert record is not None
+        assert not cache.completed_delivery("held", now=now + 1)
+        record.state = "plugin_received"
+        assert cache.completed_delivery("held", now=now + 2)
+        record.state = "received"
+        assert not cache.completed_delivery("held", now=now + 3)
+        record.state = "webhook_running"
+        assert not cache.completed_delivery("held", now=now + 4)
+        record.reply = "inflight"
+        record.state = "done"
+        assert not cache.completed_delivery("held", now=now + 5)
+        assert cache.completed_delivery("missing", now=now + 6) is False
+        record.reply = "held"
+        record.state = "done"
+        assert cache.completed_delivery("held", now=now + 3600.0) is False
+        assert cache.completed_delivery("held", now=now + 3599.0)
+
+    def test_completed_lookup_read_only_preserves_order(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch, idempotency_max_entries=3)
+        client = self._client(a, monkeypatch)
+        headers = {"Authorization": "Bearer a.b.c"}
+        keys: list[str] = []
+        for index in range(3):
+            body = _make_inbound(activity_id=f"act-ro-{index}", conv_id=f"conv-ro-{index}")
+            client.post("/api/messages", json=body, headers=headers)
+            keys = list(a._idempotency_cache.seen.keys())
+        probe = _make_inbound(activity_id="act-ro-0", conv_id="conv-ro-0")
+        before = list(a._idempotency_cache.seen.keys())
+        delivery_id = adapter_mod._import_bridge()._activity_delivery_id(
+            probe, validated_path="A", tenant_id=a.tenant_id
+        )
+        assert delivery_id is not None
+        assert a._idempotency_cache.completed_delivery(delivery_id)
+        assert list(a._idempotency_cache.seen.keys()) == before == keys
+
+    def test_begin_delivery_with_outstanding_token_blocks_replacement(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(activity_id="act-out-token")
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        holder = adapter_mod._InboundDeliveryAttempt()
+        assert a._begin_inbound_delivery(delivery_id, holder, activity_type="message") == "new"
+        fresh = adapter_mod._InboundDeliveryAttempt()
+        assert a._begin_inbound_delivery(delivery_id, fresh, activity_type="message") == "inflight"
+
+    def test_finish_plugin_delivery_preserves_activity_type_on_reclaim(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        cache = adapter_mod._import_bridge()._IdempotencyCache(ttl_seconds=3600.0)
+        cache.claim("typed-delivery", activity_type="message")
+        cache.forget("typed-delivery")
+        cache.finish_plugin_delivery("typed-delivery", activity_type="messageReaction")
+        record = cache.record("typed-delivery")
+        assert record is not None
+        assert record.activity_type == "messageReaction"
+        assert cache.completed_delivery("typed-delivery")
+
+    def test_plugin_reservation_activity_type_survives_expired_row_completion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        a.build_app()
+        body = _make_inbound(activity_id="act-type-survive", text="")
+        body["type"] = "messageReaction"
+        delivery_id = adapter_mod._import_bridge()._activity_delivery_id(
+            body, validated_path="A", tenant_id=a.tenant_id
+        )
+        assert delivery_id is not None
+        attempt = adapter_mod._InboundDeliveryAttempt()
+        assert (
+            a._begin_inbound_delivery(
+                delivery_id,
+                attempt,
+                activity_type=str(body.get("type") or ""),
+            )
+            == "new"
+        )
+        assert attempt.activity_type == "messageReaction"
+        cache = a._idempotency_cache
+        assert cache is not None
+        cache.forget(delivery_id)
+        attempt.terminal_success = True
+        a._finish_inbound_delivery_reservation(attempt)
+        record = cache.record(delivery_id)
+        assert record is not None
+        assert record.activity_type == "messageReaction"
+        assert cache.completed_delivery(delivery_id)
+
+    def test_reaction_success_replay_is_duplicate(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        inbound = _make_inbound(conv_id="conv-1", activity_id="user-act")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        payload = _reaction_activity(added=[{"type": "LIKE"}])
+        headers = {"Authorization": "Bearer a.b.c"}
+        first = client.post("/api/messages", json=payload, headers=headers)
+        second = client.post("/api/messages", json=payload, headers=headers)
+        assert first.status_code == 200
+        assert second.json()["status"] == "duplicate"
+
+    def test_lifecycle_changed_after_persist_refuses_without_completion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(conv_id="conv-late-persist", activity_id="act-late-persist")
+        headers = {"Authorization": "Bearer a.b.c"}
+        checks = {"n": 0}
+        orig = adapter_mod.Agent365Adapter._inbound_lifecycle_is_current
+
+        def fail_after_persist(
+            self: Any, chat_id: str, generation: int, chat_generation: int
+        ) -> bool:
+            checks["n"] += 1
+            if checks["n"] >= 2:
+                return False
+            return orig(self, chat_id, generation, chat_generation)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_inbound_lifecycle_is_current",
+            fail_after_persist,
+        )
+        stale = client.post("/api/messages", json=body, headers=headers)
+        assert stale.status_code == 503
+        assert stale.json()["reason"] == "lifecycle_changed"
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        assert not a._idempotency_cache.completed_delivery(delivery_id)
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.json()["status"] == "dispatched"
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_lifecycle_changed_after_media_refuses_without_completion(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        bridge = adapter_mod._import_bridge()
+        body = _make_inbound(conv_id="conv-late-media", activity_id="act-late-media")
+        headers = {"Authorization": "Bearer a.b.c"}
+        checks = {"n": 0}
+        orig = adapter_mod.Agent365Adapter._inbound_lifecycle_is_current
+
+        def fail_after_media(
+            self: Any, chat_id: str, generation: int, chat_generation: int
+        ) -> bool:
+            checks["n"] += 1
+            if checks["n"] >= 3:
+                return False
+            return orig(self, chat_id, generation, chat_generation)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_inbound_lifecycle_is_current",
+            fail_after_media,
+        )
+        stale = client.post("/api/messages", json=body, headers=headers)
+        assert stale.status_code == 503
+        assert stale.json()["reason"] == "lifecycle_changed"
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        assert not a._idempotency_cache.completed_delivery(delivery_id)
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
+        retry = client.post("/api/messages", json=body, headers=headers)
+        assert retry.json()["status"] == "dispatched"
+        dup = client.post("/api/messages", json=body, headers=headers)
+        assert dup.json()["status"] == "duplicate"
+
+    def test_lifecycle_changed_before_turn_preparation_stays_retryable(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        client = self._client(a, monkeypatch)
+        conv = "conv-pre-turn-life"
+        body = _make_inbound(conv_id=conv, activity_id="act-pre-turn")
+        headers = {"Authorization": "Bearer a.b.c"}
+        checks = {"n": 0}
+        orig = adapter_mod.Agent365Adapter._inbound_lifecycle_is_current
+
+        def stale_once(
+            self: Any, chat_id: str, generation: int, chat_generation: int
+        ) -> bool:
+            checks["n"] += 1
+            if checks["n"] >= 1:
+                return False
+            return orig(self, chat_id, generation, chat_generation)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter,
+            "_inbound_lifecycle_is_current",
+            stale_once,
+        )
+        refused = client.post("/api/messages", json=body, headers=headers)
+        assert refused.status_code == 503
+        assert refused.json()["reason"] == "lifecycle_changed"
+        bridge = adapter_mod._import_bridge()
+        delivery_id = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+        assert delivery_id is not None
+        assert not a._idempotency_cache.completed_delivery(delivery_id)
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_inbound_lifecycle_is_current", orig)
+        ok = client.post("/api/messages", json=body, headers=headers)
+        assert ok.json()["status"] == "dispatched"
+
 
 class TestMessagesRoutePathBDispatch:
     """#34 — route handler peeks the unverified ``iss`` claim and
@@ -4054,22 +4400,25 @@ class TestLifecycleCapture:
         assert "conv-over-active-cap" not in a._conversations
         assert a._handled_events == []
 
-    def test_retiring_chat_acks_without_upsert_or_dispatch(
+    def test_retiring_control_activity_still_acks_without_dispatch(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         a = _make_adapter(monkeypatch)
         client = self._client(a, monkeypatch)
-        a._registry_evicting_chats.add("conv-retiring-ingress")
+        a._registry_evicting_chats.add("conv-retiring-control")
 
         response = client.post(
             "/api/messages",
-            json=_make_inbound(conv_id="conv-retiring-ingress"),
+            json=self._lifecycle_body(
+                conv_id="conv-retiring-control",
+                type="installationUpdate",
+                action="add",
+            ),
             headers={"Authorization": "Bearer a.b.c"},
         )
 
         assert response.status_code == 200
-        assert response.json()["reason"] == "conversation_retiring"
-        assert "conv-retiring-ingress" not in a._conversations
+        assert response.json()["reason"] == "lifecycle_changed"
         assert a._handled_events == []
 
     def test_deferred_uninstall_retry_is_not_deduplicated(
@@ -6106,7 +6455,7 @@ class TestLifecycleCapture:
         assert churn_deferred is False
         assert "conv-jwt-race" in a._chat_lifecycle_generation
         assert stale.status_code == 503
-        assert stale.json()["reason"] == "lifecycle_changed"
+        assert stale.json()["reason"] == "conversation_retiring"
         assert "conv-jwt-race" not in a._conversations
         assert a._handled_events == []
 
