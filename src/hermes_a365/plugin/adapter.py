@@ -4774,7 +4774,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 ):
                     self._agent_turn_admissions.pop(attempt.admission_key, None)
                 leases = attempt.media_leases
-                if leases:
+                if leases is not None:
                     if attempt.session_key:
                         self._release_request_media_leases(attempt.session_key, leases)
                     else:

@@ -2571,6 +2571,7 @@ class TestInboundDeliveryReservations:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         import threading
+        from concurrent.futures import ThreadPoolExecutor
 
         a = _make_adapter(monkeypatch, idempotency_max_entries=2)
         client = self._client(a, monkeypatch)
@@ -2596,46 +2597,60 @@ class TestInboundDeliveryReservations:
         held_body = _make_inbound(activity_id="act-pressure-held", conv_id="conv-pressure")
         held_id = bridge._activity_delivery_id(held_body, validated_path="A", tenant_id=a.tenant_id)
         assert held_id is not None
-        worker = threading.Thread(
-            target=lambda: client.post(
-                "/api/messages", json=held_body, headers=headers
-            ),
-            daemon=True,
-        )
-        worker.start()
-        assert gate.wait(timeout=5)
-        assert len(a._unresolved_deliveries) == 1
-        held_pair = _make_inbound(
-            activity_id="act-pressure-held-2", conv_id="conv-pressure-two"
-        )
-        held_pair_id = bridge._activity_delivery_id(
-            held_pair, validated_path="A", tenant_id=a.tenant_id
-        )
-        assert held_pair_id is not None
-        a._unresolved_deliveries[held_pair_id] = adapter_mod._InboundDeliveryAttempt()
-        assert len(a._unresolved_deliveries) == 2
-        held_record = cache.record(held_id)
-        assert held_record is not None
-        assert held_record.state == "received"
-        for index in range(4):
-            complete_body = _make_inbound(
+
+        def complete(index: int) -> str:
+            body = _make_inbound(
                 activity_id=f"act-pressure-done-{index}",
                 conv_id=f"conv-pressure-done-{index}",
             )
-            client.post("/api/messages", json=complete_body, headers=headers)
-        held_after_pressure = cache.record(held_id)
-        assert held_after_pressure is not None
-        assert held_after_pressure.state == "received"
-        third = _make_inbound(activity_id="act-pressure-third", conv_id="conv-pressure-third")
-        blocked = client.post("/api/messages", json=third, headers=headers)
-        assert blocked.status_code == 503
-        assert blocked.json()["reason"] == "delivery_inflight"
-        release.set()
-        worker.join(timeout=10)
+            key = bridge._activity_delivery_id(body, validated_path="A", tenant_id=a.tenant_id)
+            assert key is not None
+            response = client.post("/api/messages", json=body, headers=headers)
+            assert response.status_code == 200
+            assert response.json()["status"] == "dispatched"
+            record = cache.record(key)
+            assert record is not None
+            assert record.state == "done"
+            assert set(a._unresolved_deliveries) == {held_id}
+            return key
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            first = pool.submit(client.post, "/api/messages", json=held_body, headers=headers)
+            try:
+                assert gate.wait(timeout=5)
+                assert set(a._unresolved_deliveries) == {held_id}
+                token = a._unresolved_deliveries[held_id]
+                held = cache.record(held_id)
+                assert held is not None
+                initial_state = held.state
+
+                oldest = complete(1)
+                assert len(cache.seen) == cache.max_entries == 2
+                newest = complete(2)
+                assert newest != oldest
+                assert cache.record(held_id) is held
+                assert initial_state == held.state == "received"
+                assert cache.record(oldest) is None
+                assert a._unresolved_deliveries.get(held_id) is token
+
+                replay = client.post("/api/messages", json=held_body, headers=headers)
+                assert replay.status_code == 503
+                assert replay.json()["reason"] == "delivery_inflight"
+                assert prepare_calls == 3
+            finally:
+                release.set()
+            failed = first.result(timeout=10)
+        assert failed.status_code == 503
+        assert failed.json()["reason"] == "persistence_handoff"
+        assert not a._unresolved_deliveries
+        assert cache.record(held_id) is None
         held_retry = client.post("/api/messages", json=held_body, headers=headers)
+        assert held_retry.status_code == 200
         assert held_retry.json()["status"] == "dispatched"
         dup = client.post("/api/messages", json=held_body, headers=headers)
+        assert dup.status_code == 200
         assert dup.json()["status"] == "duplicate"
+        assert len(a._handled_events) == 3
 
     def test_outstanding_token_budget_blocks_when_cache_accepts_claims(
         self, monkeypatch: pytest.MonkeyPatch
@@ -2716,6 +2731,7 @@ class TestInboundDeliveryReservations:
         assert len(a._handled_events) == 1
         dup = client.post("/api/messages", json=body, headers=headers)
         assert dup.json()["status"] == "duplicate"
+        assert not a._media_leases_by_session
 
     def test_coalesced_attachment_failure_releases_and_retries(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3273,9 +3289,7 @@ class TestInboundDeliveryReservations:
         first = client.post("/api/messages", json=body, headers=headers)
         assert first.json()["status"] == "dispatched"
         assert a._idempotency_cache is not None
-        seen = dict(a._idempotency_cache.seen)
         client2 = self._client(a, monkeypatch)
-        a._idempotency_cache.seen.update(seen)
         replay = client2.post("/api/messages", json=body, headers=headers)
         assert replay.json()["status"] == "duplicate"
 
