@@ -2099,6 +2099,60 @@ class TestInboundDeliveryAttemptPlumbing:
         assert attempts[0].record is ledger
 
     @pytest.mark.asyncio
+    async def test_handle_message_restores_request_attempt_after_host_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        real_handle = adapter_mod.Agent365Adapter.handle_message
+        body = _make_inbound()
+        headers = {"Authorization": "Bearer a.b.c"}
+
+        async def drive(*, base_raises: bool) -> tuple[Any, Any]:
+            attempts: list[adapter_mod._InboundDeliveryAttempt] = []
+            after_host: list[Any] = []
+            orig_settle = adapter_mod.Agent365Adapter._settle_inbound_attempt
+
+            def track_settle(
+                self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None
+            ) -> None:
+                if attempt is not None:
+                    attempts.append(attempt)
+                orig_settle(self, attempt)
+
+            async def spy_handle(self: Any, event: Any) -> None:
+                try:
+                    await real_handle(self, event)
+                finally:
+                    after_host.append(adapter_mod._INBOUND_DELIVERY_ATTEMPT.get())
+
+            monkeypatch.setattr(
+                adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track_settle
+            )
+            monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", spy_handle)
+            if base_raises:
+
+                async def boom(self: Any, _event: Any) -> None:
+                    raise RuntimeError("base failed")
+
+                monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom)
+            a = _make_adapter(monkeypatch)
+            self._patch_jwt(monkeypatch)
+            a._http_client = MagicMock()
+            transport = ASGITransport(
+                app=a.build_app(), raise_app_exceptions=not base_raises
+            )
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                response = await client.post("/api/messages", json=body, headers=headers)
+            assert response.status_code == (500 if base_raises else 200)
+            return attempts[0], after_host[0]
+
+        for base_raises in (False, True):
+            attempt, after = await drive(base_raises=base_raises)
+            assert after is attempt
+            assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+    @pytest.mark.asyncio
     async def test_delivery_attempt_guards_neutralised_fail_assertions(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
