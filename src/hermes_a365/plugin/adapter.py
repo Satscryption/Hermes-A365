@@ -317,6 +317,18 @@ class TurnAuthorityRecord:
     first_inbound_for_conversation: bool = False
 
 
+@dataclass(slots=True)
+class _InboundDeliveryAttempt:
+    record: TurnAuthorityRecord | None = None
+    host_entered: bool = False
+
+
+_INBOUND_DELIVERY_ATTEMPT: ContextVar[_InboundDeliveryAttempt | None] = ContextVar(
+    "agent365_inbound_delivery_attempt",
+    default=None,
+)
+
+
 class _UnboundTurnFrameType:
     __slots__ = ()
 
@@ -2565,10 +2577,10 @@ class Agent365Adapter(BasePlatformAdapter):
         async def healthz() -> dict[str, Any]:
             return {"ok": True}
 
-        @app.post("/api/messages")
-        async def messages(
-            activity: dict[str, Any] = Body(...),  # noqa: B008
-            authorization: str | None = Header(default=None),
+        async def _deliver(
+            activity: dict[str, Any],
+            authorization: str | None,
+            attempt: _InboundDeliveryAttempt,
         ) -> Any:
             if self._connect_failed:
                 return JSONResponse(
@@ -3190,6 +3202,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 message_id=str(getattr(event, "message_id", "") or activity.get("id") or ""),
                 authorized_user_id=authorized_sender_id,
                 first_inbound_for_conversation=first_inbound_for_conversation,
+                inbound_attempt=attempt,
             ):
                 self._release_media_paths(request_media_leases)
                 self._release_agent_turn_admission(admission_key)
@@ -3212,6 +3225,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     turn_guard,
                 )
             )
+            attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(attempt)
             try:
                 await self.handle_message(event)
             except BaseException:
@@ -3221,6 +3235,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     self._release_media_paths(request_media_leases)
                 raise
             finally:
+                _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
                 _AGENT_TURN_LIFECYCLE.reset(turn_token)
             if sk is not None:
                 owner = getattr(self, "_session_tasks", {}).get(sk)
@@ -3236,6 +3251,17 @@ class Agent365Adapter(BasePlatformAdapter):
                 self._release_media_paths(request_media_leases)
                 self._release_agent_turn_admission(admission_key)
             return JSONResponse({"status": "dispatched"})
+
+        @app.post("/api/messages")
+        async def messages(
+            activity: dict[str, Any] = Body(...),  # noqa: B008
+            authorization: str | None = Header(default=None),
+        ) -> Any:
+            attempt = _InboundDeliveryAttempt()
+            try:
+                return await _deliver(activity, authorization, attempt)
+            finally:
+                self._settle_inbound_attempt(attempt)
 
         return app
 
@@ -4597,6 +4623,7 @@ class Agent365Adapter(BasePlatformAdapter):
         reply_activity: dict[str, Any] | None = None,
         authorized_user_id: str | None = None,
         first_inbound_for_conversation: bool = False,
+        inbound_attempt: _InboundDeliveryAttempt | None = None,
     ) -> bool:
         mid = str(message_id or activity.get("id") or "").strip()
         conv = activity.get("conversation")
@@ -4621,7 +4648,14 @@ class Agent365Adapter(BasePlatformAdapter):
             first_inbound_for_conversation=first_inbound_for_conversation,
         )
         self._turn_authority_ledger[(conv_id, mid)] = record
+        if inbound_attempt is not None:
+            inbound_attempt.record = record
         return True
+
+    def _settle_inbound_attempt(self, attempt: _InboundDeliveryAttempt | None) -> None:
+        if attempt is None:
+            return
+        attempt.record = None
 
     def _turn_authority_claims_reply_to(self, record: TurnAuthorityRecord, reply_to: str) -> bool:
         anchor = str(reply_to or "").strip()
@@ -5086,7 +5120,13 @@ class Agent365Adapter(BasePlatformAdapter):
         current = asyncio.current_task()
         if current is not None:
             self._turn_authority_owners[key] = current
+        attempt = _INBOUND_DELIVERY_ATTEMPT.get()
+        attempt_var_token: Token | None = None
+        if attempt is not None:
+            attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(attempt)
         try:
+            if attempt is not None:
+                attempt.host_entered = True
             await super().handle_message(event)
         except BaseException:
             self._release_turn_authority_owner(record)
@@ -5099,6 +5139,9 @@ class Agent365Adapter(BasePlatformAdapter):
                 self._own_turn_authority(record, owner)
             else:
                 self._release_turn_authority_owner(record)
+        finally:
+            if attempt_var_token is not None:
+                _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
 
     async def cancel_session_processing(self, session_key: str, **kwargs: Any) -> None:
         self._clear_session_pending_turn_state(session_key)

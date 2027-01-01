@@ -1667,6 +1667,270 @@ class TestMessagesRoute:
         assert a._handled_events == []
 
 
+class TestInboundDeliveryAttemptPlumbing:
+    @staticmethod
+    def _patch_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+
+    @staticmethod
+    def _track_settlement(
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> tuple[list[adapter_mod._InboundDeliveryAttempt], list[int], list[Any]]:
+        attempts: list[adapter_mod._InboundDeliveryAttempt] = []
+        counts: list[int] = []
+        records_at_settle: list[Any] = []
+        orig = adapter_mod.Agent365Adapter._settle_inbound_attempt
+
+        def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+            if attempt is not None:
+                attempts.append(attempt)
+                records_at_settle.append(attempt.record)
+            counts.append(1)
+            orig(self, attempt)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+        return attempts, counts, records_at_settle
+
+    def test_settlement_runs_once_per_successful_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        _, counts, _ = self._track_settlement(monkeypatch)
+        a._http_client = MagicMock()
+        client = TestClient(a.build_app())
+        r = client.post(
+            "/api/messages",
+            json=_make_inbound(),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.status_code == 200
+        assert counts == [1]
+
+    def test_settlement_runs_once_on_early_401(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        _, counts, _ = self._track_settlement(monkeypatch)
+        r = TestClient(a.build_app()).post("/api/messages", json=_make_inbound())
+        assert r.status_code == 401
+        assert counts == [1]
+
+    def test_settlement_runs_once_when_route_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        _, counts, _ = self._track_settlement(monkeypatch)
+        monkeypatch.setattr(
+            a,
+            "_session_key_for",
+            MagicMock(side_effect=RuntimeError("route boom")),
+        )
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        r = client.post(
+            "/api/messages",
+            json=_make_inbound(),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.status_code == 500
+        assert counts == [1]
+
+    @pytest.mark.asyncio
+    async def test_settlement_runs_once_when_request_cancelled(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        _, counts, _ = self._track_settlement(monkeypatch)
+        a._http_client = MagicMock()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+        orig_handle = _StubBasePlatformAdapter.handle_message
+
+        async def hold_first(self: Any, event: Any) -> None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                barrier.set()
+                await release.wait()
+            else:
+                await orig_handle(self, event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", hold_first)
+        transport = ASGITransport(app=a.build_app())
+        body = _make_inbound()
+        headers = {"Authorization": "Bearer a.b.c"}
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            task = asyncio.create_task(
+                client.post("/api/messages", json=body, headers=headers),
+            )
+            await asyncio.wait_for(barrier.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        release.set()
+        assert counts == [1]
+
+    def test_admitted_record_is_exact_ledger_object(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        _, _, records = self._track_settlement(monkeypatch)
+        admitted: list[Any] = []
+        orig_admit = adapter_mod.Agent365Adapter.admit_turn_authority
+
+        def admit(self: Any, *args: Any, **kwargs: Any) -> bool:
+            ok = orig_admit(self, *args, **kwargs)
+            attempt = kwargs.get("inbound_attempt")
+            if ok and attempt is not None and attempt.record is not None:
+                mid = attempt.record.message_id
+                conv = attempt.record.conversation_id
+                admitted.append((attempt.record, self._turn_authority_ledger[(conv, mid)]))
+            return ok
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "admit_turn_authority", admit)
+        a._http_client = MagicMock()
+        client = TestClient(a.build_app())
+        r = client.post(
+            "/api/messages",
+            json=_make_inbound(activity_id="act-record"),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.json()["status"] == "dispatched"
+        captured, ledger_obj = admitted[0]
+        assert captured is ledger_obj
+        assert records[0] is ledger_obj
+
+    def test_refused_admission_leaves_record_unset(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(
+            monkeypatch,
+            conversations_path=str(tmp_path / "conversations.json"),
+        )
+        self._patch_jwt(monkeypatch)
+        _, _, records = self._track_settlement(monkeypatch)
+        body = _make_inbound(
+            conv_id="conv-refused-record",
+            activity_id="x" * 40_000,
+        )
+        r = TestClient(a.build_app()).post(
+            "/api/messages",
+            json=body,
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.json() == {"status": "acked", "reason": "unroutable"}
+        assert records[0] is None
+
+    def test_host_entered_false_before_dispatch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        attempts, _, _ = self._track_settlement(monkeypatch)
+        r = TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_make_inbound(),
+        )
+        assert r.status_code == 401
+        assert attempts[0].host_entered is False
+
+    def test_host_entered_true_when_base_handler_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        attempts, _, _ = self._track_settlement(monkeypatch)
+        a._http_client = MagicMock()
+        r = TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_make_inbound(),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.json()["status"] == "dispatched"
+        assert attempts[0].host_entered is True
+
+    def test_host_entered_true_when_base_handler_raises(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        snapshots: list[bool] = []
+
+        orig = adapter_mod.Agent365Adapter._settle_inbound_attempt
+
+        def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+            if attempt is not None:
+                snapshots.append(attempt.host_entered)
+            orig(self, attempt)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+
+        async def boom(self: Any, _event: Any) -> None:
+            raise RuntimeError("base failed")
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom)
+        a._http_client = MagicMock()
+        client = TestClient(a.build_app(), raise_server_exceptions=False)
+        r = client.post(
+            "/api/messages",
+            json=_make_inbound(),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert r.status_code == 500
+        assert snapshots == [True]
+
+    @pytest.mark.asyncio
+    async def test_direct_handle_message_leaves_contextvar_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch)
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+        await a.handle_message(_StubMessageEvent(text="direct", message_id="none"))
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+    def test_post_leaves_inbound_attempt_contextvar_unset(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from fastapi.testclient import TestClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_make_inbound(),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert adapter_mod._INBOUND_DELIVERY_ATTEMPT.get() is None
+
+
 class TestMessagesRoutePathBDispatch:
     """#34 — route handler peeks the unverified ``iss`` claim and
     dispatches to ``validate_inbound_jwt_bf`` for Path B (classic Bot
