@@ -237,11 +237,49 @@ def test_readme_what_works_file_consent() -> None:
     assert "docs/SURFACE.md" not in file_row
 
 
+def test_plugin_readme_pins_busy_session_four_field_phrase() -> None:
+    text = PLUGIN_README.read_text(encoding="utf-8")
+    busy = _section_by_heading(text, "### Busy-session caveat")
+    assert "same sender, conversation, tenant, and session" in busy
+    assert (
+        "can continue queuing turns when a live owner is proven for that busy session"
+        in busy
+    )
+    assert "every origin, including the same sender, gets" in busy
+    assert "retryable HTTP 503 (`origin_busy`) until the session is idle" in busy
+
+
+def test_readme_pins_busy_session_reaction_wording() -> None:
+    text = README.read_text()
+    limits = _section(text, "## Known limitations", "## Security model")
+    assert "same sender, conversation, tenant, and session" in limits
+    assert "every origin, including the same sender, gets" in limits
+    assert "`origin_busy` until the session is idle" in limits
+    assert "Other senders' reactions record without a turn (HTTP 200)" in limits
+    reverted = limits.replace(
+        " Other senders' reactions record without a turn (HTTP 200).",
+        "",
+    )
+
+    def _assert_reaction_busy_wording(section: str) -> None:
+        assert "Other senders' reactions record without a turn (HTTP 200)" in section
+
+    _assert_reaction_busy_wording(limits)
+    with pytest.raises(AssertionError):
+        _assert_reaction_busy_wording(reverted)
+
+
 def test_readme_known_limitations_invoke_and_busy() -> None:
     text = README.read_text()
     limits = _section(text, "## Known limitations", "## Security model")
 
     assert "#414" in limits
+    assert (
+        "queue another turn when a live owner is proven for that busy session"
+        in limits
+    )
+    assert "origin_busy" in limits
+    assert "retryable HTTP 503" in limits
     assert "docs/SURFACE.md" in limits
     assert "task/fetch" in limits
     assert "handoff/action" in limits
@@ -422,6 +460,33 @@ def test_security_model_bearer_body_and_idempotency_wording() -> None:
     assert "extra.idempotency_max_entries" in gateway
     assert "DEFAULT_IDEMPOTENCY_TTL_SECONDS" in gateway
     assert "3,600" in gateway or "3600" in gateway
+
+
+def test_security_model_pins_busy_session_origin_admission() -> None:
+    text = SECURITY_MODEL.read_text()
+    busy = _security_paragraph(text, "**Busy-session origin admission.**")
+    assert "While a Hermes session key is busy," in busy
+    assert "new ordinary messages must present the same proven turn authority tuple" in busy
+    assert (
+        "as the work already holding that key when a live owner is proven for that key"
+        in busy
+    )
+    assert "every origin, including the same sender, receives HTTP 503" in busy
+    assert "until the session is idle" in busy
+    assert "HTTP 503" in busy and "origin_busy" in busy
+    assert "Other senders' reactions record without a turn (HTTP 200)" in busy
+    reverted = text.replace(
+        " Other senders' reactions record without a turn (HTTP 200).",
+        "",
+    )
+    reverted_busy = _security_paragraph(reverted, "**Busy-session origin admission.**")
+
+    def _assert_reaction_busy_wording(section: str) -> None:
+        assert "Other senders' reactions record without a turn (HTTP 200)" in section
+
+    _assert_reaction_busy_wording(busy)
+    with pytest.raises(AssertionError):
+        _assert_reaction_busy_wording(reverted_busy)
 
 
 def test_readme_operator_paths_and_public_helpers() -> None:
@@ -732,6 +797,9 @@ def test_plugin_readme_pins_gateway_scoped_secrets() -> None:
     assert "Copilot-to-Teams continuations are refused" in text
     assert "Copilot-to-Teams continuations are refused, rather than merged, when either" in text
     assert "conversation is busy" in text
+    assert "origin_busy" in text
+    assert "Other senders' reactions record without a turn (HTTP 200)" in text
+    assert "HTTP 200" in text
 
     reverted = text.replace(
         "Gateway secrets (separate from vendor setup; Hermes owns them per profile):\n"

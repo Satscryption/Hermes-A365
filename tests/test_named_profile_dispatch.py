@@ -393,6 +393,8 @@ class TestMultiplexProfileIsolationAndRestart:
         await asyncio.gather(*tasks)
         assert completed == [key_before]
         assert a._turn_authority_ledger == {}
+        a._release_agent_turn_admission(key_before)
+        assert not a._agent_turn_admissions
 
         _install_fake_uvicorn_connect(monkeypatch)
         monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
@@ -408,6 +410,52 @@ class TestMultiplexProfileIsolationAndRestart:
         assert key_before == key_after
         await asyncio.gather(*list(a._session_tasks.values()))
         assert a._turn_authority_ledger == {}
+
+    @pytest.mark.asyncio
+    async def test_reconnect_keeps_admission_busy_origin(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_multiplex(monkeypatch, active=True)
+        _install_profiled_session_hosts(monkeypatch)
+        a = _make_adapter(monkeypatch, slug="reconnect-busy", group_sessions_per_user=False)
+        a._owner_profile = "reconnect-busy"
+        _wire_connected(a, monkeypatch)
+        session_key = "agent365:dm:conv-reconnect-busy:profile:reconnect-busy"
+        monkeypatch.setattr(a, "_session_key_for", lambda _event: session_key)
+        hold = asyncio.create_task(asyncio.Event().wait())
+        a._agent_turn_admissions[session_key] = hold
+        import threading
+
+        persist_state = {
+            "next": 0,
+            "written": 0,
+            "owner_next": 0,
+            "current_owner": 1,
+            "handoff_owner": 0,
+            "handoff_cutoff": 0,
+            "pending": set(),
+            "mutation_next": 1,
+            "mutations": {1},
+            "retired_owners": {},
+            "lock": threading.Lock(),
+        }
+        monkeypatch.setattr(
+            a,
+            "_reserve_registry_mutation",
+            AsyncMock(return_value=(persist_state, 1, 1)),
+        )
+        _install_fake_uvicorn_connect(monkeypatch)
+        monkeypatch.setattr(a, "_make_bridge_config", MagicMock(return_value=MagicMock()))
+        monkeypatch.setattr(a, "_activate_persist_owner", AsyncMock(return_value=1))
+        assert await a.connect(is_reconnect=True) is True
+        inbound_b = _make_inbound(conv_id="conv-reconnect-busy", activity_id="cross-origin")
+        inbound_b["from"]["id"] = "user-b"
+        inbound_b["conversation"]["conversationType"] = "groupChat"
+        response = await _post_dispatch(a, inbound_b)
+        assert response.status_code == 503
+        assert response.json()["reason"] == "origin_busy"
+        hold.cancel()
+        await asyncio.gather(hold, return_exceptions=True)
 
 
 class TestUnsupportedMultiplexFailsWithStandaloneGuidance:
@@ -681,3 +729,94 @@ class TestHandoffProfileBusyIsolation:
             if not task.done():
                 task.cancel()
             await asyncio.gather(task, return_exceptions=True)
+
+
+class TestBusySessionOriginProfileIsolation:
+    @pytest.mark.asyncio
+    async def test_busy_profile_does_not_block_other_profile_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_multiplex(monkeypatch, active=True)
+        _install_profiled_session_hosts(monkeypatch)
+        shared_conv = "conv-profile-busy"
+
+        async def hold_forever() -> None:
+            await asyncio.Event().wait()
+
+        alpha = _make_adapter(monkeypatch, slug="busy-alpha", group_sessions_per_user=False)
+        beta = _make_adapter(monkeypatch, slug="busy-beta", group_sessions_per_user=False)
+        alpha._owner_profile = "busy-alpha"
+        beta._owner_profile = "busy-beta"
+        _wire_connected(alpha, monkeypatch)
+        _wire_connected(beta, monkeypatch)
+
+        inbound_a = _inbound_for_surface(
+            "teams", conv_id=shared_conv, activity_id="busy-hold", text="hold"
+        )
+        inbound_a["from"]["id"] = "user-a"
+        event_a = alpha._activity_to_event(inbound_a)
+        alpha_key = _host_schedule_session_key(alpha, event_a)
+        beta_inbound_probe = _inbound_for_surface(
+            "teams", conv_id=shared_conv, activity_id="probe-key", text="probe"
+        )
+        beta_key = _host_schedule_session_key(beta, beta._activity_to_event(beta_inbound_probe))
+        assert alpha_key != beta_key
+        owner = asyncio.create_task(hold_forever())
+        alpha._session_tasks[alpha_key] = owner
+        assert alpha.admit_turn_authority(
+            inbound_a, alpha_key, message_id="busy-hold", authorized_user_id="user-a"
+        )
+        alpha._own_turn_authority(
+            alpha._ledger_record_for_message("busy-hold", shared_conv), owner
+        )
+
+        inbound_b = _inbound_for_surface(
+            "teams", conv_id=shared_conv, activity_id="other-profile", text="free"
+        )
+        inbound_b["from"]["id"] = "user-b"
+        response = await _post_dispatch(beta, inbound_b)
+        assert response.status_code == 200, response.text
+        assert response.json()["status"] == "dispatched"
+
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_busy_profile_refuses_cross_user_message(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _install_multiplex(monkeypatch, active=True)
+        _install_profiled_session_hosts(monkeypatch)
+
+        async def hold_forever() -> None:
+            await asyncio.Event().wait()
+
+        adapter = _make_adapter(monkeypatch, slug="busy-only", group_sessions_per_user=False)
+        adapter._owner_profile = "busy-only"
+        _wire_connected(adapter, monkeypatch)
+        conv_id = "conv-profile-cross"
+        inbound_a = _inbound_for_surface(
+            "teams", conv_id=conv_id, activity_id="owner-turn", text="hold"
+        )
+        inbound_a["from"]["id"] = "user-a"
+        event_a = adapter._activity_to_event(inbound_a)
+        session_key = _host_schedule_session_key(adapter, event_a)
+        owner = asyncio.create_task(hold_forever())
+        adapter._session_tasks[session_key] = owner
+        assert adapter.admit_turn_authority(
+            inbound_a, session_key, message_id="owner-turn", authorized_user_id="user-a"
+        )
+        record = adapter._ledger_record_for_message("owner-turn", conv_id)
+        assert record is not None
+        adapter._own_turn_authority(record, owner)
+
+        inbound_b = _inbound_for_surface(
+            "teams", conv_id=conv_id, activity_id="blocked-turn", text="blocked"
+        )
+        inbound_b["from"]["id"] = "user-b"
+        response = await _post_dispatch(adapter, inbound_b)
+        assert response.status_code == 503
+        assert response.json() == {"status": "unavailable", "reason": "origin_busy"}
+
+        owner.cancel()
+        await asyncio.gather(owner, return_exceptions=True)
