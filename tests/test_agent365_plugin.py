@@ -3509,24 +3509,27 @@ class TestInboundAdmissionReservationOwnership:
         monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", hold)
         headers = {"Authorization": "Bearer a.b.c"}
         transport = ASGITransport(app=a.build_app())
-        async with AsyncClient(transport=transport, base_url="http://test") as client:
-            first = asyncio.create_task(
-                client.post(
+        try:
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                first = asyncio.create_task(
+                    client.post(
+                        "/api/messages",
+                        json=_make_inbound(activity_id="blk-1", conv_id="conv-blk-1"),
+                        headers=headers,
+                    )
+                )
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                blocked = await client.post(
                     "/api/messages",
-                    json=_make_inbound(activity_id="blk-1", conv_id="conv-blk-1"),
+                    json=_make_inbound(activity_id="blk-2", conv_id="conv-blk-2"),
                     headers=headers,
                 )
-            )
-            await asyncio.wait_for(entered.wait(), timeout=2)
-            blocked = await client.post(
-                "/api/messages",
-                json=_make_inbound(activity_id="blk-2", conv_id="conv-blk-2"),
-                headers=headers,
-            )
-            assert blocked.status_code == 503
-            assert blocked.json()["reason"] == "active_turns_full"
+                assert blocked.status_code == 503
+                assert blocked.json()["reason"] == "active_turns_full"
+                release.set()
+                await first
+        finally:
             release.set()
-            await first
         retry = self._http_client(a, monkeypatch).post(
             "/api/messages",
             json=_make_inbound(activity_id="blk-2", conv_id="conv-blk-2"),
@@ -3678,8 +3681,6 @@ class TestInboundAdmissionReservationOwnership:
 
         async def hold_dispatch(self: Any, *args: Any, **kwargs: Any) -> None:
             await orig_dispatch(self, *args, **kwargs)
-            assert self._agent_turn_admissions == {}
-            assert self._reserve_agent_turn_admission("conv-2") is not None
             dispatch_done.set()
             await keepalive.wait()
 
@@ -3697,6 +3698,7 @@ class TestInboundAdmissionReservationOwnership:
                 )
             )
             await asyncio.wait_for(dispatch_done.wait(), timeout=2)
+            assert a._agent_turn_admissions == {}
             assert not react_task.done()
             keepalive.set()
             react = await react_task
@@ -3771,7 +3773,6 @@ class TestInboundAdmissionReservationOwnership:
 
         async def hold_dispatch(self: Any, *args: Any, **kwargs: Any) -> None:
             await orig_dispatch(self, *args, **kwargs)
-            assert self._agent_turn_admissions == {}
             dispatch_done.set()
             await keepalive.wait()
 
@@ -3789,6 +3790,7 @@ class TestInboundAdmissionReservationOwnership:
                 )
             )
             await asyncio.wait_for(dispatch_done.wait(), timeout=2)
+            assert a._agent_turn_admissions == {}
             assert not react_task.done()
             keepalive.set()
             assert (await react_task).status_code == 200
@@ -3797,6 +3799,7 @@ class TestInboundAdmissionReservationOwnership:
             json=_make_inbound(activity_id="after-fail", conv_id="conv-2"),
             headers=headers,
         )
+        assert follow.status_code == 200
         assert follow.json()["status"] == "dispatched"
 
     @pytest.mark.asyncio
@@ -3915,18 +3918,20 @@ class TestInboundAdmissionReservationOwnership:
             adapter_mod.Agent365Adapter, "_release_agent_turn_admission_token", spy_release
         )
 
-        stub_handle = _StubBasePlatformAdapter.handle_message
+        real_handle = adapter_mod.Agent365Adapter.handle_message
 
-        async def handle_message(event: Any) -> None:
-            sk = adapter._session_key_for(event)
+        async def hold_handoff_message(self: Any, event: Any) -> None:
+            sk = self._session_key_for(event)
             assert sk is not None
-            during_session.append(len(adapter._agent_turn_admissions))
+            during_session.append(len(self._agent_turn_admissions))
             task = asyncio.create_task(release.wait())
-            adapter._session_tasks[sk] = task
+            self._session_tasks[sk] = task
             session_started.set()
-            await stub_handle(adapter, event)
+            await real_handle(self, event)
 
-        adapter.handle_message = handle_message
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter, "handle_message", hold_handoff_message
+        )
         response = await adapter._handle_handoff_action(_handoff_ctx(token))
         assert response.status == 200
         await _settle_handoff(adapter)
