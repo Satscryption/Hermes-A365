@@ -292,6 +292,30 @@ def _make_adapter(monkeypatch: pytest.MonkeyPatch, **extra_overrides: Any) -> An
     return adapter
 
 
+def _admission_session_keys(adapter: Any) -> set[str]:
+    return {key for key, _ in adapter._agent_turn_admissions.values()}
+
+
+def _plant_turn_admission(adapter: Any, session_key: str, task: asyncio.Task[Any]) -> int:
+    adapter._agent_turn_admission_serial += 1
+    token = adapter._agent_turn_admission_serial
+    adapter._agent_turn_admissions[token] = (session_key, task)
+
+    def abandon(completed: asyncio.Task[Any], *, tid: int = token) -> None:
+        entry = adapter._agent_turn_admissions.get(tid)
+        if entry is not None and entry[1] is completed:
+            adapter._agent_turn_admissions.pop(tid, None)
+
+    task.add_done_callback(abandon)
+    return token
+
+
+def _clear_turn_admissions(adapter: Any, session_key: str) -> None:
+    for tid, (key, _) in list(adapter._agent_turn_admissions.items()):
+        if key == session_key:
+            adapter._agent_turn_admissions.pop(tid, None)
+
+
 def _make_inbound(
     *,
     text: str = "hello",
@@ -2537,13 +2561,13 @@ class TestInboundDeliveryReservations:
     ) -> None:
         a = _make_adapter(monkeypatch)
         client = self._client(a, monkeypatch)
-        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: False)
+        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: None)
         body = _make_inbound(activity_id="act-turns-full")
         first = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
         assert first.status_code == 503
         assert first.json()["reason"] == "active_turns_full"
         assert a._unresolved_deliveries == {}
-        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: True)
+        monkeypatch.setattr(a, "_reserve_agent_turn_admission", lambda _k: 1)
         retry = client.post("/api/messages", json=body, headers={"Authorization": "Bearer a.b.c"})
         assert retry.json()["status"] == "dispatched"
         assert len(a._handled_events) == 1
@@ -3082,10 +3106,12 @@ class TestInboundDeliveryReservations:
         admission_key = "agent:main:agent365:dm:conv-admission"
         owner = asyncio.current_task()
         assert owner is not None
-        a._agent_turn_admissions[admission_key] = owner
-        attempt = adapter_mod._InboundDeliveryAttempt(admission_key=admission_key)
+        token = _plant_turn_admission(a, admission_key, owner)
+        attempt = adapter_mod._InboundDeliveryAttempt(
+            admission_key=admission_key, admission_token=token
+        )
         a._settle_inbound_attempt(attempt)
-        assert admission_key not in a._agent_turn_admissions
+        assert token not in a._agent_turn_admissions
 
     @pytest.mark.asyncio
     async def test_terminal_settlement_releases_media_leases(
@@ -3354,7 +3380,7 @@ class TestInboundDeliveryReservations:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             await client.post("/api/messages", json=probe, headers=headers)
         await asyncio.sleep(0.05)
-        assert admission_key not in a._agent_turn_admissions
+        assert admission_key not in _admission_session_keys(a)
 
     def test_disabled_dedupe_skips_reservation_map(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3368,6 +3394,452 @@ class TestInboundDeliveryReservations:
         assert first.json()["status"] == "dispatched"
         assert second.json()["status"] == "dispatched"
         assert len(a._handled_events) == 2
+
+
+class TestInboundAdmissionReservationOwnership:
+    @staticmethod
+    def _patch_jwt(monkeypatch: pytest.MonkeyPatch) -> None:
+        bridge = adapter_mod._import_bridge()
+        monkeypatch.setattr(
+            bridge,
+            "validate_inbound_jwt",
+            AsyncMock(return_value={"aud": "x", "iss": "y", "azp": "z"}),
+        )
+
+    @staticmethod
+    def _http_client(a: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+        from fastapi.testclient import TestClient
+
+        TestInboundAdmissionReservationOwnership._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        return TestClient(a.build_app())
+
+    @pytest.mark.asyncio
+    async def test_abandoned_attempt_releases_only_its_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 2)
+        a = _make_adapter(monkeypatch)
+        hold = asyncio.Event()
+        tokens: dict[str, int] = {}
+
+        async def own(key: str) -> None:
+            token = a._reserve_agent_turn_admission(key)
+            assert token is not None
+            tokens[key] = token
+            await hold.wait()
+
+        owner_a = asyncio.create_task(own("conv-a"))
+        owner_b = asyncio.create_task(own("conv-b"))
+        await asyncio.sleep(0)
+        assert len(tokens) == 2
+        owner_a.cancel()
+        await asyncio.gather(owner_a, return_exceptions=True)
+        assert tokens["conv-a"] not in a._agent_turn_admissions
+        assert tokens["conv-b"] in a._agent_turn_admissions
+        hold.set()
+        owner_b.cancel()
+        await asyncio.gather(owner_b, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_failed_sibling_preserves_other_admission(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 2)
+        a = _make_adapter(monkeypatch)
+        hold = asyncio.Event()
+        tokens: dict[str, int] = {}
+
+        async def own(key: str) -> None:
+            token = a._reserve_agent_turn_admission(key)
+            assert token is not None
+            tokens[key] = token
+            await hold.wait()
+
+        owner_a = asyncio.create_task(own("session-a"))
+        owner_b = asyncio.create_task(own("session-b"))
+        await asyncio.sleep(0)
+        failed = adapter_mod._InboundDeliveryAttempt(
+            admission_key="session-b",
+            admission_token=tokens["session-b"],
+        )
+        a._settle_inbound_attempt(failed)
+        assert tokens["session-a"] in a._agent_turn_admissions
+        assert tokens["session-b"] not in a._agent_turn_admissions
+        hold.set()
+        owner_a.cancel()
+        owner_b.cancel()
+        await asyncio.gather(owner_a, owner_b, return_exceptions=True)
+
+    @pytest.mark.asyncio
+    async def test_reservation_blocks_sibling_until_host_return(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        real_handle = adapter_mod.Agent365Adapter.handle_message
+
+        async def hold(self: Any, event: Any) -> None:
+            entered.set()
+            await release.wait()
+            await real_handle(self, event)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", hold)
+        headers = {"Authorization": "Bearer a.b.c"}
+        transport = ASGITransport(app=a.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            first = asyncio.create_task(
+                client.post(
+                    "/api/messages",
+                    json=_make_inbound(activity_id="blk-1", conv_id="conv-blk-1"),
+                    headers=headers,
+                )
+            )
+            await asyncio.wait_for(entered.wait(), timeout=2)
+            blocked = await client.post(
+                "/api/messages",
+                json=_make_inbound(activity_id="blk-2", conv_id="conv-blk-2"),
+                headers=headers,
+            )
+            assert blocked.status_code == 503
+            assert blocked.json()["reason"] == "active_turns_full"
+            release.set()
+            await first
+        retry = self._http_client(a, monkeypatch).post(
+            "/api/messages",
+            json=_make_inbound(activity_id="blk-2", conv_id="conv-blk-2"),
+            headers=headers,
+        )
+        assert retry.json()["status"] == "dispatched"
+
+    @pytest.mark.asyncio
+    async def test_followup_holds_capacity_until_host_return(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        entered = asyncio.Event()
+        release = asyncio.Event()
+        held_tokens: list[int] = []
+        real_handle = adapter_mod.Agent365Adapter.handle_message
+
+        async def hold(self: Any, event: Any) -> None:
+            attempt = adapter_mod._INBOUND_DELIVERY_ATTEMPT.get()
+            if attempt is not None and attempt.admission_token is not None:
+                held_tokens.append(attempt.admission_token)
+            entered.set()
+            await release.wait()
+            await real_handle(self, event)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", hold)
+        headers = {"Authorization": "Bearer a.b.c"}
+        transport = ASGITransport(app=a.build_app())
+        try:
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                first = asyncio.create_task(
+                    client.post(
+                        "/api/messages",
+                        json=_make_inbound(activity_id="fup-1", conv_id="conv-fup-a"),
+                        headers=headers,
+                    )
+                )
+                await asyncio.wait_for(entered.wait(), timeout=2)
+                assert held_tokens and held_tokens[0] in a._agent_turn_admissions
+                follow = await client.post(
+                    "/api/messages",
+                    json=_make_inbound(activity_id="fup-2", conv_id="conv-fup-b"),
+                    headers=headers,
+                )
+                assert follow.status_code == 503
+                assert held_tokens[0] in a._agent_turn_admissions
+                release.set()
+                await first
+        finally:
+            release.set()
+        retry = self._http_client(a, monkeypatch).post(
+            "/api/messages",
+            json=_make_inbound(activity_id="fup-2", conv_id="conv-fup-b"),
+            headers=headers,
+        )
+        assert retry.json()["status"] == "dispatched"
+
+    @pytest.mark.asyncio
+    async def test_cancellation_during_host_await_releases_token(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        a = _make_adapter(monkeypatch)
+        self._patch_jwt(monkeypatch)
+        a._http_client = MagicMock()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+        token_box: list[int] = []
+        real_handle = adapter_mod.Agent365Adapter.handle_message
+
+        async def hold(self: Any, event: Any) -> None:
+            attempt = adapter_mod._INBOUND_DELIVERY_ATTEMPT.get()
+            if attempt and attempt.admission_token is not None:
+                token_box.append(attempt.admission_token)
+            barrier.set()
+            await release.wait()
+            await real_handle(self, event)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", hold)
+        transport = ASGITransport(app=a.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            task = asyncio.create_task(
+                client.post(
+                    "/api/messages",
+                    json=_make_inbound(activity_id="cancel-cap"),
+                    headers={"Authorization": "Bearer a.b.c"},
+                )
+            )
+            await asyncio.wait_for(barrier.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        release.set()
+        assert len(token_box) == 1
+        assert token_box[0] not in a._agent_turn_admissions
+
+    @pytest.mark.asyncio
+    async def test_active_turn_cap_counts_distinct_session_keys(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch)
+        hold = asyncio.Event()
+        task = asyncio.create_task(hold.wait())
+        _plant_turn_admission(a, "key-one", task)
+        try:
+            assert a._reserve_agent_turn_admission("key-two") is None
+            assert a._reserve_agent_turn_admission("key-one") is not None
+        finally:
+            hold.set()
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+    def test_reaction_releases_admission_for_later_chat(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        assert callable(getattr(a, "_release_agent_turn_admission_token", None))
+        client = self._http_client(a, monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        inbound = _make_inbound(conv_id="conv-1", activity_id="user-act")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        react = client.post(
+            "/api/messages",
+            json=_reaction_activity(added=[{"type": "like"}]),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert react.status_code == 200
+        assert a._agent_turn_admissions == {}
+        chat = client.post(
+            "/api/messages",
+            json=_make_inbound(activity_id="after-react", conv_id="conv-2"),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert chat.status_code == 200
+        assert chat.json()["status"] == "dispatched"
+
+    def test_reaction_dispatch_failure_still_releases_admission(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+
+        orig_stub = _StubBasePlatformAdapter.handle_message
+
+        async def boom_reaction_only(self: Any, event: Any) -> None:
+            if str(getattr(event, "text", "")).startswith("reaction:"):
+                raise RuntimeError("reaction failed")
+            await orig_stub(self, event)
+
+        monkeypatch.setattr(_StubBasePlatformAdapter, "handle_message", boom_reaction_only)
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        client = self._http_client(a, monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        a._conversations.upsert(
+            adapter_mod.ConversationRef.from_activity(
+                _make_inbound(conv_id="conv-1", activity_id="user-act")
+            )
+        )
+        assert (
+            client.post(
+                "/api/messages",
+                json=_reaction_activity(added=[{"type": "like"}]),
+                headers={"Authorization": "Bearer a.b.c"},
+            ).status_code
+            == 200
+        )
+        assert a._agent_turn_admissions == {}
+        follow = client.post(
+            "/api/messages",
+            json=_make_inbound(activity_id="after-fail", conv_id="conv-2"),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert follow.json()["status"] == "dispatched"
+
+    @pytest.mark.asyncio
+    async def test_reaction_cancellation_releases_admission(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from httpx import ASGITransport, AsyncClient
+
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        self._patch_jwt(monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        a._conversations.upsert(
+            adapter_mod.ConversationRef.from_activity(
+                _make_inbound(conv_id="conv-1", activity_id="user-act")
+            )
+        )
+        a._http_client = MagicMock()
+        barrier = asyncio.Event()
+        release = asyncio.Event()
+
+        real_handle = adapter_mod.Agent365Adapter.handle_message
+
+        async def hold(self: Any, event: Any) -> None:
+            barrier.set()
+            await release.wait()
+            await real_handle(self, event)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "handle_message", hold)
+        transport = ASGITransport(app=a.build_app())
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            task = asyncio.create_task(
+                client.post(
+                    "/api/messages",
+                    json=_reaction_activity(added=[{"type": "like"}]),
+                    headers={"Authorization": "Bearer a.b.c"},
+                )
+            )
+            await asyncio.wait_for(barrier.wait(), timeout=2)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        release.set()
+        assert a._agent_turn_admissions == {}
+
+    @pytest.mark.asyncio
+    async def test_sequential_reaction_actions_release_between_actions(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(adapter_mod, "_MAX_ACTIVE_AGENT_TURNS", 1)
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        self._patch_jwt(monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        a._conversations.upsert(
+            adapter_mod.ConversationRef.from_activity(
+                _make_inbound(conv_id="conv-1", activity_id="user-act")
+            )
+        )
+        depths: list[int] = []
+        orig = adapter_mod.Agent365Adapter._release_agent_turn_admission_token
+
+        def spy(self: Any, token: int | None) -> None:
+            depths.append(len(a._agent_turn_admissions))
+            orig(self, token)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter, "_release_agent_turn_admission_token", spy
+        )
+        a._http_client = MagicMock()
+        from fastapi.testclient import TestClient
+
+        TestClient(a.build_app()).post(
+            "/api/messages",
+            json=_reaction_activity(
+                added=[{"type": "LIKE"}, {"type": "HEART"}],
+            ),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert depths[:2] == [1, 1]
+        assert a._agent_turn_admissions == {}
+
+    @pytest.mark.asyncio
+    async def test_handoff_releases_admission_before_session_task_finishes(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        adapter = TestHandoffSessionPin()._ready(monkeypatch, _live_origin_row())
+        link = _handoff_mint(adapter, "conv-cc")
+        assert link is not None
+        token = link.split("continuation=")[1]
+        session_started = asyncio.Event()
+        release = asyncio.Event()
+        releases: list[int] = []
+        during_session: list[int] = []
+        orig_release = adapter_mod.Agent365Adapter._release_agent_turn_admission_token
+
+        def spy_release(self: Any, admission_token: int | None) -> None:
+            releases.append(admission_token or -1)
+            orig_release(self, admission_token)
+
+        monkeypatch.setattr(
+            adapter_mod.Agent365Adapter, "_release_agent_turn_admission_token", spy_release
+        )
+
+        async def handle_message(event: Any) -> None:
+            adapter._handled_events.append(event)
+            sk = adapter._session_key_for(event)
+            assert sk is not None
+            during_session.append(len(adapter._agent_turn_admissions))
+            task = asyncio.create_task(release.wait())
+            adapter._session_tasks[sk] = task
+            session_started.set()
+
+        adapter.handle_message = handle_message
+        response = await adapter._handle_handoff_action(_handoff_ctx(token))
+        assert response.status == 200
+        await _settle_handoff(adapter)
+        await asyncio.wait_for(session_started.wait(), timeout=2)
+        assert during_session == [1] and releases
+        release.set()
+        for task in list(adapter._session_tasks.values()):
+            if isinstance(task, asyncio.Task):
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+
+    def test_reaction_propagates_host_entry_to_outer_attempt(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        a = _make_adapter(monkeypatch, reactions_dispatch_agent_turn=True)
+        attempts: list[adapter_mod._InboundDeliveryAttempt] = []
+        orig_settle = adapter_mod.Agent365Adapter._settle_inbound_attempt
+
+        def track(self: Any, attempt: adapter_mod._InboundDeliveryAttempt | None) -> None:
+            if attempt is not None:
+                attempts.append(attempt)
+            orig_settle(self, attempt)
+
+        monkeypatch.setattr(adapter_mod.Agent365Adapter, "_settle_inbound_attempt", track)
+        client = self._http_client(a, monkeypatch)
+        a._remember_bot_reply("reply-1", conversation_id="conv-1")
+        inbound = _make_inbound(conv_id="conv-1", activity_id="user-act")
+        a._conversations.upsert(adapter_mod.ConversationRef.from_activity(inbound))
+        response = client.post(
+            "/api/messages",
+            json=_reaction_activity(added=[{"type": "LIKE"}]),
+            headers={"Authorization": "Bearer a.b.c"},
+        )
+        assert response.status_code == 200
+        assert attempts[0].host_entered is True
+        assert attempts[0].admission_key is not None
+        assert attempts[0].admission_token is None
 
 
 class TestDeliveryRetryOutcomes:
@@ -6468,12 +6940,12 @@ class TestLifecycleCapture:
         task = asyncio.create_task(hang())
         a._session_tasks["sk-live"] = task
         try:
-            assert a._reserve_agent_turn_admission("other-session") is False
+            assert a._reserve_agent_turn_admission("other-session") is None
         finally:
             task.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await task
-        assert a._reserve_agent_turn_admission("other-session") is True
+        assert a._reserve_agent_turn_admission("other-session") is not None
 
     @pytest.mark.asyncio
     async def test_cancelled_uninstall_does_not_stick_sibling(
@@ -35421,7 +35893,7 @@ class TestTurnFrame:
         admitted = a._handled_events[-1]
         admit_key = a._session_key_for(admitted)
         a._session_tasks.pop(admit_key, None)
-        a._agent_turn_admissions.pop(admit_key, None)
+        _clear_turn_admissions(a, admit_key)
         a._active_sessions.pop(admit_key, None)
         for conv_id, _message_id in list(a._turn_authority_ledger):
             if conv_id == "conv-teams":
@@ -37267,7 +37739,7 @@ class TestHandoffSessionPin:
             sk = adapter._session_key_for(event)
             observed["session_key"] = sk
             observed["mapped"] = adapter._session_key_to_conv.get(sk)
-            observed["admitted"] = sk in adapter._agent_turn_admissions
+            observed["admitted"] = sk in _admission_session_keys(adapter)
             observed["guard"] = sk in adapter._agent_turn_guards
             token_value = adapter_mod._AGENT_TURN_LIFECYCLE.get()
             observed["token_chat"] = token_value[1] if token_value else None
@@ -37489,7 +37961,7 @@ class TestHandoffSessionPin:
             elif busy_kind == "admission":
                 task = asyncio.create_task(hold.wait())
                 busy_tasks.append(task)
-                adapter._agent_turn_admissions[target_key] = task
+                _plant_turn_admission(adapter, target_key, task)
             elif busy_kind == "active_sessions":
                 adapter._active_sessions[target_key] = asyncio.Event()
             else:
@@ -37524,7 +37996,7 @@ class TestHandoffSessionPin:
                     task.cancel()
             if busy_tasks:
                 await asyncio.gather(*busy_tasks, return_exceptions=True)
-            adapter._agent_turn_admissions.pop(target_key, None)
+            _clear_turn_admissions(adapter, target_key)
             adapter._session_tasks.pop(target_key, None)
             adapter._active_sessions.pop(target_key, None)
             if busy_kind == "runner_sentinel":
@@ -37556,7 +38028,7 @@ class TestHandoffSessionPin:
             if busy_kind == "admission":
                 task = asyncio.create_task(hold.wait())
                 busy_tasks.append(task)
-                adapter._agent_turn_admissions[origin_key] = task
+                _plant_turn_admission(adapter, origin_key, task)
             elif busy_kind == "active_sessions":
                 adapter._active_sessions[origin_key] = asyncio.Event()
             else:
@@ -37590,7 +38062,7 @@ class TestHandoffSessionPin:
                     task.cancel()
             if busy_tasks:
                 await asyncio.gather(*busy_tasks, return_exceptions=True)
-            adapter._agent_turn_admissions.pop(origin_key, None)
+            _clear_turn_admissions(adapter, origin_key)
             adapter._active_sessions.pop(origin_key, None)
             if busy_kind == "runner_sentinel":
                 adapter.gateway_runner = None
@@ -37923,7 +38395,7 @@ class TestHandoffTurnAuthorityBinding:
         }
         hold = asyncio.Event()
         busy = asyncio.create_task(hold.wait())
-        adapter._agent_turn_admissions[origin_busy_key] = busy
+        _plant_turn_admission(adapter, origin_busy_key, busy)
         handle = AsyncMock()
         adapter.handle_message = handle
         try:
@@ -37936,7 +38408,7 @@ class TestHandoffTurnAuthorityBinding:
             hold.set()
             busy.cancel()
             await asyncio.gather(busy, return_exceptions=True)
-            adapter._agent_turn_admissions.pop(origin_busy_key, None)
+            _clear_turn_admissions(adapter, origin_busy_key)
         TestHandoffSessionPin._assert_routing_unchanged(
             before, TestHandoffSessionPin._routing_snapshot(adapter)
         )

@@ -325,6 +325,7 @@ class _InboundDeliveryAttempt:
     host_entered: bool = False
     terminal_success: bool = False
     admission_key: str | None = None
+    admission_token: int | None = None
     session_key: str | None = None
     media_leases: set[Path] | None = None
 
@@ -2269,7 +2270,8 @@ class Agent365Adapter(BasePlatformAdapter):
             fifo_max = _DEFAULT_PENDING_TURN_FIFO_MAX
         self._pending_turn_fifo_max = max(1, fifo_max)
         self._agent_turn_guards: dict[str, asyncio.Event] = {}
-        self._agent_turn_admissions: dict[str, asyncio.Task[Any]] = {}
+        self._agent_turn_admission_serial = 0
+        self._agent_turn_admissions: dict[int, tuple[str, asyncio.Task[Any]]] = {}
         self._media_leases_by_session: dict[str, set[Path]] = {}
 
         # M11 (#105): registry snapshots receive a process-wide, per-path
@@ -3098,9 +3100,11 @@ class Agent365Adapter(BasePlatformAdapter):
             )
             sk = self._session_key_for(admission_event)
             admission_key = sk or f"agent365:{chat_id}"
-            if not self._reserve_agent_turn_admission(admission_key):
+            admission_token = self._reserve_agent_turn_admission(admission_key)
+            if admission_token is None:
                 return _retry("active_turns_full")
             attempt.admission_key = admission_key
+            attempt.admission_token = admission_token
 
             # Slice 19o — upsert into the durable registry. ``send()``,
             # ``send_typing()``, and ``send_image()`` all look up by
@@ -4544,32 +4548,37 @@ class Agent365Adapter(BasePlatformAdapter):
             if isinstance(task, asyncio.Task) and not task.done()
         }
 
-    def _reserve_agent_turn_admission(self, session_key: str) -> bool:
+    def _admission_occupied_session_keys(self) -> set[str]:
         active = set(getattr(self, "_active_sessions", {}) or {})
         live_tasks = self._live_session_task_keys()
-        for key, task in list(self._agent_turn_admissions.items()):
+        token_keys = {
+            key
+            for key, task in self._agent_turn_admissions.values()
+            if isinstance(task, asyncio.Task) and not task.done()
+        }
+        return active | live_tasks | token_keys
+
+    def _reserve_agent_turn_admission(self, session_key: str) -> int | None:
+        for token, (_key, task) in list(self._agent_turn_admissions.items()):
             if task.done():
-                self._agent_turn_admissions.pop(key, None)
-        if (
-            session_key in active
-            or session_key in self._agent_turn_admissions
-            or session_key in live_tasks
-        ):
-            return True
-        occupied = active | set(self._agent_turn_admissions) | live_tasks
-        if len(occupied) >= _MAX_ACTIVE_AGENT_TURNS:
-            return False
+                self._agent_turn_admissions.pop(token, None)
+        occupied = self._admission_occupied_session_keys()
+        if session_key not in occupied and len(occupied) >= _MAX_ACTIVE_AGENT_TURNS:
+            return None
         task = asyncio.current_task()
         if task is None:
-            return False
-        self._agent_turn_admissions[session_key] = task
+            return None
+        self._agent_turn_admission_serial += 1
+        token = self._agent_turn_admission_serial
+        self._agent_turn_admissions[token] = (session_key, task)
 
-        def release(completed: asyncio.Task[Any], *, key: str = session_key) -> None:
-            if self._agent_turn_admissions.get(key) is completed:
-                self._agent_turn_admissions.pop(key, None)
+        def abandon(completed: asyncio.Task[Any], *, tid: int = token) -> None:
+            entry = self._agent_turn_admissions.get(tid)
+            if entry is not None and entry[1] is completed:
+                self._agent_turn_admissions.pop(tid, None)
 
-        task.add_done_callback(release)
-        return True
+        task.add_done_callback(abandon)
+        return token
 
     # ── Outbound ──────────────────────────────────────────────────────────
 
@@ -4740,13 +4749,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 self._rollback_inbound_attempt(attempt)
         finally:
             try:
-                owner_task = asyncio.current_task()
-                if (
-                    attempt.admission_key
-                    and owner_task is not None
-                    and self._agent_turn_admissions.get(attempt.admission_key) is owner_task
-                ):
-                    self._agent_turn_admissions.pop(attempt.admission_key, None)
+                self._release_agent_turn_admission_token(attempt.admission_token)
                 leases = attempt.media_leases
                 if leases is not None:
                     if attempt.session_key:
@@ -5262,9 +5265,29 @@ class Agent365Adapter(BasePlatformAdapter):
         finally:
             self._release_turn_authority_owner(record)
 
+    def _release_agent_turn_admission_token(self, token: int | None) -> None:
+        if token is not None:
+            self._agent_turn_admissions.pop(token, None)
+
+    def _propagate_inbound_attempt_host_signal(
+        self,
+        outer: _InboundDeliveryAttempt | None,
+        inner: _InboundDeliveryAttempt,
+    ) -> None:
+        if outer is None or outer is inner:
+            return
+        if inner.host_entered:
+            outer.host_entered = True
+        if inner.admission_key is not None:
+            outer.admission_key = inner.admission_key
+
     def _release_agent_turn_admission(self, admission_key: str) -> None:
-        if admission_key:
-            self._agent_turn_admissions.pop(admission_key, None)
+        task = asyncio.current_task()
+        if not admission_key or task is None:
+            return
+        for tid, (key, owner) in list(self._agent_turn_admissions.items()):
+            if key == admission_key and owner is task:
+                self._agent_turn_admissions.pop(tid, None)
 
     def _turn_reply_blocked(self, chat_id: str) -> bool:
         """True when this chat must not open a buffer or post a reply.
@@ -13461,11 +13484,16 @@ class Agent365Adapter(BasePlatformAdapter):
                 source.message_id = user_activity_id
             sk = self._session_key_for(event)
             admission_key = sk or f"agent365:{conv_id}"
-            if not self._reserve_agent_turn_admission(admission_key):
+            admission_token = self._reserve_agent_turn_admission(admission_key)
+            if admission_token is None:
                 logger.warning(
                     "agent365 messageReaction recorded without a turn: active turns full"
                 )
                 continue
+            action_attempt = _InboundDeliveryAttempt(
+                admission_key=admission_key,
+                admission_token=admission_token,
+            )
             turn_guard = asyncio.Event()
             origin_key = sk if sk is not None else admission_key
             # Several reactions can share the same cached reply target. Each
@@ -13481,7 +13509,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 reply_activity=reply_activity,
                 authorized_user_id=authorized_sender_id,
             ):
-                self._release_agent_turn_admission(admission_key)
+                self._release_agent_turn_admission_token(admission_token)
                 continue
             admitted_record = self._ledger_record_for_message(authority_id, conv_id)
             if admitted_record is not None:
@@ -13498,19 +13526,19 @@ class Agent365Adapter(BasePlatformAdapter):
                     turn_guard,
                 )
             )
-            attempt_var_token: Token | None = None
             try:
-                if inbound_attempt is not None:
-                    attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(inbound_attempt)
-                await self.handle_message(event)
-            except Exception:
-                logger.exception("agent365 messageReaction turn failed action=%s", action)
-            finally:
-                if attempt_var_token is not None:
+                attempt_var_token = _INBOUND_DELIVERY_ATTEMPT.set(action_attempt)
+                try:
+                    await self.handle_message(event)
+                except Exception:
+                    logger.exception("agent365 messageReaction turn failed action=%s", action)
+                finally:
                     _INBOUND_DELIVERY_ATTEMPT.reset(attempt_var_token)
+            finally:
                 _AGENT_TURN_LIFECYCLE.reset(turn_token)
+                self._propagate_inbound_attempt_host_signal(inbound_attempt, action_attempt)
+                self._release_agent_turn_admission_token(admission_token)
             if sk is None:
-                self._release_agent_turn_admission(admission_key)
                 continue
             owner = getattr(self, "_session_tasks", {}).get(sk)
             if isinstance(owner, asyncio.Task):
@@ -14122,8 +14150,12 @@ class Agent365Adapter(BasePlatformAdapter):
             if not sk:
                 return False
             tasks = getattr(self, "_session_tasks", None) or {}
-            admissions = (getattr(self, "_agent_turn_admissions", None) or {}).get(sk)
-            for task in (tasks.get(sk), admissions):
+            admissions = [
+                task
+                for key, task in (getattr(self, "_agent_turn_admissions", None) or {}).values()
+                if key == sk
+            ]
+            for task in (tasks.get(sk), *admissions):
                 if isinstance(task, asyncio.Task) and not task.done():
                     return True
             for attr in ("_active_sessions", "_pending_messages"):
@@ -14153,8 +14185,11 @@ class Agent365Adapter(BasePlatformAdapter):
             tasks = getattr(self, "_session_tasks", None) or {}
             ledger = getattr(self, "_turn_authority_ledger", None) or {}
             bags = (
-                "_active_sessions", "_session_tasks", "_agent_turn_admissions", "_pending_messages",
-                "_pending_turn_fifo", "_turn_frame_stack_tokens",
+                "_active_sessions",
+                "_session_tasks",
+                "_pending_messages",
+                "_pending_turn_fifo",
+                "_turn_frame_stack_tokens",
             )
 
             def busy(raw: object) -> bool:
@@ -14183,6 +14218,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 return own and self._handoff_session_key_busy(sk)
 
             keys = [key for bag in bags for key in (getattr(self, bag, None) or {})]
+            admissions = getattr(self, "_agent_turn_admissions", None) or {}
+            keys.extend(key for key, _ in admissions.values())
             keys.extend(
                 r.session_key for r in ledger.values() if isinstance(r, TurnAuthorityRecord)
             )
@@ -14250,20 +14287,24 @@ class Agent365Adapter(BasePlatformAdapter):
                 logger.warning("agent365 handoff continuation refused reason=%s", refusal)
                 return
             assert admission_key is not None
-            if not self._reserve_agent_turn_admission(admission_key):
+            admission_token = self._reserve_agent_turn_admission(admission_key)
+            if admission_token is None:
                 logger.warning("agent365 handoff continuation refused reason=admission_denied")
                 return
             reply_activity_id = self._remember_handoff_destination(ctx)
             event = self._build_handoff_message_event(
                 ctx, record, reply_activity_id=reply_activity_id
             )
-            await self._run_handoff_turn(event, admission_key=admission_key)
+            try:
+                await self._run_handoff_turn(event)
+            finally:
+                self._release_agent_turn_admission_token(admission_token)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.warning("agent365 handoff dispatch failed", exc_info=True)
 
-    async def _run_handoff_turn(self, event: MessageEvent, *, admission_key: str) -> None:
+    async def _run_handoff_turn(self, event: MessageEvent) -> None:
         """Run the pin through the inbound turn lifecycle.
 
         Admission, ``_session_key_to_conv``, and ``_AGENT_TURN_LIFECYCLE``
@@ -14273,12 +14314,12 @@ class Agent365Adapter(BasePlatformAdapter):
         """
         source = getattr(event, "source", None)
         chat_id = str(getattr(source, "chat_id", "") or "")
-        sk = self._session_key_for(event) or admission_key
+        sk = self._session_key_for(event)
+        admission_key = sk or f"agent365:{chat_id}"
         if not chat_id:
-            self._release_agent_turn_admission(admission_key)
             return
         turn_guard = asyncio.Event()
-        origin_key = sk
+        origin_key = admission_key
         handoff_activity: dict[str, Any] = {}
         raw_message = getattr(event, "raw_message", None)
         if isinstance(raw_message, dict):
@@ -14307,7 +14348,6 @@ class Agent365Adapter(BasePlatformAdapter):
         else:
             admitted = False
         if not admitted:
-            self._release_agent_turn_admission(admission_key)
             logger.warning("agent365 handoff pin skipped: no turn authority")
             return
         handoff_record = self._ledger_record_for_message(authority_id, chat_id)
@@ -14333,16 +14373,14 @@ class Agent365Adapter(BasePlatformAdapter):
             logger.warning("agent365 handoff dispatch failed", exc_info=True)
         finally:
             _AGENT_TURN_LIFECYCLE.reset(turn_token)
-            self._finish_handoff_turn(sk, turn_guard, admission_key)
+            self._finish_handoff_turn(sk, turn_guard)
 
     def _finish_handoff_turn(
         self,
         session_key: str | None,
         turn_guard: asyncio.Event,
-        admission_key: str,
     ) -> None:
         if session_key is None:
-            self._release_agent_turn_admission(admission_key)
             return
         owner = getattr(self, "_session_tasks", {}).get(session_key)
         if isinstance(owner, asyncio.Task):
