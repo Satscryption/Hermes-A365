@@ -5281,14 +5281,6 @@ class Agent365Adapter(BasePlatformAdapter):
         if inner.admission_key is not None:
             outer.admission_key = inner.admission_key
 
-    def _release_agent_turn_admission(self, admission_key: str) -> None:
-        task = asyncio.current_task()
-        if not admission_key or task is None:
-            return
-        for tid, (key, owner) in list(self._agent_turn_admissions.items()):
-            if key == admission_key and owner is task:
-                self._agent_turn_admissions.pop(tid, None)
-
     def _turn_reply_blocked(self, chat_id: str) -> bool:
         """True when this chat must not open a buffer or post a reply.
 
