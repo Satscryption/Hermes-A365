@@ -4558,6 +4558,33 @@ class TestIdempotencyCache:
         assert not any("idempotency_size" in r.getMessage() for r in caplog.records)
         assert any("delivery_claim" in r.getMessage() for r in caplog.records)
 
+    def test_completed_delivery_read_only_without_prune(self) -> None:
+        cache = _IdempotencyCache(ttl_seconds=60.0)
+        cache.claim("stale", now=100.0, activity_type="message")
+        cache.claim("fresh", now=150.0, activity_type="message")
+        before = list(cache.seen)
+        assert len(before) == 2
+        assert cache.completed_delivery("missing", now=200.0) is False
+        assert list(cache.seen) == before
+        assert cache.completed_delivery("stale", now=200.0) is False
+        assert list(cache.seen) == before
+        record = cache.record("fresh")
+        assert record is not None
+        record.state = "plugin_received"
+        assert cache.completed_delivery("fresh", now=200.0)
+        assert list(cache.seen) == before
+
+    def test_finish_plugin_delivery_marks_evictable_completion(self) -> None:
+        cache = _IdempotencyCache(ttl_seconds=60.0)
+        cache.claim("done", now=100.0, activity_type="invoke")
+        record = cache.record("done")
+        assert record is not None
+        cache.finish_plugin_delivery("done", now=101.0, activity_type="invoke")
+        finished = cache.record("done")
+        assert finished is not None
+        assert finished.state == "done"
+        assert finished.activity_type == "invoke"
+
     def test_second_call_within_ttl_returns_true(self) -> None:
         cache = _IdempotencyCache(ttl_seconds=60.0)
         cache.is_duplicate("k", now=100.0)
