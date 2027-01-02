@@ -2497,8 +2497,6 @@ class _IdempotencyCache:
         return self.seen.get(self._key(delivery_id))
 
     def completed_delivery(self, delivery_id: str, *, now: float | None = None) -> bool:
-        import time
-
         record = self.record(delivery_id)
         if record is None:
             return False

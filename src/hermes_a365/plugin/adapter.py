@@ -2590,14 +2590,15 @@ class Agent365Adapter(BasePlatformAdapter):
             authorization: str | None,
             attempt: _InboundDeliveryAttempt,
         ) -> Any:
-            def _ack(payload_or_response: Any) -> Any:
+            def _ack(payload: dict[str, Any] | JSONResponse) -> JSONResponse:
+                if isinstance(payload, dict):
+                    payload = JSONResponse(payload)
                 attempt.terminal_success = True
-                if isinstance(payload_or_response, dict):
-                    return JSONResponse(payload_or_response)
-                return payload_or_response
+                return payload
 
-            def _retry(payload: dict[str, Any], *, status_code: int = 503) -> Any:
-                return self._delivery_retry(attempt, payload, status_code=status_code)
+            def _retry(reason: str) -> JSONResponse:
+                attempt.terminal_success = False
+                return JSONResponse({"status": "unavailable", "reason": reason}, status_code=503)
 
             if self._connect_failed:
                 return JSONResponse(
@@ -2728,14 +2729,16 @@ class Agent365Adapter(BasePlatformAdapter):
                     {"status": "unavailable", "reason": "disconnecting"},
                     status_code=503,
                 )
-            if not self._lifecycle_is_current(request_generation, request_client):
-                return _retry({"reason": "lifecycle_changed"})
-            if (
-                chat_id not in self._retiring_chats
-                and chat_id not in self._registry_evicting_chats
-                and not self._chat_lifecycle_is_current(chat_id, request_chat_generation)
-            ):
-                return _retry({"reason": "lifecycle_changed"})
+            # No await until invoke or delivery handling. Authorize before refusing a turn.
+            retiring = chat_id in self._retiring_chats or chat_id in self._registry_evicting_chats
+            chat_current = self._chat_lifecycle_is_current(chat_id, request_chat_generation)
+            if not self._lifecycle_is_current(
+                request_generation, request_client
+            ) or (not retiring and not chat_current):
+                return JSONResponse(
+                    {"status": "unavailable", "reason": "lifecycle_changed"},
+                    status_code=503,
+                )
 
             pairing_ids = bridge._activity_body_user_candidates(activity)
             sender_ids = bridge._activity_user_candidates(activity, claims=claims)
@@ -2805,6 +2808,8 @@ class Agent365Adapter(BasePlatformAdapter):
                     {"status": "unavailable", "reason": "disconnecting"},
                     status_code=503,
                 )
+            if retiring and activity.get("type") == "invoke":
+                return JSONResponse({"status": "acked", "reason": "conversation_retiring"})
             # The eviction request owns teardown and must not register itself
             # as message work: its child teardown task cancels every other
             # inbound owner for the chat.
@@ -2907,27 +2912,17 @@ class Agent365Adapter(BasePlatformAdapter):
                 if gate == "duplicate":
                     return JSONResponse({"status": "duplicate"})
                 if gate in {"inflight", "busy"}:
-                    return _retry({"reason": "delivery_inflight"})
+                    return _retry("delivery_inflight")
 
-            if (
-                lifecycle_action != "evict"
-                and (
-                    chat_id in self._retiring_chats
-                    or chat_id in self._registry_evicting_chats
-                )
-            ):
-                card_gate = self._extract_card_action(activity)
-                aid = activity.get("id")
+            if retiring and lifecycle_action != "evict":
                 if (
-                    delivery_id
+                    delivery_id is not None
                     and _should_dispatch(activity)
-                    and card_gate is None
-                    and isinstance(aid, str)
-                    and aid
+                    and self._extract_card_action(activity) is None
                     and ConversationRef.from_activity(activity) is not None
                     and _inbound_message_has_agent_content(activity)
                 ):
-                    return _retry({"reason": "conversation_retiring"})
+                    return _retry("conversation_retiring")
                 reason = (
                     "lifecycle_changed" if lifecycle_action is not None else "conversation_retiring"
                 )
@@ -2943,9 +2938,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     authorized_sender_id=authorized_sender_id,
                     inbound_attempt=attempt,
                 )
-                if getattr(reaction_resp, "status_code", None) == 200:
-                    attempt.terminal_success = True
-                return reaction_resp
+                return _ack(reaction_resp)
 
             # #77 — a card Action.Submit arrives as a ``message`` with ``value``
             # (our ``hermes_kind`` tag) and no user text. It is an approval/
@@ -2958,8 +2951,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 card_resp = await self._handle_card_action(
                     activity, card_action, authorized_sender_id=authorized_sender_id
                 )
-                attempt.terminal_success = True
-                return card_resp
+                return _ack(card_resp)
 
             # #79 — BF lifecycle activities (install add/remove,
             # membersAdded) are channel-control, not user turns, but they
@@ -3014,15 +3006,14 @@ class Agent365Adapter(BasePlatformAdapter):
                     if target_ids and not await self._evict_conversations(
                         target_ids, registry_evict_ids=registry_evict_ids
                     ):
-                        return _retry({"reason": "eviction_backlog_full"})
+                        return _retry("eviction_backlog_full")
                 else:
                     if not self._inbound_lifecycle_is_current(
                         chat_id,
                         request_generation,
                         request_chat_generation,
                     ):
-                        attempt.terminal_success = True
-                        return JSONResponse({"status": "acked", "reason": "lifecycle_changed"})
+                        return _ack({"status": "acked", "reason": "lifecycle_changed"})
                     ref = ConversationRef.from_activity(activity)
                 if ref is not None:
                     self._note_copilot_member_added_pending(
@@ -3044,7 +3035,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     if existing is None or not existing.raw:
                         reservation = await self._reserve_registry_mutation()
                         if reservation is None:
-                            return _retry({"reason": "persistence_handoff"})
+                            return _retry("persistence_handoff")
                         try:
                             self._conversations.upsert(ref)
                             # M11 (#105): lifecycle capture is a growth path too.
@@ -3059,8 +3050,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     lifecycle_action,
                     lifecycle_conv_id or "?(no conv.id)",
                 )
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "lifecycle": lifecycle_action})
+                return _ack({"status": "acked", "lifecycle": lifecycle_action})
 
             # Slice 19q — channel-control + synthetic agents-channel
             # probes ack-and-bail before the registry upsert. They're
@@ -3076,15 +3066,14 @@ class Agent365Adapter(BasePlatformAdapter):
                     bridge._safe_log_field(activity.get("type")),
                     bridge._safe_log_field(event_type),
                 )
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "reason": "unhandled_type"})
+                return _ack({"status": "acked", "reason": "unhandled_type"})
 
             if not self._inbound_lifecycle_is_current(
                 chat_id,
                 request_generation,
                 request_chat_generation,
             ):
-                return _retry({"reason": "lifecycle_changed"})
+                return _retry("lifecycle_changed")
 
             # Dispatchable messages need a real activity id: the steady-state
             # outbound path replies to that activity. Lifecycle/control events
@@ -3092,8 +3081,7 @@ class Agent365Adapter(BasePlatformAdapter):
             activity_id = activity.get("id")
             if not isinstance(activity_id, str) or not activity_id:
                 logger.warning("inbound acked without dispatch: missing or invalid activity id")
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                return _ack({"status": "acked", "reason": "unroutable"})
 
             if not _inbound_message_has_agent_content(activity):
                 logger.debug(
@@ -3101,8 +3089,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     bridge._safe_log_field(activity.get("type")),
                     bridge._safe_log_field(activity_id),
                 )
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "reason": "empty_message"})
+                return _ack({"status": "acked", "reason": "empty_message"})
 
             admission_event = self._activity_to_event(
                 activity,
@@ -3112,7 +3099,7 @@ class Agent365Adapter(BasePlatformAdapter):
             sk = self._session_key_for(admission_event)
             admission_key = sk or f"agent365:{chat_id}"
             if not self._reserve_agent_turn_admission(admission_key):
-                return _retry({"reason": "active_turns_full"})
+                return _retry("active_turns_full")
             attempt.admission_key = admission_key
 
             # Slice 19o — upsert into the durable registry. ``send()``,
@@ -3131,15 +3118,14 @@ class Agent365Adapter(BasePlatformAdapter):
                     "inbound acked without dispatch: unroutable conversation reference type=%s",
                     str(activity.get("type") or ""),
                 )
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                return _ack({"status": "acked", "reason": "unroutable"})
 
             # L4 (#100): stamp the validated path so later decoupled mints
             # off this ref bind to it, not the body.
             ref.validated_path = validated_path
             reservation = await self._reserve_registry_mutation()
             if reservation is None:
-                return _retry({"reason": "persistence_handoff"})
+                return _retry("persistence_handoff")
             try:
                 # Check the durable registry before recording this inbound.
                 first_inbound_for_conversation = ref.conversation_id not in self._conversations
@@ -3182,7 +3168,7 @@ class Agent365Adapter(BasePlatformAdapter):
                 request_generation,
                 request_chat_generation,
             ):
-                return _retry({"reason": "lifecycle_changed"})
+                return _retry("lifecycle_changed")
 
             # Build event + dispatch through Hermes' loop.
             # #76 — download any inbound attachments (images/files) into the
@@ -3204,7 +3190,7 @@ class Agent365Adapter(BasePlatformAdapter):
             ):
                 attempt.media_leases = request_media_leases
                 attempt.session_key = sk
-                return _retry({"reason": "lifecycle_changed"})
+                return _retry("lifecycle_changed")
             try:
                 event = self._activity_to_event(
                     activity,
@@ -3243,9 +3229,8 @@ class Agent365Adapter(BasePlatformAdapter):
                 mid = str(getattr(event, "message_id", "") or activity.get("id") or "")
                 existing = self._ledger_record_for_message(mid, ref.conversation_id)
                 if existing is not None and self._turn_authority_record_is_live(existing):
-                    return _retry({"reason": "dispatch_unavailable"})
-                attempt.terminal_success = True
-                return JSONResponse({"status": "acked", "reason": "unroutable"})
+                    return _retry("dispatch_unavailable")
+                return _ack({"status": "acked", "reason": "unroutable"})
             activity_id = str(activity.get("id") or "")
             if activity_id:
                 admitted = self._ledger_record_for_message(activity_id, ref.conversation_id)
@@ -3278,8 +3263,7 @@ class Agent365Adapter(BasePlatformAdapter):
                     attempt.media_leases = None
                 elif sk not in getattr(self, "_active_sessions", {}):
                     self._agent_turn_guards.pop(sk, None)
-            attempt.terminal_success = True
-            return JSONResponse({"status": "dispatched"})
+            return _ack({"status": "dispatched"})
 
         @app.post("/api/messages")
         async def messages(
@@ -4681,15 +4665,6 @@ class Agent365Adapter(BasePlatformAdapter):
             inbound_attempt.record = record
         return True
 
-    @staticmethod
-    def _delivery_retry(
-        attempt: _InboundDeliveryAttempt, payload: dict[str, Any], *, status_code: int = 503
-    ) -> Any:
-        from fastapi.responses import JSONResponse
-
-        attempt.terminal_success = False
-        return JSONResponse({"status": "unavailable", **payload}, status_code=status_code)
-
     def _begin_inbound_delivery(
         self,
         delivery_id: str,
@@ -4706,10 +4681,7 @@ class Agent365Adapter(BasePlatformAdapter):
             current = self._unresolved_deliveries.get(delivery_id)
             if current is not None and current is not attempt:
                 return "inflight"
-            if (
-                delivery_id not in self._unresolved_deliveries
-                and cache.completed_delivery(delivery_id)
-            ):
+            if current is None and cache.completed_delivery(delivery_id):
                 return "duplicate"
             if current is None and len(self._unresolved_deliveries) >= cache.max_entries:
                 return "busy"

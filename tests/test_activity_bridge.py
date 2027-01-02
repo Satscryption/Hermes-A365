@@ -4561,15 +4561,18 @@ class TestIdempotencyCache:
     def test_completed_delivery_read_only_without_prune(self) -> None:
         cache = _IdempotencyCache(ttl_seconds=60.0)
         cache.claim("stale", now=100.0, activity_type="message")
-        cache.claim("fresh", now=190.0, activity_type="message")
+        cache.claim("fresh", now=150.0, activity_type="message")
+        before = list(cache.seen)
+        assert len(before) == 2
         assert cache.completed_delivery("missing", now=200.0) is False
+        assert list(cache.seen) == before
         assert cache.completed_delivery("stale", now=200.0) is False
-        before = list(cache.seen.keys())
+        assert list(cache.seen) == before
         record = cache.record("fresh")
         assert record is not None
         record.state = "plugin_received"
         assert cache.completed_delivery("fresh", now=200.0)
-        assert list(cache.seen.keys()) == before
+        assert list(cache.seen) == before
 
     def test_finish_plugin_delivery_marks_evictable_completion(self) -> None:
         cache = _IdempotencyCache(ttl_seconds=60.0)
